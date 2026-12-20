@@ -1,0 +1,6 @@
+{
+  "name": "NEXORA — Bangladesh Multi-Vendor Marketplace",
+  "description": "Shop Smart. Sell More. Grow Together. A Bangladesh multi-vendor e-commerce marketplace in BDT with real-time order processing, bKash/COD checkout, seller storefronts, and financial commission management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

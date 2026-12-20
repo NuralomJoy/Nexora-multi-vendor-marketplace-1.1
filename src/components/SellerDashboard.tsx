@@ -1,0 +1,2038 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  BarChart3,
+  Bell,
+  Boxes,
+  DollarSign,
+  Download,
+  LayoutDashboard,
+  Package,
+  Pencil,
+  PlusCircle,
+  Receipt,
+  ShieldCheck,
+  ShoppingBag,
+  Star,
+  Store as StoreIcon,
+  Trash2,
+  Upload,
+  Wallet,
+} from 'lucide-react';
+import type {
+  Category,
+  OrderItem,
+  Payout,
+  Product,
+  Review,
+  SellerAnalyticsResponse,
+  SellerFinancials,
+  SellerWalletSummary,
+  SiteSettings,
+  Store,
+  User,
+} from '../types.ts';
+import { apiFetch, BD_DIVISIONS, fetchAuthorizedBlobUrl, formatBDT, getDistrictsForDivision } from '../lib/api.ts';
+import { type AppLanguage, localizeStatus } from '../lib/i18n.ts';
+import { realtimeClient } from '../lib/realtime.ts';
+import { ProductImageManager } from './ProductImageManager.tsx';
+import { ProductVisual } from './ProductVisual.tsx';
+
+function parseSellerGallery(p: Product): string[] {
+  try {
+    const parsed = JSON.parse(p.gallery_json || '[]');
+    if (Array.isArray(parsed)) {
+      const clean = parsed.map((u) => String(u || '').trim()).filter(Boolean);
+      if (clean.length > 0) return clean;
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return p.image_url ? [p.image_url] : [];
+}
+
+function parseSellerVariantsText(p: Product): string {
+  try {
+    const parsed = JSON.parse(p.variants_json || '[]');
+    if (Array.isArray(parsed)) {
+      return parsed.map((v) => String(v || '').trim()).filter(Boolean).join(', ');
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return '';
+}
+
+interface SellerDashboardProps {
+  user: User;
+  categories: Category[];
+  settings?: SiteSettings;
+  lang?: AppLanguage;
+  onBackToStorefront: () => void;
+  onRefreshCatalog: () => void;
+}
+
+type SellerTab =
+  | 'overview'
+  | 'profile'
+  | 'products'
+  | 'add-product'
+  | 'inventory'
+  | 'orders'
+  | 'analytics'
+  | 'commissions'
+  | 'payouts'
+  | 'reviews'
+  | 'notifications';
+
+export function SellerDashboard({
+  user,
+  categories,
+  settings,
+  lang = 'bn',
+  onBackToStorefront,
+  onRefreshCatalog,
+}: SellerDashboardProps) {
+  const commissionPct = Math.round(Number(settings?.platform_commission_rate ?? 0.1) * 100);
+  const sellerSharePct = Math.max(0, 100 - commissionPct);
+  const minWithdrawal = Math.max(50, Number(settings?.seller_min_withdrawal ?? 500));
+  const maxProducts = Math.max(1, Number(settings?.seller_max_products ?? 500));
+  const lowStockThreshold = Math.max(0, Number(settings?.product_low_stock_threshold ?? 5));
+  const siteName = settings?.site_name || 'NEXORA';
+  const [tab, setTab] = useState<SellerTab>('overview');
+  const [loading, setLoading] = useState(true);
+  const [store, setStore] = useState<Store | null>(null);
+  const [financials, setFinancials] = useState<SellerFinancials | null>(null);
+  const [wallet, setWallet] = useState<SellerWalletSummary | null>(null);
+  const [ledger, setLedger] = useState<Array<{
+    id: number;
+    entry_type: string;
+    order_number?: string;
+    amount: number;
+    balance_after: number;
+    note: string;
+    created_at: string;
+  }>>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [orders, setOrders] = useState<OrderItem[]>([]);
+  const [payouts, setPayouts] = useState<Payout[]>([]);
+  const [reviews, setReviews] = useState<Review[]>([]);
+  const [notifications, setNotifications] = useState<Array<{ id: number; title: string; message: string; created_at: string }>>([]);
+  const [topProducts, setTopProducts] = useState<Array<{ id: number; name: string; category_name: string; selling_price: number; stock_qty: number; rating_avg: number; units_sold: number; net_revenue: number }>>([]);
+  const [toast, setToast] = useState('');
+  const [sellerProdPage, setSellerProdPage] = useState(1);
+  const [sellerOrderPage, setSellerOrderPage] = useState(1);
+  const SELLER_PAGE_SIZE = 25;
+
+  // Store profile & customization state
+  const [storeName, setStoreName] = useState('');
+  const [storeDesc, setStoreDesc] = useState('');
+  const [storeDiv, setStoreDiv] = useState('Dhaka');
+  const [storeDistrict, setStoreDistrict] = useState('Dhaka');
+  const [storeTagline, setStoreTagline] = useState('');
+  const [storeAccent, setStoreAccent] = useState('#1746A2');
+  const [storeBannerUrl, setStoreBannerUrl] = useState('');
+  const [storeLogoUrl, setStoreLogoUrl] = useState('');
+  const [uploadingStoreAsset, setUploadingStoreAsset] = useState<'banner' | 'logo' | null>(null);
+  const [businessDocRef, setBusinessDocRef] = useState('');
+  const [verificationNote, setVerificationNote] = useState('');
+
+  // Seller analytics & CSV state
+  const [analyticsDays, setAnalyticsDays] = useState(30);
+  const [analytics, setAnalytics] = useState<SellerAnalyticsResponse | null>(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  const [showCsvImport, setShowCsvImport] = useState(false);
+  const [csvText, setCsvText] = useState('');
+  const [importingCsv, setImportingCsv] = useState(false);
+  const [fulfillmentDrafts, setFulfillmentDrafts] = useState<Record<number, { status: string; courier: string; tracking: string }>>({});
+  const [savingFulfillmentId, setSavingFulfillmentId] = useState<number | null>(null);
+
+  // Add Product state
+  const [pName, setPName] = useState('');
+  const [pBrand, setPBrand] = useState('');
+  const [pCatId, setPCatId] = useState<number>(categories[0]?.id || 1);
+  const [pSubcat, setPSubcat] = useState('');
+  const [pVariants, setPVariants] = useState('');
+  const [pRefPrice, setPRefPrice] = useState('1000');
+  const [pApply50, setPApply50] = useState(true);
+  const [pCustomPrice, setPCustomPrice] = useState('1050');
+  const [pStock, setPStock] = useState('25');
+  const [pCondition, setPCondition] = useState<'new' | 'refurbished'>('new');
+  const [pFreeDelivery, setPFreeDelivery] = useState(false);
+  const [pDesc, setPDesc] = useState('');
+  const [pImages, setPImages] = useState<string[]>([]);
+  const [pUploading, setPUploading] = useState(false);
+
+  // Payout request state (bKash / Bank Transfer)
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState<'bkash' | 'nagad' | 'rocket' | 'bank'>('bkash');
+  const [payDetails, setPayDetails] = useState('');
+
+  // Full Product Edit state
+  const [editingProdId, setEditingProdId] = useState<number | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editBrand, setEditBrand] = useState('');
+  const [editCatId, setEditCatId] = useState<number>(categories[0]?.id || 1);
+  const [editSubcat, setEditSubcat] = useState('');
+  const [editVariants, setEditVariants] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [editPrice, setEditPrice] = useState('');
+  const [editDiscount, setEditDiscount] = useState('');
+  const [editStock, setEditStock] = useState('');
+  const [editCondition, setEditCondition] = useState<'new' | 'refurbished'>('new');
+  const [editFreeDelivery, setEditFreeDelivery] = useState(false);
+  const [editImages, setEditImages] = useState<string[]>([]);
+  const [editUploading, setEditUploading] = useState(false);
+
+  // Exact Inventory stock edit state
+  const [stockEdits, setStockEdits] = useState<Record<number, string>>({});
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 3500);
+  };
+
+  const loadDashboard = async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const res = await apiFetch<{
+        store: Store;
+        financials: SellerFinancials;
+        wallet?: SellerWalletSummary | null;
+        ledger?: typeof ledger;
+        products: Product[];
+        orders: OrderItem[];
+        payouts: Payout[];
+        reviews: Review[];
+        notifications: typeof notifications;
+        topProducts: typeof topProducts;
+      }>('/seller/dashboard');
+      setStore(res.store);
+      setFinancials(res.financials);
+      setWallet(res.wallet ?? null);
+      setLedger(res.ledger || []);
+      setProducts(res.products);
+      setOrders(res.orders);
+      setPayouts(res.payouts);
+      setReviews(res.reviews);
+      setNotifications(res.notifications);
+      setTopProducts(res.topProducts);
+
+      if (!silent) {
+        setStoreName(res.store.name);
+        setStoreDesc(res.store.description);
+        setStoreDiv(res.store.division);
+        setStoreDistrict(res.store.district || res.store.division);
+        setStoreTagline(res.store.tagline || '');
+        setStoreAccent(res.store.accent_color || '#1746A2');
+        setStoreBannerUrl(res.store.banner_url || '');
+        setStoreLogoUrl(res.store.logo_url || '');
+        setBusinessDocRef(res.store.business_doc_ref || '');
+        setVerificationNote(res.store.verification_note || '');
+      }
+    } catch (err) {
+      if (!silent) {
+        notify(err instanceof Error ? err.message : lang === 'bn' ? 'সেলার ড্যাশবোর্ড লোড করা যায়নি।' : 'Unable to load seller dashboard.');
+      }
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (categories.length > 0 && !categories.some((c) => c.id === pCatId)) {
+      setPCatId(categories[0].id);
+    }
+  }, [categories, pCatId]);
+
+  useEffect(() => {
+    loadDashboard(false);
+    let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = realtimeClient.subscribe((msg) => {
+      if (
+        msg.type === 'order:changed' ||
+        msg.type === 'product:updated' ||
+        msg.type === 'product:deleted' ||
+        msg.type === 'store:changed' ||
+        msg.type === 'reconnected'
+      ) {
+        if (reloadTimer) clearTimeout(reloadTimer);
+        reloadTimer = setTimeout(() => {
+          reloadTimer = null;
+          loadDashboard(true).catch(() => {});
+        }, 250);
+      }
+    });
+    return () => {
+      if (reloadTimer) clearTimeout(reloadTimer);
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'analytics') return;
+    setLoadingAnalytics(true);
+    apiFetch<SellerAnalyticsResponse>(`/seller/analytics?days=${analyticsDays}`)
+      .then((res) => setAnalytics(res))
+      .catch(() => {})
+      .finally(() => setLoadingAnalytics(false));
+  }, [tab, analyticsDays]);
+
+  const handleSaveStore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await apiFetch('/seller/store', {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: storeName,
+          description: storeDesc,
+          division: storeDiv,
+          district: storeDistrict.trim() || storeDiv,
+          tagline: storeTagline,
+          accentColor: storeAccent,
+          bannerUrl: storeBannerUrl,
+          logoUrl: storeLogoUrl,
+        }),
+      });
+      notify(lang === 'bn' ? 'স্টোর প্রোফাইল ও ব্র্যান্ডিং আপডেট হয়েছে।' : 'Store profile and branding updated.');
+      await loadDashboard();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to update store profile.');
+    }
+  };
+
+  const handleStoreAssetUpload = async (kind: 'banner' | 'logo', file: File) => {
+    setUploadingStoreAsset(kind);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read image file.'));
+        reader.readAsDataURL(file);
+      });
+      const res = await apiFetch<{ url: string }>('/seller/upload-store-asset', {
+        method: 'POST',
+        body: JSON.stringify({ dataUrl }),
+      });
+      if (kind === 'banner') setStoreBannerUrl(res.url);
+      else setStoreLogoUrl(res.url);
+      notify(lang === 'bn' ? 'স্টোর ছবি আপলোড সম্পন্ন।' : 'Store visual uploaded.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Upload failed.');
+    } finally {
+      setUploadingStoreAsset(null);
+    }
+  };
+
+  const handleSubmitVerification = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await apiFetch('/seller/verification', {
+        method: 'POST',
+        body: JSON.stringify({ businessDocRef, verificationNote }),
+      });
+      notify(lang === 'bn' ? 'স্টোর ভেরিফিকেশন ডকুমেন্ট জমা হয়েছে।' : 'Store verification request submitted to Admin.');
+      await loadDashboard(true);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Verification submission failed.');
+    }
+  };
+
+  const handleExportCsv = async () => {
+    try {
+      const { objectUrl } = await fetchAuthorizedBlobUrl('/api/seller/products/export-csv');
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = `nexora-store-${store?.id || 'catalog'}-products.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(objectUrl);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'CSV export failed.');
+    }
+  };
+
+  const handleExportOrdersCsv = async () => {
+    try {
+      const { objectUrl } = await fetchAuthorizedBlobUrl('/api/seller/orders/export-csv');
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = `nexora-store-${store?.id || 'store'}-sales-report.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(objectUrl);
+      notify(lang === 'bn' ? 'সেলস ও অর্ডার রিপোর্ট ডাউনলোড হয়েছে।' : 'Sales & orders Excel report (.csv) downloaded.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Sales report export failed.');
+    }
+  };
+
+  const handleImportCsv = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setImportingCsv(true);
+    try {
+      const res = await apiFetch<{ imported: number; skipped: number }>('/seller/products/import-csv', {
+        method: 'POST',
+        body: JSON.stringify({ csvText }),
+      });
+      notify(
+        lang === 'bn'
+          ? `${res.imported}টি পণ্য আমদানি হয়েছে (বাদ: ${res.skipped})।`
+          : `Imported ${res.imported} products (skipped: ${res.skipped}).`
+      );
+      setCsvText('');
+      setShowCsvImport(false);
+      await loadDashboard(true);
+      onRefreshCatalog();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'CSV import failed.');
+    } finally {
+      setImportingCsv(false);
+    }
+  };
+
+  const handleSaveFulfillment = async (o: OrderItem) => {
+    const draft = fulfillmentDrafts[o.id] || {
+      status: o.fulfillment_status || 'pending',
+      courier: o.courier_name || '',
+      tracking: o.tracking_number || '',
+    };
+    setSavingFulfillmentId(o.id);
+    try {
+      await apiFetch(`/seller/order-items/${o.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          fulfillmentStatus: draft.status,
+          courierName: draft.courier,
+          trackingNumber: draft.tracking,
+        }),
+      });
+      notify(lang === 'bn' ? 'অর্ডার ডেলিভারি তথ্য আপডেট হয়েছে।' : 'Order item fulfillment updated.');
+      await loadDashboard(true);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to update fulfillment.');
+    } finally {
+      setSavingFulfillmentId(null);
+    }
+  };
+
+  const handleCreateProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pUploading) {
+      notify(lang === 'bn' ? 'ছবি আপলোড সম্পন্ন হওয়া পর্যন্ত অপেক্ষা করুন।' : 'Please wait for image uploads to finish.');
+      return;
+    }
+    try {
+      const variantList = pVariants
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean);
+      await apiFetch('/seller/products', {
+        method: 'POST',
+        body: JSON.stringify({
+          categoryId: pCatId,
+          subcategory: pSubcat.trim(),
+          variants: variantList.length > 0 ? variantList : ['Standard'],
+          name: pName,
+          brand: pBrand,
+          description: pDesc,
+          referencePrice: Number(pRefPrice),
+          applyPlus50: pApply50,
+          customSellingPrice: Number(pCustomPrice),
+          stockQty: Number(pStock),
+          condition: pCondition,
+          freeDelivery: pFreeDelivery,
+          images: pImages,
+        }),
+      });
+      setPName('');
+      setPBrand('');
+      setPSubcat('');
+      setPVariants('');
+      setPCondition('new');
+      setPFreeDelivery(false);
+      setPDesc('');
+      setPImages([]);
+      notify(lang === 'bn' ? 'পণ্য অ্যাডমিন অনুমোদনের জন্য জমা হয়েছে।' : 'Product submitted for Admin approval.');
+      setTab('products');
+      await loadDashboard();
+      onRefreshCatalog();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to submit product.');
+    }
+  };
+
+  const clearStockDraft = (prodId: number) => {
+    setStockEdits((prev) => {
+      if (!(prodId in prev)) return prev;
+      const next = { ...prev };
+      delete next[prodId];
+      return next;
+    });
+  };
+
+  const handleUpdateStock = async (prodId: number, stockQty: number) => {
+    try {
+      await apiFetch(`/seller/products/${prodId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ stockQty }),
+      });
+      clearStockDraft(prodId);
+      notify(lang === 'bn' ? 'ইনভেন্টরি আপডেট হয়েছে।' : 'Inventory updated.');
+      await loadDashboard(true);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to update inventory.');
+    }
+  };
+
+  const handleAdjustStock = async (prodId: number, stockDelta: number) => {
+    try {
+      await apiFetch(`/seller/products/${prodId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ stockDelta }),
+      });
+      clearStockDraft(prodId);
+      notify(lang === 'bn' ? 'ইনভেন্টরি আপডেট হয়েছে।' : 'Inventory updated.');
+      await loadDashboard(true);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to update inventory.');
+    }
+  };
+
+  const handleDeleteProduct = async (prodId: number) => {
+    try {
+      await apiFetch(`/seller/products/${prodId}`, { method: 'DELETE' });
+      notify(lang === 'bn' ? 'পণ্য সরানো হয়েছে।' : 'Product removed.');
+      await loadDashboard();
+      onRefreshCatalog();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to delete product.');
+    }
+  };
+
+  const handleRequestPayout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await apiFetch('/seller/payouts', {
+        method: 'POST',
+        body: JSON.stringify({
+          amount: Number(payAmount),
+          method: payMethod,
+          accountDetails: payDetails,
+        }),
+      });
+      setPayAmount('');
+      setPayDetails('');
+      notify(lang === 'bn' ? 'পেআউট অনুরোধ পাঠানো হয়েছে।' : 'Payout request submitted.');
+      await loadDashboard();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Payout request failed.');
+    }
+  };
+
+  const navItems: Array<{ id: SellerTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'overview', label: lang === 'bn' ? 'ওভারভিউ' : 'Overview', icon: LayoutDashboard },
+    { id: 'profile', label: lang === 'bn' ? 'স্টোর প্রোফাইল' : 'Store Profile', icon: StoreIcon },
+    { id: 'products', label: lang === 'bn' ? 'পণ্য তালিকা' : 'Products', icon: Package },
+    { id: 'add-product', label: lang === 'bn' ? 'নতুন পণ্য' : 'Add Product', icon: PlusCircle },
+    { id: 'inventory', label: lang === 'bn' ? 'ইনভেন্টরি' : 'Inventory', icon: Boxes },
+    { id: 'orders', label: lang === 'bn' ? 'অর্ডার' : 'Orders', icon: ShoppingBag },
+    { id: 'analytics', label: lang === 'bn' ? 'বিক্রয় বিশ্লেষণ' : 'Sales Analytics', icon: BarChart3 },
+    { id: 'commissions', label: lang === 'bn' ? 'কমিশন রিপোর্ট' : 'Commission Reports', icon: Receipt },
+    { id: 'payouts', label: lang === 'bn' ? 'আয় ও পেআউট' : 'Earnings & Payouts', icon: Wallet },
+    { id: 'reviews', label: lang === 'bn' ? 'রিভিউ' : 'Reviews', icon: Star },
+    { id: 'notifications', label: lang === 'bn' ? 'নোটিফিকেশন' : 'Notifications', icon: Bell },
+  ];
+
+  const monthlySeries = useMemo<Array<[string, { gross: number; comm: number }]>>(() => {
+    const map = new Map<string, { gross: number; comm: number }>();
+    for (const o of orders) {
+      if (o.order_status === 'cancelled' || o.payment_status === 'failed' || o.payment_status === 'refunded') continue;
+      const month = (o.created_at || '2026-11').slice(0, 7);
+      const cur = map.get(month) || { gross: 0, comm: 0 };
+      cur.gross += o.line_total;
+      cur.comm += o.commission_amount;
+      map.set(month, cur);
+    }
+    const entries: Array<[string, { gross: number; comm: number }]> = Array.from(map.entries());
+    return entries.length > 0 ? entries : [['Current', { gross: 0, comm: 0 }]];
+  }, [orders]);
+
+  const maxChartVal = useMemo(
+    () => Math.max(1000, ...monthlySeries.map(([, v]) => v.gross)),
+    [monthlySeries]
+  );
+
+  const activeNavTitle = navItems.find((n) => n.id === tab)?.label || tab;
+  const cardCls = 'bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl';
+  const inputCls =
+    'w-full px-3.5 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-[#101828] dark:text-slate-100 focus:outline-none focus:border-[#2563EB]';
+  const compactInputCls =
+    'w-full px-3 min-h-[38px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-[#101828] dark:text-slate-100 focus:outline-none focus:border-[#2563EB]';
+
+  return (
+    <div className="min-h-screen bg-[#F6F8FB] dark:bg-slate-950 text-[#101828] dark:text-slate-100 flex flex-col lg:flex-row">
+      {/* Dark Navy Sidebar */}
+      <aside className="w-full lg:w-64 bg-[#0B1F3A] text-white shrink-0 flex flex-col border-b lg:border-b-0 lg:border-r border-white/10">
+        <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between">
+          <div className="min-w-0">
+            <p className="font-display font-extrabold text-lg tracking-tight">{siteName}</p>
+            <p className="text-[11px] text-blue-200 truncate max-w-[170px]">{store?.name || user.name}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onBackToStorefront}
+            className="text-xs text-blue-200 hover:text-white inline-flex items-center gap-1 px-2.5 min-h-[34px] rounded-lg hover:bg-white/10 cursor-pointer whitespace-nowrap"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>{lang === 'bn' ? 'মার্কেটপ্লেস' : 'Shop'}</span>
+          </button>
+        </div>
+
+        <nav aria-label="Seller dashboard navigation" className="p-2.5 sm:p-3 flex lg:flex-col gap-1 overflow-x-auto">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`px-3.5 min-h-[40px] rounded-xl text-xs font-semibold flex items-center gap-2.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                tab === item.id ? 'bg-[#1746A2] text-white' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <item.icon className="w-4 h-4 shrink-0" />
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+      </aside>
+
+      {/* Main Content Workspace */}
+      <main className="flex-1 p-4 sm:p-6 lg:p-8 space-y-6 overflow-x-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <button
+              type="button"
+              onClick={onBackToStorefront}
+              className="mt-1 inline-flex items-center gap-1 px-3 min-h-[36px] rounded-lg bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#101828] dark:text-slate-100 hover:border-[#1746A2] cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{lang === 'bn' ? 'ফিরুন' : 'Back'}</span>
+            </button>
+            <div>
+              <h1 className="font-display font-bold text-2xl text-[#0B1F3A] dark:text-white">{activeNavTitle}</h1>
+              <p className="text-xs text-[#475467] dark:text-slate-400 mt-0.5 tabular-nums">
+                {lang === 'bn'
+                  ? `সেলার কন্ট্রোল প্যানেল · ${commissionPct}% প্ল্যাটফর্ম কমিশন · স্টোর #${user.storeId}`
+                  : `Seller Control Panel · ${commissionPct}% Platform Commission · Store #${user.storeId}`}
+                {store && (
+                  <span className={`ml-2 font-semibold capitalize ${store.status === 'active' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
+                    ({localizeStatus(store.status, lang)})
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+          {toast && (
+            <div className="px-4 py-2 rounded-xl bg-[#0B1F3A] dark:bg-slate-800 border border-white/10 text-white text-xs font-semibold shadow-lg animate-nx-fade-up">
+              {toast}
+            </div>
+          )}
+        </div>
+
+        {store && store.status !== 'active' && (
+          <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-4 text-xs text-amber-900 dark:text-amber-200 space-y-1">
+            <p className="font-bold">
+              {store.status === 'pending'
+                ? lang === 'bn'
+                  ? 'স্টোরটি অ্যাডমিন অনুমোদনের অপেক্ষায় রয়েছে'
+                  : 'Store Account Pending Admin Approval'
+                : lang === 'bn'
+                  ? 'আপনার স্টোরটি সাময়িকভাবে স্থগিত রয়েছে'
+                  : 'Store Account Suspended'}
+            </p>
+            <p>
+              {store.status === 'pending'
+                ? lang === 'bn'
+                  ? 'নতুন সেলার স্টোরগুলো অ্যাডমিন যাচাই করে অনুমোদন দেওয়ার পর পণ্য যোগ করা এবং ক্রেতাদের কাছে স্টোরফ্রন্ট প্রদর্শন সক্রিয় হবে।'
+                  : 'New seller stores require administrator approval before listing products or going live on the NEXORA marketplace. You can prepare your Store Profile details in the meantime.'
+                : lang === 'bn'
+                  ? 'অনুগ্রহ করে বিস্তারিত জানতে NEXORA সাপোর্ট বা অ্যাডমিন টিমের সাথে যোগাযোগ করুন।'
+                  : 'Please contact NEXORA support or the marketplace administration team for more details.'}
+            </p>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="h-28 rounded-2xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 animate-pulse" />
+            ))}
+          </div>
+        ) : (
+          <>
+            {tab === 'overview' && financials && (
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+                  {[
+                    { label: lang === 'bn' ? 'মোট বিক্রয়' : 'Gross Sales', val: formatBDT(financials.grossSales), sub: `${orders.length} ${lang === 'bn' ? 'টি অর্ডার' : 'order lines'}` },
+                    { label: lang === 'bn' ? `প্ল্যাটফর্ম কমিশন (${commissionPct}%)` : `Platform Commission (${commissionPct}%)`, val: formatBDT(financials.platformCommission), sub: `${commissionPct}%` },
+                    { label: lang === 'bn' ? 'নিট আয়' : 'Net Earnings', val: formatBDT(financials.netEarnings), sub: `${sellerSharePct}% ${lang === 'bn' ? 'সেলার অংশ' : 'seller share'}` },
+                    { label: lang === 'bn' ? 'অপেক্ষমাণ আয়' : 'Pending Earnings', val: formatBDT(financials.pendingEarnings), sub: lang === 'bn' ? 'ডেলিভারি / যাচাই অপেক্ষায়' : 'Awaiting delivery/verify' },
+                    { label: lang === 'bn' ? 'উত্তোলনযোগ্য ব্যালেন্স' : 'Available Balance', val: formatBDT(financials.availableBalance), sub: `${lang === 'bn' ? 'সর্বনিম্ন' : 'Min payout'} ${formatBDT(minWithdrawal)}` },
+                  ].map((kpi) => (
+                    <div key={kpi.label} className={`${cardCls} p-4`}>
+                      <p className="text-xs text-[#667085] dark:text-slate-400">{kpi.label}</p>
+                      <p className="font-display font-bold text-2xl text-[#0B1F3A] dark:text-white mt-1 tabular-nums">{kpi.val}</p>
+                      <p className="text-[11px] text-[#1746A2] dark:text-blue-400 mt-1 tabular-nums">{kpi.sub}</p>
+                    </div>
+                  ))}
+                </div>
+
+                {(settings?.seller_store_policy || settings?.seller_terms) && (
+                  <div className={`${cardCls} p-4 text-xs text-[#667085] dark:text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2`}>
+                    <span>
+                      <strong className="text-[#0B1F3A] dark:text-white">{lang === 'bn' ? 'মার্কেটপ্লেস নীতি:' : 'Marketplace Policy:'}</strong>{' '}
+                      {settings.seller_store_policy || settings.seller_terms}
+                    </span>
+                    <span className="font-semibold text-[#1746A2] dark:text-blue-400 shrink-0 tabular-nums">
+                      {lang === 'bn' ? 'পণ্য সীমা' : 'Catalog Quota'}: {products.length} / {maxProducts}
+                    </span>
+                  </div>
+                )}
+
+                <div className={`${cardCls} p-6`}>
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                    <div>
+                      <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
+                        {lang === 'bn' ? 'আয় ও কমিশন চিত্র' : 'Earning & Commission Overview'}
+                      </h2>
+                      <p className="text-xs text-[#667085] dark:text-slate-400">
+                        {lang === 'bn' ? `বিক্রয় আয় বনাম ${commissionPct}% ${siteName} কমিশন` : `Real order revenue vs ${commissionPct}% ${siteName} commission`}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-4 text-xs">
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-[#1746A2]" /> {lang === 'bn' ? 'মোট বিক্রয়' : 'Gross Sales'}
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-[#93C5FD]" /> {lang === 'bn' ? 'কমিশন' : 'Commission'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="h-52 flex items-end gap-4 pt-6 border-b border-[#E4E7EC] dark:border-slate-800 pb-2">
+                    {monthlySeries.map(([label, val]) => (
+                      <div key={label} className="flex-1 flex flex-col items-center gap-2 h-full justify-end">
+                        <div className="w-full max-w-[64px] flex items-end justify-center gap-1.5 h-full">
+                          <div
+                            style={{ height: `${Math.max(6, (val.gross / maxChartVal) * 100)}%` }}
+                            className="w-6 bg-[#1746A2] rounded-t-md transition-all"
+                            title={`Gross: ${formatBDT(val.gross)}`}
+                          />
+                          <div
+                            style={{ height: `${Math.max(4, (val.comm / maxChartVal) * 100)}%` }}
+                            className="w-6 bg-[#93C5FD] rounded-t-md transition-all"
+                            title={`Commission: ${formatBDT(val.comm)}`}
+                          />
+                        </div>
+                        <span className="text-[11px] text-[#667085] dark:text-slate-400 font-mono">{label}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <div className={`${cardCls} p-5`}>
+                    <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white mb-3">
+                      {lang === 'bn' ? 'শীর্ষ বিক্রিত পণ্য' : 'Top Store Products'}
+                    </h3>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-left">
+                        <thead>
+                          <tr className="border-b border-[#E4E7EC] dark:border-slate-800 text-[#667085] dark:text-slate-400">
+                            <th className="py-2">{lang === 'bn' ? 'পণ্য' : 'Product'}</th>
+                            <th className="py-2 text-right">{lang === 'bn' ? 'মূল্য' : 'Price'}</th>
+                            <th className="py-2 text-right">{lang === 'bn' ? 'বিক্রি' : 'Sold'}</th>
+                            <th className="py-2 text-right">{lang === 'bn' ? 'নিট আয়' : 'Net Rev'}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
+                          {topProducts.map((tp) => (
+                            <tr key={tp.id}>
+                              <td className="py-2.5 font-medium text-[#101828] dark:text-slate-100 max-w-[180px] truncate">{tp.name}</td>
+                              <td className="py-2.5 text-right tabular-nums">{formatBDT(tp.selling_price)}</td>
+                              <td className="py-2.5 text-right tabular-nums">{tp.units_sold}</td>
+                              <td className="py-2.5 text-right font-semibold text-[#1746A2] dark:text-blue-400 tabular-nums">{formatBDT(tp.net_revenue)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div className={`${cardCls} p-5`}>
+                    <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white mb-3">
+                      {lang === 'bn' ? 'সাম্প্রতিক অর্ডার' : 'Recent Order Items'}
+                    </h3>
+                    {orders.length === 0 ? (
+                      <p className="text-xs text-[#667085] dark:text-slate-400 py-6">
+                        {lang === 'bn' ? 'আপনার স্টোরে এখনো কোনো অর্ডার আসেনি।' : 'No customer orders for your store yet.'}
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {orders.slice(0, 5).map((o) => (
+                          <div key={o.id} className="flex items-center justify-between text-xs py-2 border-b border-[#E4E7EC] dark:border-slate-800">
+                            <div>
+                              <p className="font-semibold text-[#101828] dark:text-slate-100">{o.product_name}</p>
+                              <p className="text-[#667085] dark:text-slate-400">
+                                {o.order_number} · {o.customer_name} · × {o.quantity}
+                              </p>
+                            </div>
+                            <div className="text-right">
+                              <p className="font-bold text-[#1746A2] dark:text-blue-400 tabular-nums">{formatBDT(o.seller_earning)}</p>
+                              <p className="text-[11px] capitalize text-[#667085] dark:text-slate-400">{localizeStatus(o.order_status || '', lang)}</p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === 'profile' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <form onSubmit={handleSaveStore} className={`lg:col-span-7 ${cardCls} p-6 space-y-4`}>
+                  <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
+                    {lang === 'bn' ? 'স্টোর প্রোফাইল ও কাস্টমাইজেশন' : 'Store Profile & Storefront Branding'}
+                  </h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-[#101828] dark:text-slate-200 mb-1">
+                        {lang === 'bn' ? 'স্টোরের নাম' : 'Store Name'}
+                      </label>
+                      <input value={storeName} onChange={(e) => setStoreName(e.target.value)} className={inputCls} />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#101828] dark:text-slate-200 mb-1">
+                        {lang === 'bn' ? 'ট্যাগলাইন' : 'Store Tagline'}
+                      </label>
+                      <input value={storeTagline} onChange={(e) => setStoreTagline(e.target.value)} placeholder="Official warranty electronics..." className={inputCls} />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label htmlFor="seller-division" className="block text-xs font-medium text-[#101828] dark:text-slate-200 mb-1">
+                        {lang === 'bn' ? 'বিভাগ' : 'Division'}
+                      </label>
+                      <select id="seller-division" value={storeDiv} onChange={(e) => setStoreDiv(e.target.value)} className={inputCls}>
+                        {BD_DIVISIONS.map((d) => (
+                          <option key={d} value={d}>{d}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="seller-district" className="block text-xs font-medium text-[#101828] dark:text-slate-200 mb-1">
+                        {lang === 'bn' ? 'জেলা / এলাকা' : 'District / Area'}
+                      </label>
+                      <input id="seller-district" list="bd-districts-seller" value={storeDistrict} onChange={(e) => setStoreDistrict(e.target.value)} placeholder="e.g. Dhaka" className={inputCls} />
+                      <datalist id="bd-districts-seller">
+                        {getDistrictsForDivision(storeDiv).map((dist) => (
+                          <option key={dist} value={dist} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#101828] dark:text-slate-200 mb-1">
+                        {lang === 'bn' ? 'থিম রঙ' : 'Accent Color'}
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input type="color" value={storeAccent} onChange={(e) => setStoreAccent(e.target.value)} className="h-[40px] w-12 rounded-lg border border-[#E4E7EC] dark:border-slate-700 cursor-pointer" />
+                        <input value={storeAccent} onChange={(e) => setStoreAccent(e.target.value)} className={`${inputCls} font-mono`} />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium mb-1">{lang === 'bn' ? 'ব্যানার ছবি' : 'Store Banner Image'}</label>
+                      <div className="flex items-center gap-2">
+                        <input value={storeBannerUrl} onChange={(e) => setStoreBannerUrl(e.target.value)} placeholder="Banner image URL" className={compactInputCls} />
+                        <label className="px-3 min-h-[38px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-xs font-semibold inline-flex items-center cursor-pointer whitespace-nowrap">
+                          {uploadingStoreAsset === 'banner' ? '...' : lang === 'bn' ? 'আপলোড' : 'Upload'}
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/avif"
+                            className="sr-only"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = '';
+                              if (f) handleStoreAssetUpload('banner', f);
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium mb-1">{lang === 'bn' ? 'স্টোর লোগো' : 'Store Logo Image'}</label>
+                      <div className="flex items-center gap-2">
+                        <input value={storeLogoUrl} onChange={(e) => setStoreLogoUrl(e.target.value)} placeholder="Logo image URL" className={compactInputCls} />
+                        <label className="px-3 min-h-[38px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-xs font-semibold inline-flex items-center cursor-pointer whitespace-nowrap">
+                          {uploadingStoreAsset === 'logo' ? '...' : lang === 'bn' ? 'আপলোড' : 'Upload'}
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/avif"
+                            className="sr-only"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = '';
+                              if (f) handleStoreAssetUpload('logo', f);
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#101828] dark:text-slate-200 mb-1">
+                      {lang === 'bn' ? 'স্টোরের বিবরণ' : 'Store Description'}
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={storeDesc}
+                      onChange={(e) => setStoreDesc(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-[#101828] dark:text-slate-100 focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                  <button type="submit" className="px-5 min-h-[42px] rounded-xl bg-[#1746A2] hover:bg-[#2563EB] text-white text-xs font-semibold cursor-pointer">
+                    {lang === 'bn' ? 'স্টোর প্রোফাইল সংরক্ষণ করুন' : 'Save Store Profile'}
+                  </button>
+                </form>
+
+                <form onSubmit={handleSubmitVerification} className={`lg:col-span-5 ${cardCls} p-6 space-y-4`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-[#1746A2] dark:text-blue-400" />
+                      <span>{lang === 'bn' ? 'ভেরিফায়েড সেলার ব্যাজ' : 'Merchant Verification'}</span>
+                    </h3>
+                    <span className={`text-xs font-semibold ${store?.verified === 1 ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
+                      {store?.verified === 1 ? (lang === 'bn' ? 'যাচাইকৃত' : 'Verified') : (lang === 'bn' ? 'অপেক্ষমাণ' : 'Unverified')}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#667085] dark:text-slate-400">
+                    {lang === 'bn'
+                      ? 'ভেরিফায়েড সেলার ব্যাজ ও প্রায়োরিটি কুরিয়ার ডিসপ্যাচ অ্যাক্সেসের জন্য ট্রেড লাইসেন্স বা NID রেফারেন্স জমা দিন।'
+                      : 'Submit your NID, Trade License, or Business Registration reference to unlock the Verified Merchant badge and priority courier dispatch.'}
+                  </p>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {lang === 'bn' ? 'ব্যবসায়িক নথি / NID নম্বর *' : 'Trade License / NID Reference *'}
+                    </label>
+                    <input
+                      required
+                      minLength={4}
+                      value={businessDocRef}
+                      onChange={(e) => setBusinessDocRef(e.target.value)}
+                      placeholder="e.g. TRAD/DSCC/041928 or NID"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      {lang === 'bn' ? 'অতিরিক্ত তথ্য (ঐচ্ছিক)' : 'Verification Note (Optional)'}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={verificationNote}
+                      onChange={(e) => setVerificationNote(e.target.value)}
+                      placeholder={lang === 'bn' ? 'শোরুম বা অফিসের ঠিকানা...' : 'Showroom address or distributor info...'}
+                      className="w-full px-3.5 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-[#101828] dark:text-slate-100"
+                    />
+                  </div>
+                  <button type="submit" className="w-full min-h-[40px] rounded-xl border border-[#1746A2] text-[#1746A2] dark:text-blue-400 hover:bg-[#EFF6FF] dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer">
+                    {lang === 'bn' ? 'যাচাইয়ের জন্য আবেদন করুন' : 'Submit Verification Request'}
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {tab === 'products' && (
+              <div className="space-y-4">
+                <div className={`${cardCls} p-4 flex flex-wrap items-center justify-between gap-3`}>
+                  <div>
+                    <p className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">
+                      {lang === 'bn' ? `স্টোর ক্যাটালগ (${products.length}/${maxProducts})` : `Store Catalog (${products.length}/${maxProducts})`}
+                    </p>
+                    <p className="text-xs text-[#667085] dark:text-slate-400">
+                      {lang === 'bn' ? 'CSV এর মাধ্যমে একসাথে পণ্য রপ্তানি বা আমদানি করুন।' : 'Bulk export or import store inventory via CSV.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleExportCsv}
+                      className="inline-flex items-center gap-1.5 px-3.5 min-h-[36px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#101828] dark:text-slate-100 hover:border-[#1746A2] cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'CSV ডাউনলোড' : 'Export CSV'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowCsvImport((v) => !v)}
+                      className="inline-flex items-center gap-1.5 px-3.5 min-h-[36px] rounded-lg bg-[#1746A2] hover:bg-[#2563EB] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'বাল্ক CSV আপলোড' : 'Bulk Import CSV'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {showCsvImport && (
+                  <form onSubmit={handleImportCsv} className={`${cardCls} p-4 space-y-3`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-[#0B1F3A] dark:text-white">
+                        {lang === 'bn' ? 'CSV হেডার: name,brand,category,reference_price,selling_price,stock_qty,description' : 'CSV Headers: name,brand,category,reference_price,selling_price,stock_qty,description'}
+                      </span>
+                      <label className="text-[#1746A2] dark:text-blue-400 font-semibold cursor-pointer hover:underline">
+                        {lang === 'bn' ? 'ফাইল নির্বাচন করুন' : 'Load .csv file'}
+                        <input
+                          type="file"
+                          accept=".csv,text/csv"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!f) return;
+                            f.text().then((txt) => setCsvText(txt)).catch(() => {});
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <textarea
+                      required
+                      rows={4}
+                      value={csvText}
+                      onChange={(e) => setCsvText(e.target.value)}
+                      placeholder={'name,brand,category,reference_price,selling_price,stock_qty,description\nWireless Mouse,Logitech,Electronics,1200,1250,30,Ergonomic wireless mouse'}
+                      className="w-full p-3 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono text-[#101828] dark:text-slate-100"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button type="button" onClick={() => setShowCsvImport(false)} className="px-3 min-h-[34px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold cursor-pointer">
+                        {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                      </button>
+                      <button type="submit" disabled={importingCsv} className="px-4 min-h-[34px] rounded-lg bg-[#1746A2] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer">
+                        {importingCsv ? 'Importing...' : lang === 'bn' ? 'আমদানি শুরু করুন' : 'Import Products'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+                {editingProdId !== null && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (editUploading) {
+                        notify(lang === 'bn' ? 'ছবি আপলোড সম্পন্ন হওয়া পর্যন্ত অপেক্ষা করুন।' : 'Please wait for image uploads to finish.');
+                        return;
+                      }
+                      try {
+                        const variantList = editVariants
+                          .split(',')
+                          .map((v) => v.trim())
+                          .filter(Boolean);
+                        await apiFetch(`/seller/products/${editingProdId}`, {
+                          method: 'PUT',
+                          body: JSON.stringify({
+                            name: editName,
+                            brand: editBrand,
+                            categoryId: editCatId,
+                            subcategory: editSubcat.trim(),
+                            variants: variantList.length > 0 ? variantList : ['Standard'],
+                            description: editDesc,
+                            sellingPrice: Number(editPrice),
+                            discountPercent: Number(editDiscount),
+                            stockQty: Number(editStock),
+                            condition: editCondition,
+                            freeDelivery: editFreeDelivery,
+                            images: editImages,
+                          }),
+                        });
+                        const savedProdId = editingProdId;
+                        setEditingProdId(null);
+                        setStockEdits((prev) => {
+                          if (!(savedProdId in prev)) return prev;
+                          const next = { ...prev };
+                          delete next[savedProdId];
+                          return next;
+                        });
+                        notify(lang === 'bn' ? 'পণ্য আপডেট ও লাইভ সিঙ্ক হয়েছে।' : 'Product updated and synced live.');
+                        await loadDashboard(true);
+                        onRefreshCatalog();
+                      } catch (err) {
+                        notify(err instanceof Error ? err.message : 'Unable to update product.');
+                      }
+                    }}
+                    className="bg-white dark:bg-slate-900 border border-[#1746A2] rounded-2xl p-5 space-y-4"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E4E7EC] dark:border-slate-800">
+                      <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">
+                        {lang === 'bn' ? `পণ্য সম্পাদনা #${editingProdId}` : `Edit Product #${editingProdId}`}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setEditingProdId(null)}
+                        className="text-xs font-medium text-[#667085] dark:text-slate-400 hover:text-[#101828] dark:hover:text-white cursor-pointer"
+                      >
+                        {lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                      <div className="sm:col-span-4">
+                        <label className="block text-[11px] font-medium mb-1">Product Name *</label>
+                        <input required value={editName} onChange={(e) => setEditName(e.target.value)} className={compactInputCls} />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="block text-[11px] font-medium mb-1">Brand *</label>
+                        <input required value={editBrand} onChange={(e) => setEditBrand(e.target.value)} className={compactInputCls} />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label htmlFor="seller-edit-category" className="block text-[11px] font-medium mb-1">Category</label>
+                        <select
+                          id="seller-edit-category"
+                          value={editCatId}
+                          onChange={(e) => setEditCatId(Number(e.target.value))}
+                          className={compactInputCls}
+                        >
+                          {categories.map((c) => (
+                            <option key={c.id} value={c.id}>{c.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-medium mb-1">Subcategory</label>
+                        <input value={editSubcat} onChange={(e) => setEditSubcat(e.target.value)} placeholder="Optional" className={compactInputCls} />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="block text-[11px] font-medium mb-1">Selling Price (৳) *</label>
+                        <input type="number" min={1} required value={editPrice} onChange={(e) => setEditPrice(e.target.value)} className={`${compactInputCls} tabular-nums`} />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-medium mb-1">Discount (%)</label>
+                        <input type="number" min={0} max={85} value={editDiscount} onChange={(e) => setEditDiscount(e.target.value)} className={`${compactInputCls} tabular-nums`} />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-medium mb-1">Stock *</label>
+                        <input type="number" min={0} required value={editStock} onChange={(e) => setEditStock(e.target.value)} className={`${compactInputCls} tabular-nums`} />
+                      </div>
+                      <div className="sm:col-span-5">
+                        <label className="block text-[11px] font-medium mb-1">Variants (comma separated)</label>
+                        <input value={editVariants} onChange={(e) => setEditVariants(e.target.value)} placeholder="e.g. Black, Blue, 128GB" className={compactInputCls} />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label htmlFor="seller-edit-condition" className="block text-[11px] font-medium mb-1">Condition</label>
+                        <select
+                          id="seller-edit-condition"
+                          value={editCondition}
+                          onChange={(e) => setEditCondition(e.target.value as 'new' | 'refurbished')}
+                          className={compactInputCls}
+                        >
+                          <option value="new">New</option>
+                          <option value="refurbished">Refurbished</option>
+                        </select>
+                      </div>
+                      <div className="sm:col-span-3 flex items-center pb-2">
+                        <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                          <input type="checkbox" checked={editFreeDelivery} onChange={(e) => setEditFreeDelivery(e.target.checked)} />
+                          <span>Free Delivery</span>
+                        </label>
+                      </div>
+                      <div className="sm:col-span-12">
+                        <label className="block text-[11px] font-medium mb-1">Description *</label>
+                        <textarea
+                          rows={2}
+                          required
+                          value={editDesc}
+                          onChange={(e) => setEditDesc(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-[#101828] dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+
+                    <ProductImageManager
+                      images={editImages}
+                      onChange={setEditImages}
+                      productTitle={editName.trim() || 'Product'}
+                      onUploadingChange={setEditUploading}
+                      uploadEndpoint="/seller/upload-product-images"
+                      compact
+                    />
+
+                    <div className="flex justify-end gap-2 pt-2 border-t border-[#E4E7EC] dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => setEditingProdId(null)}
+                        className="min-h-[38px] px-4 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-medium cursor-pointer"
+                      >
+                        {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={editUploading}
+                        className="min-h-[38px] px-5 rounded-lg bg-[#1746A2] hover:bg-[#2563EB] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        {editUploading ? 'Uploading Images...' : lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save Changes'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <div className={`${cardCls} overflow-x-auto`}>
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-[#F8FAFC] dark:bg-slate-800 border-b border-[#E4E7EC] dark:border-slate-800 text-[#667085] dark:text-slate-400">
+                      <tr>
+                        <th className="p-3.5">{lang === 'bn' ? 'পণ্য' : 'Product'}</th>
+                        <th className="p-3.5">{lang === 'bn' ? 'ক্যাটাগরি' : 'Category'}</th>
+                        <th className="p-3.5 text-right">{lang === 'bn' ? 'বিক্রয়মূল্য' : 'Selling Price'}</th>
+                        <th className="p-3.5 text-right">{lang === 'bn' ? 'ছাড়' : 'Discount'}</th>
+                        <th className="p-3.5 text-right">{lang === 'bn' ? 'স্টক' : 'Stock'}</th>
+                        <th className="p-3.5">{lang === 'bn' ? 'অবস্থা' : 'Status'}</th>
+                        <th className="p-3.5 text-right">{lang === 'bn' ? 'কার্যক্রম' : 'Action'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
+                      {products.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="p-8 text-center text-[#667085] dark:text-slate-400">
+                            {lang === 'bn'
+                              ? 'এখনো কোনো পণ্য যোগ করা হয়নি। "নতুন পণ্য" থেকে আপনার প্রথম পণ্য যোগ করুন।'
+                              : 'No products added yet. Use Add Product to publish your first item.'}
+                          </td>
+                        </tr>
+                      ) : (
+                        products.slice((sellerProdPage - 1) * SELLER_PAGE_SIZE, sellerProdPage * SELLER_PAGE_SIZE).map((p) => {
+                          const prodGallery = parseSellerGallery(p);
+                          return (
+                            <tr key={p.id} className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/50">
+                              <td className="p-3.5">
+                                <div className="flex items-center gap-2.5 max-w-[260px]">
+                                  <div className="w-10 h-10 rounded-lg overflow-hidden border border-[#E4E7EC] dark:border-slate-700 shrink-0 bg-[#F8FAFC] dark:bg-slate-800">
+                                    <ProductVisual
+                                      imageUrl={p.image_url}
+                                      title={p.name}
+                                      brand={p.brand}
+                                      categorySlug={p.category_slug}
+                                      width={40}
+                                      height={40}
+                                      className="w-full h-full"
+                                      iconSize="w-4 h-4"
+                                    />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-[#101828] dark:text-slate-100 truncate">{p.name}</p>
+                                    <p className="text-[10px] text-[#475467] dark:text-slate-400 tabular-nums">
+                                      {p.brand} · {prodGallery.length} {prodGallery.length === 1 ? 'photo' : 'photos'}
+                                    </p>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="p-3.5 text-[#475467] dark:text-slate-300">{p.category_name}</td>
+                              <td className="p-3.5 text-right font-semibold tabular-nums">{formatBDT(p.selling_price)}</td>
+                              <td className="p-3.5 text-right tabular-nums text-[#475467] dark:text-slate-400">{p.discount_percent}%</td>
+                              <td className="p-3.5 text-right tabular-nums">{p.stock_qty}</td>
+                              <td className="p-3.5 capitalize">{localizeStatus(p.status, lang)}</td>
+                              <td className="p-3.5 text-right space-x-3 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingProdId(p.id);
+                                    setEditName(p.name);
+                                    setEditBrand(p.brand);
+                                    setEditCatId(p.category_id);
+                                    setEditSubcat(p.subcategory || '');
+                                    setEditVariants(parseSellerVariantsText(p));
+                                    setEditDesc(p.description || '');
+                                    setEditPrice(String(p.selling_price));
+                                    setEditDiscount(String(p.discount_percent || 0));
+                                    setEditStock(String(p.stock_qty));
+                                    setEditCondition(p.condition === 'refurbished' ? 'refurbished' : 'new');
+                                    setEditFreeDelivery(Boolean(p.free_delivery));
+                                    setEditImages(prodGallery);
+                                  }}
+                                  className="text-[#1746A2] dark:text-blue-400 font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Pencil className="w-3 h-3" /> {lang === 'bn' ? 'সম্পাদনা' : 'Edit'}
+                                </button>
+                                <button type="button" onClick={() => handleDeleteProduct(p.id)} className="text-red-600 dark:text-red-400 hover:underline inline-flex items-center gap-1 cursor-pointer">
+                                  <Trash2 className="w-3.5 h-3.5" /> {lang === 'bn' ? 'মুছুন' : 'Delete'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                  {products.length > SELLER_PAGE_SIZE && (
+                    <div className="px-4 py-3 border-t border-[#E4E7EC] dark:border-slate-800 flex items-center justify-between text-xs text-[#667085] dark:text-slate-400">
+                      <span className="tabular-nums">
+                        Showing {(sellerProdPage - 1) * SELLER_PAGE_SIZE + 1}–{Math.min(sellerProdPage * SELLER_PAGE_SIZE, products.length)} of {products.length}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={sellerProdPage <= 1}
+                          onClick={() => setSellerProdPage((p) => Math.max(1, p - 1))}
+                          className="px-3 min-h-[34px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold disabled:opacity-40 cursor-pointer"
+                        >
+                          Previous
+                        </button>
+                        <button
+                          type="button"
+                          disabled={sellerProdPage * SELLER_PAGE_SIZE >= products.length}
+                          onClick={() => setSellerProdPage((p) => p + 1)}
+                          className="px-3 min-h-[34px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold disabled:opacity-40 cursor-pointer"
+                        >
+                          Next
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === 'add-product' && (
+              <form onSubmit={handleCreateProduct} className={`max-w-4xl ${cardCls} p-6 space-y-5`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
+                    {lang === 'bn' ? 'নতুন পণ্য তালিকাভুক্ত করুন' : 'List New Product'}
+                  </h2>
+                  <span className="text-xs text-[#667085] dark:text-slate-400 tabular-nums">
+                    Listings: {products.length} / {maxProducts}
+                    {settings?.product_require_admin_approval ? ' · Admin approval required' : ''}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Product Name *</label>
+                    <input required value={pName} onChange={(e) => setPName(e.target.value)} className={inputCls} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Brand *</label>
+                    <input required value={pBrand} onChange={(e) => setPBrand(e.target.value)} className={inputCls} />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label htmlFor="seller-add-category" className="block text-xs font-medium mb-1">Category *</label>
+                    <select id="seller-add-category" value={pCatId} onChange={(e) => setPCatId(Number(e.target.value))} className={inputCls}>
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>{c.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Reference Price (৳) *</label>
+                    <input type="number" min={1} required value={pRefPrice} onChange={(e) => setPRefPrice(e.target.value)} className={`${inputCls} tabular-nums`} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Stock Quantity *</label>
+                    <input type="number" min={0} required value={pStock} onChange={(e) => setPStock(e.target.value)} className={`${inputCls} tabular-nums`} />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Subcategory (optional)</label>
+                    <input value={pSubcat} onChange={(e) => setPSubcat(e.target.value)} placeholder="e.g. Wireless Earbuds, Sneakers" className={inputCls} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Variants (comma separated, optional)</label>
+                    <input value={pVariants} onChange={(e) => setPVariants(e.target.value)} placeholder="e.g. Black, White or M, L, XL" className={inputCls} />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                  <div>
+                    <label htmlFor="seller-add-condition" className="block text-xs font-medium mb-1">Condition</label>
+                    <select id="seller-add-condition" value={pCondition} onChange={(e) => setPCondition(e.target.value as 'new' | 'refurbished')} className={inputCls}>
+                      <option value="new">New</option>
+                      <option value="refurbished">Refurbished</option>
+                    </select>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-medium cursor-pointer pt-4">
+                    <input type="checkbox" checked={pFreeDelivery} onChange={(e) => setPFreeDelivery(e.target.checked)} />
+                    <span>Offer Free Delivery (auto-enabled at ৳3,000+ unless unchecked)</span>
+                  </label>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-[#F5F9FF] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
+                  <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
+                    <input type="checkbox" checked={pApply50} onChange={(e) => setPApply50(e.target.checked)} />
+                    <span>Apply standard NEXORA +৳50 pricing rule</span>
+                  </label>
+                  <span className="text-xs font-bold text-[#1746A2] dark:text-blue-400 tabular-nums">
+                    NEXORA Selling Price: {formatBDT(pApply50 ? (Number(pRefPrice) || 0) + 50 : Number(pCustomPrice) || 0)}
+                  </span>
+                </div>
+
+                {!pApply50 && (
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Custom Selling Price (৳)</label>
+                    <input type="number" min={1} value={pCustomPrice} onChange={(e) => setPCustomPrice(e.target.value)} className={inputCls} />
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-[#E4E7EC] dark:border-slate-800">
+                  <ProductImageManager
+                    images={pImages}
+                    onChange={setPImages}
+                    productTitle={pName.trim() || 'New Product'}
+                    onUploadingChange={setPUploading}
+                    uploadEndpoint="/seller/upload-product-images"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium mb-1">Description *</label>
+                  <textarea
+                    required
+                    rows={3}
+                    value={pDesc}
+                    onChange={(e) => setPDesc(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-[#101828] dark:text-slate-100 focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={pUploading}
+                  className="px-5 min-h-[42px] rounded-xl bg-[#1746A2] hover:bg-[#2563EB] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {pUploading ? 'Uploading Images...' : lang === 'bn' ? 'পণ্য জমা দিন' : 'Submit Product'}
+                </button>
+              </form>
+            )}
+
+            {tab === 'inventory' && (
+              <div className={`${cardCls} overflow-x-auto`}>
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-[#F8FAFC] dark:bg-slate-800 border-b border-[#E4E7EC] dark:border-slate-800 text-[#667085] dark:text-slate-400">
+                    <tr>
+                      <th className="p-3.5">{lang === 'bn' ? 'পণ্য' : 'Product'}</th>
+                      <th className="p-3.5">{lang === 'bn' ? 'বর্তমান স্টক' : 'Current Stock'}</th>
+                      <th className="p-3.5">{lang === 'bn' ? 'স্টক পরিবর্তন' : 'Update Stock'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
+                    {products.length === 0 ? (
+                      <tr>
+                        <td colSpan={3} className="p-8 text-center text-[#667085] dark:text-slate-400">
+                          {lang === 'bn' ? 'ইনভেন্টরিতে এখনো কোনো পণ্য নেই।' : 'No products in inventory yet.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      products.slice((sellerProdPage - 1) * SELLER_PAGE_SIZE, sellerProdPage * SELLER_PAGE_SIZE).map((p) => {
+                        const draftVal = stockEdits[p.id] ?? String(p.stock_qty);
+                        return (
+                          <tr key={p.id}>
+                            <td className="p-3.5 font-medium text-[#101828] dark:text-slate-100">{p.name}</td>
+                            <td className="p-3.5 tabular-nums font-semibold">
+                              <span className={p.stock_qty <= lowStockThreshold ? 'text-red-600 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'}>
+                                {p.stock_qty} {lang === 'bn' ? 'টি' : 'units'}
+                              </span>
+                            </td>
+                            <td className="p-3.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={draftVal}
+                                  onChange={(e) => setStockEdits((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                                  aria-label={`Set stock for ${p.name}`}
+                                  className="w-20 px-2.5 min-h-[34px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextQty = Math.max(0, Math.round(Number(draftVal) || 0));
+                                    handleUpdateStock(p.id, nextQty);
+                                  }}
+                                  className="px-3 min-h-[34px] rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer"
+                                >
+                                  {lang === 'bn' ? 'আপডেট' : 'Update'}
+                                </button>
+                                <button type="button" onClick={() => handleAdjustStock(p.id, 10)} className="px-3 min-h-[34px] rounded-lg bg-[#EFF6FF] dark:bg-slate-800 text-[#1746A2] dark:text-blue-400 font-semibold cursor-pointer">
+                                  +10
+                                </button>
+                                <button type="button" onClick={() => handleAdjustStock(p.id, -1)} className="px-3 min-h-[34px] rounded-lg bg-[#F8FAFC] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 cursor-pointer">
+                                  -1
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+                {products.length > SELLER_PAGE_SIZE && (
+                  <div className="px-4 py-3 border-t border-[#E4E7EC] dark:border-slate-800 flex items-center justify-between text-xs text-[#667085] dark:text-slate-400">
+                    <span className="tabular-nums">
+                      Showing {(sellerProdPage - 1) * SELLER_PAGE_SIZE + 1}–{Math.min(sellerProdPage * SELLER_PAGE_SIZE, products.length)} of {products.length}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={sellerProdPage <= 1}
+                        onClick={() => setSellerProdPage((p) => Math.max(1, p - 1))}
+                        className="px-3 min-h-[34px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold disabled:opacity-40 cursor-pointer"
+                      >
+                        Previous
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sellerProdPage * SELLER_PAGE_SIZE >= products.length}
+                        onClick={() => setSellerProdPage((p) => p + 1)}
+                        className="px-3 min-h-[34px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold disabled:opacity-40 cursor-pointer"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === 'analytics' && (
+              <div className="space-y-6">
+                <div className={`${cardCls} p-5 flex flex-wrap items-center justify-between gap-3`}>
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
+                      {lang === 'bn' ? 'উন্নত বিক্রয় ও স্টক বিশ্লেষণ' : 'Store Sales & Stock Analytics'}
+                    </h2>
+                    <p className="text-xs text-[#667085] dark:text-slate-400">
+                      {lang === 'bn' ? `গত ${analyticsDays} দিনের বাস্তব অর্ডার ও স্টক সতর্কতা` : `Live order performance & low-stock alerts over ${analyticsDays} days`}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleExportOrdersCsv}
+                      className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-xs font-semibold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#1746A2] dark:text-blue-400" />
+                      <span>{lang === 'bn' ? 'এক্সেল সেলস রিপোর্ট (.csv)' : 'Excel Sales Report (.csv)'}</span>
+                    </button>
+                    <div className="flex items-center gap-1.5 bg-[#F8FAFC] dark:bg-slate-800 p-1 rounded-lg border border-[#E4E7EC] dark:border-slate-700">
+                      {[7, 30, 90].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => setAnalyticsDays(d)}
+                          className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                            analyticsDays === d ? 'bg-[#1746A2] text-white' : 'text-[#475467] dark:text-slate-300'
+                          }`}
+                        >
+                          {d}d
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {loadingAnalytics || !analytics ? (
+                  <div className={`${cardCls} p-8 text-center text-xs text-[#667085]`}>
+                    {lang === 'bn' ? 'বিশ্লেষণ লোড হচ্ছে...' : 'Loading analytics...'}
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                      {[
+                        { label: lang === 'bn' ? 'অর্ডার সংখ্যা' : 'Orders', val: String(analytics.summary.totalOrders) },
+                        { label: lang === 'bn' ? 'বিক্রিত ইউনিট' : 'Units Sold', val: String(analytics.summary.unitsSold) },
+                        { label: lang === 'bn' ? 'মোট বিক্রয়' : 'Gross Revenue', val: formatBDT(analytics.summary.grossRevenue) },
+                        { label: lang === 'bn' ? 'গড় অর্ডার মূল্য' : 'Avg Order Value', val: formatBDT(analytics.summary.averageOrderValue) },
+                        { label: lang === 'bn' ? 'কম স্টক সতর্কতা' : 'Low Stock Alerts', val: String(analytics.summary.lowStockCount) },
+                      ].map((k) => (
+                        <div key={k.label} className={`${cardCls} p-4`}>
+                          <p className="text-[11px] text-[#667085] dark:text-slate-400">{k.label}</p>
+                          <p className="font-display font-bold text-xl text-[#0B1F3A] dark:text-white mt-1 tabular-nums">{k.val}</p>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                      <div className={`${cardCls} p-5 space-y-3`}>
+                        <div className="flex items-center justify-between">
+                          <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">
+                            {lang === 'bn' ? `কম স্টক সতর্কতা (≤${analytics.summary.lowStockThreshold})` : `Low Stock Alerts (≤${analytics.summary.lowStockThreshold})`}
+                          </h3>
+                          <button type="button" onClick={() => setTab('inventory')} className="text-xs font-semibold text-[#1746A2] dark:text-blue-400 hover:underline cursor-pointer">
+                            {lang === 'bn' ? 'ইনভেন্টরি দেখুন' : 'Manage Inventory'}
+                          </button>
+                        </div>
+                        {analytics.lowStockProducts.length === 0 ? (
+                          <p className="text-xs text-emerald-700 dark:text-emerald-400">
+                            {lang === 'bn' ? 'সকল পণ্যে পর্যাপ্ত স্টক রয়েছে।' : 'All store products have healthy stock levels.'}
+                          </p>
+                        ) : (
+                          <div className="divide-y divide-[#E4E7EC] dark:divide-slate-800 text-xs">
+                            {analytics.lowStockProducts.map((lp) => (
+                              <div key={lp.id} className="py-2 flex items-center justify-between gap-2">
+                                <span className="font-medium text-[#101828] dark:text-slate-100 truncate">{lp.name}</span>
+                                <span className="font-bold text-red-600 dark:text-red-400 tabular-nums shrink-0">{lp.stock_qty} left</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className={`${cardCls} p-5 space-y-3`}>
+                        <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">
+                          {lang === 'bn' ? 'ক্যাটাগরি অনুযায়ী বিক্রয়' : 'Category Sales Breakdown'}
+                        </h3>
+                        {analytics.categoryBreakdown.length === 0 ? (
+                          <p className="text-xs text-[#667085] dark:text-slate-400">
+                            {lang === 'bn' ? 'এই সময়ে কোনো বিক্রয় তথ্য নেই।' : 'No category sales recorded in this period.'}
+                          </p>
+                        ) : (
+                          <table className="w-full text-xs text-left">
+                            <thead>
+                              <tr className="border-b border-[#E4E7EC] dark:border-slate-800 text-[#667085]">
+                                <th className="py-2">{lang === 'bn' ? 'ক্যাটাগরি' : 'Category'}</th>
+                                <th className="py-2 text-right">{lang === 'bn' ? 'ইউনিট' : 'Units'}</th>
+                                <th className="py-2 text-right">{lang === 'bn' ? 'বিক্রয়' : 'Gross'}</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
+                              {analytics.categoryBreakdown.map((c) => (
+                                <tr key={c.category_name}>
+                                  <td className="py-2 font-medium">{c.category_name}</td>
+                                  <td className="py-2 text-right tabular-nums">{c.units_sold}</td>
+                                  <td className="py-2 text-right font-semibold tabular-nums">{formatBDT(c.gross_sales)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {tab === 'orders' && (
+              <div className={`${cardCls} p-5 space-y-4`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
+                      {lang === 'bn' ? 'অর্ডার ডেলিভারি ও ফুলফিলমেন্ট' : 'Order Fulfillment & Courier Dispatch'}
+                    </h2>
+                    <p className="text-xs text-[#667085] dark:text-slate-400">
+                      {store?.verified === 1
+                        ? lang === 'bn'
+                          ? 'ভেরিফায়েড স্টোর: আইটেম ফুলফিলমেন্ট স্ট্যাটাস ও কুরিয়ার ট্র্যাকিং তথ্য আপডেট করুন।'
+                          : 'Verified store: update fulfillment status and manual courier tracking details.'
+                        : lang === 'bn'
+                          ? 'আইটেম স্ট্যাটাস ও ট্র্যাকিং নম্বর আপডেট করুন।'
+                          : 'Update item fulfillment stages and courier tracking numbers.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleExportOrdersCsv}
+                    className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] dark:hover:bg-slate-700 text-xs font-semibold text-[#0B1F3A] dark:text-slate-100 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#1746A2] dark:text-blue-400" />
+                    <span>{lang === 'bn' ? 'অর্ডার এক্সেল রিপোর্ট (.csv)' : 'Download Orders Excel (.csv)'}</span>
+                  </button>
+                </div>
+                {orders.length === 0 ? (
+                  <p className="text-xs text-[#667085] dark:text-slate-400 py-6">
+                    {lang === 'bn' ? 'আপনার স্টোরে এখনো কোনো অর্ডার আসেনি।' : 'No order items recorded for your store yet.'}
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-[#F8FAFC] dark:bg-slate-800 border-b border-[#E4E7EC] dark:border-slate-800 text-[#667085] dark:text-slate-400">
+                        <tr>
+                          <th className="p-3">{lang === 'bn' ? 'অর্ডার #' : 'Order #'}</th>
+                          <th className="p-3">{lang === 'bn' ? 'পণ্য ও ক্রেতা' : 'Product / Customer'}</th>
+                          <th className="p-3">{lang === 'bn' ? 'ফুলফিলমেন্ট' : 'Fulfillment'}</th>
+                          <th className="p-3">{lang === 'bn' ? 'কুরিয়ার / ট্র্যাকিং' : 'Courier & Tracking'}</th>
+                          <th className="p-3 text-right">{lang === 'bn' ? 'নিট আয়' : 'Net'}</th>
+                          <th className="p-3 text-right">{lang === 'bn' ? 'কার্যক্রম' : 'Actions'}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
+                        {orders.slice((sellerOrderPage - 1) * SELLER_PAGE_SIZE, sellerOrderPage * SELLER_PAGE_SIZE).map((o) => {
+                          const draft = fulfillmentDrafts[o.id] || {
+                            status: o.fulfillment_status || 'pending',
+                            courier: o.courier_name || '',
+                            tracking: o.tracking_number || '',
+                          };
+                          return (
+                            <tr key={o.id}>
+                              <td className="p-3 font-mono font-semibold text-[#1746A2] dark:text-blue-400">
+                                {o.order_number}
+                                <p className="font-sans text-[11px] font-normal text-[#667085] capitalize">
+                                  {localizeStatus(o.order_status || '', lang)} · {localizeStatus(o.payment_status || '', lang)}
+                                </p>
+                              </td>
+                              <td className="p-3">
+                                <p className="font-medium text-[#101828] dark:text-slate-100">{o.product_name} × {o.quantity}</p>
+                                <p className="text-[11px] text-[#667085]">{o.customer_name} · {o.division}</p>
+                              </td>
+                              <td className="p-3">
+                                <select
+                                  aria-label={`Fulfillment status for ${o.order_number}`}
+                                  value={draft.status}
+                                  onChange={(e) =>
+                                    setFulfillmentDrafts((prev) => ({
+                                      ...prev,
+                                      [o.id]: { ...draft, status: e.target.value },
+                                    }))
+                                  }
+                                  className="px-2 min-h-[32px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                                >
+                                  <option value="pending">Pending</option>
+                                  <option value="packed">Packed</option>
+                                  <option value="shipped">Shipped</option>
+                                  <option value="delivered">Delivered</option>
+                                </select>
+                              </td>
+                              <td className="p-3 space-y-1">
+                                <input
+                                  value={draft.courier}
+                                  onChange={(e) =>
+                                    setFulfillmentDrafts((prev) => ({
+                                      ...prev,
+                                      [o.id]: { ...draft, courier: e.target.value },
+                                    }))
+                                  }
+                                  placeholder={lang === 'bn' ? 'কুরিয়ার কোম্পানির নাম' : 'Courier Company'}
+                                  className="w-32 px-2 min-h-[28px] rounded border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] block"
+                                />
+                                <input
+                                  value={draft.tracking}
+                                  onChange={(e) =>
+                                    setFulfillmentDrafts((prev) => ({
+                                      ...prev,
+                                      [o.id]: { ...draft, tracking: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="Tracking ID"
+                                  className="w-32 px-2 min-h-[28px] rounded border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-mono block"
+                                />
+                              </td>
+                              <td className="p-3 text-right tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
+                                {formatBDT(o.seller_earning)}
+                              </td>
+                              <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  disabled={savingFulfillmentId === o.id}
+                                  onClick={() => handleSaveFulfillment(o)}
+                                  className="px-3 min-h-[36px] rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  {savingFulfillmentId === o.id ? '...' : lang === 'bn' ? 'সংরক্ষণ' : 'Save'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    {orders.length > SELLER_PAGE_SIZE && (
+                      <div className="pt-3 mt-3 border-t border-[#E4E7EC] dark:border-slate-800 flex items-center justify-between text-xs text-[#667085] dark:text-slate-400">
+                        <span className="tabular-nums">
+                          Showing {(sellerOrderPage - 1) * SELLER_PAGE_SIZE + 1}–{Math.min(sellerOrderPage * SELLER_PAGE_SIZE, orders.length)} of {orders.length}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={sellerOrderPage <= 1}
+                            onClick={() => setSellerOrderPage((p) => Math.max(1, p - 1))}
+                            className="px-3 min-h-[34px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold disabled:opacity-40 cursor-pointer"
+                          >
+                            Previous
+                          </button>
+                          <button
+                            type="button"
+                            disabled={sellerOrderPage * SELLER_PAGE_SIZE >= orders.length}
+                            onClick={() => setSellerOrderPage((p) => p + 1)}
+                            className="px-3 min-h-[34px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold disabled:opacity-40 cursor-pointer"
+                          >
+                            Next
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === 'commissions' && financials && (
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className={`${cardCls} p-4`}>
+                    <p className="text-xs text-[#667085] dark:text-slate-400">{lang === 'bn' ? 'মোট বিক্রয়' : 'Total Gross'}</p>
+                    <p className="font-display font-bold text-2xl text-[#0B1F3A] dark:text-white mt-1 tabular-nums">{formatBDT(financials.grossSales)}</p>
+                  </div>
+                  <div className={`${cardCls} p-4`}>
+                    <p className="text-xs text-[#667085] dark:text-slate-400">{lang === 'bn' ? `মোট কমিশন (${commissionPct}%)` : `Platform Commission (${commissionPct}%)`}</p>
+                    <p className="font-display font-bold text-2xl text-red-600 dark:text-red-400 mt-1 tabular-nums">-{formatBDT(financials.platformCommission)}</p>
+                  </div>
+                  <div className={`${cardCls} p-4`}>
+                    <p className="text-xs text-[#667085] dark:text-slate-400">{lang === 'bn' ? `নিট সেলার আয় (${sellerSharePct}%)` : `Net Seller Earnings (${sellerSharePct}%)`}</p>
+                    <p className="font-display font-bold text-2xl text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums">{formatBDT(financials.netEarnings)}</p>
+                  </div>
+                </div>
+
+                <div className={`${cardCls} p-5 space-y-4`}>
+                  <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
+                    {lang === 'bn' ? 'আইটেম ভিত্তিক কমিশন বিবরণী' : 'Order Item Commission Ledger'}
+                  </h2>
+                  {orders.length === 0 ? (
+                    <p className="text-xs text-[#667085] dark:text-slate-400 py-4">
+                      {lang === 'bn' ? 'কোনো কমিশন এন্ট্রি পাওয়া যায়নি।' : 'No commission entries recorded yet.'}
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-[#F8FAFC] dark:bg-slate-800 border-b border-[#E4E7EC] dark:border-slate-800 text-[#667085] dark:text-slate-400">
+                          <tr>
+                            <th className="p-3">{lang === 'bn' ? 'অর্ডার #' : 'Order #'}</th>
+                            <th className="p-3">{lang === 'bn' ? 'পণ্য' : 'Product'}</th>
+                            <th className="p-3 text-right">{lang === 'bn' ? 'সংখ্যা' : 'Qty'}</th>
+                            <th className="p-3 text-right">{lang === 'bn' ? 'মোট' : 'Gross'}</th>
+                            <th className="p-3 text-right">{lang === 'bn' ? 'কমিশন' : 'Commission'}</th>
+                            <th className="p-3 text-right">{lang === 'bn' ? 'নিট আয়' : 'Net Earning'}</th>
+                            <th className="p-3">{lang === 'bn' ? 'অবস্থা' : 'Status'}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
+                          {orders.slice((sellerOrderPage - 1) * SELLER_PAGE_SIZE, sellerOrderPage * SELLER_PAGE_SIZE).map((o) => (
+                            <tr key={o.id}>
+                              <td className="p-3 font-mono font-semibold text-[#1746A2] dark:text-blue-400">{o.order_number}</td>
+                              <td className="p-3 font-medium">{o.product_name}</td>
+                              <td className="p-3 text-right tabular-nums">{o.quantity}</td>
+                              <td className="p-3 text-right tabular-nums">{formatBDT(o.line_total)}</td>
+                              <td className="p-3 text-right tabular-nums text-red-600 dark:text-red-400">
+                                -{formatBDT(o.commission_amount)} ({Math.round(o.commission_rate * 100)}%)
+                              </td>
+                              <td className="p-3 text-right tabular-nums font-bold text-emerald-700 dark:text-emerald-400">{formatBDT(o.seller_earning)}</td>
+                              <td className="p-3 capitalize">
+                                {localizeStatus(o.payment_status || '', lang)} · {localizeStatus(o.order_status || '', lang)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === 'payouts' && financials && (
+              <div className="space-y-6">
+                {wallet && (
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className={`${cardCls} p-4`}>
+                      <p className="text-[11px] font-semibold text-[#667085] dark:text-slate-400">
+                        {lang === 'bn' ? 'উত্তোলনযোগ্য ওয়ালেট' : 'Wallet Available'}
+                      </p>
+                      <p className="font-display font-extrabold text-xl text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums">
+                        {formatBDT(wallet.available_balance)}
+                      </p>
+                    </div>
+                    <div className={`${cardCls} p-4`}>
+                      <p className="text-[11px] font-semibold text-[#667085] dark:text-slate-400">
+                        {lang === 'bn' ? 'অপেক্ষমাণ এস্ক্রো' : 'Pending Verification'}
+                      </p>
+                      <p className="font-display font-extrabold text-xl text-amber-700 dark:text-amber-400 mt-1 tabular-nums">
+                        {formatBDT(financials.pendingEarnings)}
+                      </p>
+                    </div>
+                    <div className={`${cardCls} p-4`}>
+                      <p className="text-[11px] font-semibold text-[#667085] dark:text-slate-400">
+                        {lang === 'bn' ? 'মোট অর্জিত' : 'Lifetime Credited'}
+                      </p>
+                      <p className="font-display font-extrabold text-xl text-[#0B1F3A] dark:text-white mt-1 tabular-nums">
+                        {formatBDT(wallet.total_earned)}
+                      </p>
+                    </div>
+                    <div className={`${cardCls} p-4`}>
+                      <p className="text-[11px] font-semibold text-[#667085] dark:text-slate-400">
+                        {lang === 'bn' ? 'পরিশোধিত পেআউট' : 'Total Paid Out'}
+                      </p>
+                      <p className="font-display font-extrabold text-xl text-[#1746A2] dark:text-blue-400 mt-1 tabular-nums">
+                        {formatBDT(wallet.total_paid_out)}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  <form onSubmit={handleRequestPayout} className={`lg:col-span-5 ${cardCls} p-6 space-y-4`}>
+                    <div className="flex items-center justify-between">
+                      <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white flex items-center gap-2">
+                        <DollarSign className="w-4 h-4 text-[#1746A2] dark:text-blue-400" />
+                        <span>{lang === 'bn' ? 'পেআউট অনুরোধ' : 'Request Payout'}</span>
+                      </h2>
+                      <span className="text-xs font-bold text-[#1746A2] dark:text-blue-400 tabular-nums">
+                        {formatBDT(financials.availableBalance)}
+                      </span>
+                    </div>
+                    {settings?.seller_payout_rules && (
+                      <p className="text-[11px] text-[#667085] dark:text-slate-300 bg-[#F8FAFC] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 rounded-lg p-2.5">
+                        {settings.seller_payout_rules}
+                      </p>
+                    )}
+                    <div>
+                      <label className="block text-xs font-medium mb-1">Amount (BDT, min {formatBDT(minWithdrawal)})</label>
+                      <input type="number" min={minWithdrawal} required value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className={inputCls} />
+                    </div>
+                    <div>
+                      <label htmlFor="seller-payout-method" className="block text-xs font-medium mb-1">Method</label>
+                      <select
+                        id="seller-payout-method"
+                        value={payMethod}
+                        onChange={(e) => setPayMethod(e.target.value as 'bkash' | 'nagad' | 'rocket' | 'bank')}
+                        className={inputCls}
+                      >
+                        <option value="bkash">bKash</option>
+                        <option value="nagad">Nagad</option>
+                        <option value="rocket">Rocket</option>
+                        <option value="bank">Bank Transfer</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium mb-1">Account / Wallet Number</label>
+                      <input required value={payDetails} onChange={(e) => setPayDetails(e.target.value)} placeholder="e.g. 017XXXXXXXX or Bank A/C" className={inputCls} />
+                    </div>
+                    <button type="submit" className="w-full min-h-[42px] rounded-xl bg-[#1746A2] hover:bg-[#2563EB] text-white text-xs font-semibold cursor-pointer">
+                      {lang === 'bn' ? 'পেআউট অনুরোধ পাঠান' : 'Submit Payout Request'}
+                    </button>
+                  </form>
+
+                  <div className={`lg:col-span-7 ${cardCls} p-6`}>
+                    <h3 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white mb-4">
+                      {lang === 'bn' ? 'পেআউট ইতিহাস' : 'Payout History'}
+                    </h3>
+                    {payouts.length === 0 ? (
+                      <p className="text-xs text-[#667085] dark:text-slate-400">
+                        {lang === 'bn' ? 'এখনো কোনো পেআউট অনুরোধ করা হয়নি।' : 'No payout requests submitted yet.'}
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {payouts.map((py) => (
+                          <div key={py.id} className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 flex items-center justify-between text-xs">
+                            <div>
+                              <p className="font-bold text-[#101828] dark:text-white tabular-nums">{formatBDT(py.amount)} · {py.method.toUpperCase()}</p>
+                              <p className="text-[#667085] dark:text-slate-400">{py.account_details} · {py.requested_at.slice(0, 10)}</p>
+                            </div>
+                            <span className="capitalize font-semibold text-[#1746A2] dark:text-blue-400">{localizeStatus(py.status, lang)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className={`${cardCls} p-6`}>
+                  <h3 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white mb-3">
+                    {lang === 'bn' ? 'ওয়ালেট ও লেজার বিবরণী' : 'Wallet & Ledger Entries'}
+                  </h3>
+                  {ledger.length === 0 ? (
+                    <p className="text-xs text-[#667085] dark:text-slate-400">
+                      {lang === 'bn' ? 'পেমেন্ট যাচাইয়ের পর এখানে লেজার এন্ট্রি দেখা যাবে।' : 'Verified payment credits, refunds, and payout debits will appear here.'}
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-[#F8FAFC] dark:bg-slate-800 border-b border-[#E4E7EC] dark:border-slate-700 text-[#667085] dark:text-slate-400">
+                          <tr>
+                            <th className="p-3">{lang === 'bn' ? 'তারিখ' : 'Date'}</th>
+                            <th className="p-3">{lang === 'bn' ? 'ধরন' : 'Type'}</th>
+                            <th className="p-3">{lang === 'bn' ? 'অর্ডার #' : 'Order #'}</th>
+                            <th className="p-3">{lang === 'bn' ? 'বিবরণ' : 'Note'}</th>
+                            <th className="p-3 text-right">{lang === 'bn' ? 'পরিমাণ' : 'Amount'}</th>
+                            <th className="p-3 text-right">{lang === 'bn' ? 'ব্যালেন্স' : 'Balance'}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
+                          {ledger.map((row) => (
+                            <tr key={row.id}>
+                              <td className="p-3 text-[#667085] dark:text-slate-400 tabular-nums">{row.created_at.slice(0, 16)}</td>
+                              <td className="p-3 font-semibold">{localizeStatus(row.entry_type, lang)}</td>
+                              <td className="p-3 font-mono text-[#1746A2] dark:text-blue-400">{row.order_number || '—'}</td>
+                              <td className="p-3 text-[#475467] dark:text-slate-300">{row.note || '—'}</td>
+                              <td
+                                className={`p-3 text-right font-bold tabular-nums ${
+                                  row.amount >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {row.amount >= 0 ? `+${formatBDT(row.amount)}` : formatBDT(row.amount)}
+                              </td>
+                              <td className="p-3 text-right tabular-nums font-semibold">{formatBDT(row.balance_after)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === 'reviews' && (
+              <div className={`${cardCls} p-6 space-y-3`}>
+                <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
+                  {lang === 'bn' ? 'পণ্যের রিভিউ' : 'Product Reviews'}
+                </h2>
+                {reviews.length === 0 ? (
+                  <p className="text-xs text-[#667085] dark:text-slate-400">
+                    {lang === 'bn' ? 'আপনার পণ্যে এখনো কোনো ক্রেতা রিভিউ নেই।' : 'No buyer reviews yet for your products.'}
+                  </p>
+                ) : (
+                  reviews.map((r) => (
+                    <div key={r.id} className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 text-xs">
+                      <p className="font-semibold text-[#101828] dark:text-white">{r.product_name} · {r.rating}/5</p>
+                      <p className="text-[#667085] dark:text-slate-300 mt-1">"{r.comment}" — {r.user_name}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {tab === 'notifications' && (
+              <div className={`${cardCls} p-6 space-y-3`}>
+                <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
+                  {lang === 'bn' ? 'সেলার নোটিফিকেশন' : 'Seller Notifications'}
+                </h2>
+                {notifications.length === 0 ? (
+                  <p className="text-xs text-[#667085] dark:text-slate-400">
+                    {lang === 'bn' ? 'এখনো কোনো নোটিফিকেশন নেই।' : 'No notifications yet.'}
+                  </p>
+                ) : (
+                  notifications.map((n) => (
+                    <div key={n.id} className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 text-xs">
+                      <p className="font-semibold text-[#101828] dark:text-white">{n.title}</p>
+                      <p className="text-[#667085] dark:text-slate-300 mt-0.5">{n.message}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </main>
+    </div>
+  );
+}

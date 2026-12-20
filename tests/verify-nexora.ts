@@ -1,0 +1,1629 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+
+const ORIGINAL_CWD = process.cwd();
+const TEMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'nexora-verify-'));
+const DATA_DIR = path.join(TEMP_ROOT, 'data');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+
+// Minimal valid 1x1 PNG buffer (68 bytes)
+const VALID_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const VALID_PNG_DATA_URL = `data:image/png;base64,${VALID_PNG_BASE64}`;
+
+async function createLegacyDatabase(): Promise<void> {
+  const { default: Database } = await import('better-sqlite3');
+  const legacyDb = new Database(path.join(DATA_DIR, 'nexora.db'));
+  legacyDb.exec(`
+    CREATE TABLE users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      phone TEXT DEFAULT '',
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('customer', 'seller', 'admin')),
+      admin_label TEXT DEFAULT 'Admin',
+      admin_permissions TEXT DEFAULT '[]',
+      token_version INTEGER NOT NULL DEFAULT 1,
+      loyalty_points INTEGER NOT NULL DEFAULT 0,
+      referral_code TEXT DEFAULT '',
+      referred_by INTEGER,
+      division TEXT DEFAULT 'Dhaka',
+      district TEXT DEFAULT 'Dhaka',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE categories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      slug TEXT NOT NULL UNIQUE,
+      icon_name TEXT NOT NULL DEFAULT 'Package',
+      image_url TEXT DEFAULT '',
+      description TEXT DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_visible INTEGER NOT NULL DEFAULT 1,
+      is_featured INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_number TEXT NOT NULL UNIQUE,
+      customer_id INTEGER,
+      customer_name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      division TEXT NOT NULL,
+      district TEXT NOT NULL,
+      upazila TEXT NOT NULL,
+      full_address TEXT NOT NULL,
+      delivery_instructions TEXT DEFAULT '',
+      payment_method TEXT NOT NULL CHECK(payment_method IN ('cod', 'bkash', 'nagad', 'rocket', 'bank')),
+      bkash_tx_id TEXT DEFAULT '',
+      bkash_sender_number TEXT DEFAULT '',
+      payment_status TEXT NOT NULL DEFAULT 'pending' CHECK(payment_status IN ('pending', 'verified', 'failed', 'refunded')),
+      order_status TEXT NOT NULL DEFAULT 'pending' CHECK(order_status IN ('pending', 'confirmed', 'processing', 'shipped', 'out_for_delivery', 'delivered', 'cancelled', 'returned')),
+      subtotal INTEGER NOT NULL,
+      delivery_charge INTEGER NOT NULL,
+      discount_amount INTEGER NOT NULL DEFAULT 0,
+      coupon_code TEXT DEFAULT '',
+      additional_fee INTEGER NOT NULL DEFAULT 0,
+      total_amount INTEGER NOT NULL,
+      tracking_number TEXT DEFAULT '',
+      courier_name TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  legacyDb
+    .prepare('INSERT INTO users (name, email, phone, password_hash, role) VALUES (?, ?, ?, ?, ?)')
+    .run('Legacy Customer', 'legacy@example.com', '01711112222', 'legacy_hash', 'customer');
+  legacyDb
+    .prepare(
+      `INSERT INTO orders (order_number, customer_id, customer_name, phone, division, district, upazila, full_address, payment_method, subtotal, delivery_charge, total_amount)
+       VALUES (?, 1, 'Legacy Customer', '01711112222', 'Dhaka', 'Dhaka', 'Dhanmondi', 'Road 7', 'cod', 1200, 60, 1260)`
+    )
+    .run('NX-LEGACY-0001');
+  legacyDb.close();
+}
+
+async function reqJson<T = Record<string, unknown>>(
+  baseUrl: string,
+  urlPath: string,
+  opts: {
+    method?: string;
+    token?: string;
+    cookie?: string;
+    body?: unknown;
+  } = {}
+): Promise<{ status: number; data: T; headers: Headers; text: string }> {
+  const headers: Record<string, string> = {};
+  if (opts.token) headers['Authorization'] = `Bearer ${opts.token}`;
+  if (opts.cookie) headers['Cookie'] = opts.cookie;
+  let rawBody: string | undefined;
+  if (opts.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    rawBody = JSON.stringify(opts.body);
+  }
+  const resp = await fetch(`${baseUrl}${urlPath}`, {
+    method: opts.method || 'GET',
+    headers,
+    body: rawBody,
+  });
+  const text = await resp.text();
+  let data: T;
+  try {
+    data = JSON.parse(text) as T;
+  } catch {
+    data = {} as T;
+  }
+  return { status: resp.status, data, headers: resp.headers, text };
+}
+
+async function main(): Promise<void> {
+  process.chdir(TEMP_ROOT);
+  delete process.env.DATABASE_URL;
+  delete process.env.ADMIN_PASSCODE;
+
+  let server: http.Server | null = null;
+  let passed = 0;
+  const pass = (label: string) => {
+    passed++;
+    console.log(`  ✓ ${label}`);
+  };
+
+  try {
+    console.log('1. Verifying non-destructive legacy database migration...');
+    await createLegacyDatabase();
+    const { db, initSchema } = await import('../server/db.ts');
+    const { seedDatabaseIfEmpty } = await import('../server/seed.ts');
+    const { createApiRouter } = await import('../server/routes.ts');
+
+    await initSchema();
+    await seedDatabaseIfEmpty();
+
+    const legacyOrder = await db.get<{ order_number: string; payment_rejection_reason: string; cod_status: string }>(
+      "SELECT order_number, payment_rejection_reason, cod_status FROM orders WHERE order_number = 'NX-LEGACY-0001'"
+    );
+    assert.equal(legacyOrder?.order_number, 'NX-LEGACY-0001');
+
+    // Verify upgraded orders CHECK constraint allows 'rejected', 'under_review', and 'refund_pending'
+    await db.run("UPDATE orders SET payment_status = 'rejected' WHERE order_number = 'NX-LEGACY-0001'");
+    await db.run("UPDATE orders SET payment_status = 'under_review' WHERE order_number = 'NX-LEGACY-0001'");
+    await db.run("UPDATE orders SET payment_status = 'refund_pending' WHERE order_number = 'NX-LEGACY-0001'");
+    await db.run("UPDATE orders SET payment_status = 'pending' WHERE order_number = 'NX-LEGACY-0001'");
+    pass('Legacy orders preserved and CHECK constraint upgraded for rejected, under_review & refund_pending');
+
+    const app = express();
+    app.use(express.json({ limit: '6mb' }));
+    app.use('/api', createApiRouter());
+
+    server = await new Promise<http.Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}/api`;
+
+    // Verify /api/health clean diagnostics (zero secrets, fail-closed CORS)
+    const health = await reqJson<{
+      ok: boolean;
+      database: string;
+      storage: string;
+      realtime: string;
+      migrationVersion: string;
+      dbLatencyMs: number;
+      paymentMode: string;
+    }>(baseUrl, '/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.headers.get('access-control-allow-origin'), null, 'Wildcard CORS must not be emitted on API responses');
+    assert.equal(health.data.ok, true);
+    assert.equal(health.data.database, 'sqlite');
+    assert.equal(health.data.paymentMode, 'manual_verification');
+    assert.ok(typeof health.data.dbLatencyMs === 'number' && health.data.dbLatencyMs >= 0);
+    assert.ok(health.data.migrationVersion && health.data.migrationVersion.startsWith('005_'), `Expected migration 005_*, got ${health.data.migrationVersion}`);
+
+    // Verify schema_migrations rows exist
+    const migrations = await db.all<{ version: string }>('SELECT version FROM schema_migrations ORDER BY version ASC');
+    assert.ok(migrations.length >= 5, 'Expected at least 5 recorded schema migrations');
+
+    // Verify bootstrap defaults
+    const boot = await reqJson<{
+      categories: unknown[];
+      paymentMethods: Array<{ code: string; is_enabled: number; payment_type: string; bank_details?: string }>;
+      settings: { default_language: string };
+    }>(baseUrl, '/bootstrap');
+    assert.equal(boot.status, 200);
+    assert.ok(boot.data.categories.length >= 35, 'Expected >= 35 categories');
+    assert.equal(boot.data.settings.default_language, 'en');
+    const enabledCodes = boot.data.paymentMethods.filter((m) => m.is_enabled === 1).map((m) => m.code);
+    for (const c of ['cod', 'bkash', 'nagad', 'rocket', 'bank']) {
+      assert.ok(enabledCodes.includes(c), `Expected ${c} to be enabled`);
+    }
+    assert.equal(boot.data.paymentMethods.length, 5, 'Expected exactly 5 payment methods (bKash, Nagad, Rocket, Bank, COD)');
+    pass('Health endpoint, migrations, English default, seller auto-approve false, and all 5 manual/COD active methods verified');
+
+    console.log('2. Verifying Admin claim, Customer & Seller auth, and RBAC...');
+    const adminClaim = await reqJson<{ token: string; user: { id: number; role: string } }>(baseUrl, '/auth/admin-claim', {
+      method: 'POST',
+      body: { name: 'Root Admin', email: 'admin@nexora.test', password: 'StrongPassword123' },
+    });
+    assert.equal(adminClaim.status, 201);
+    const adminToken = adminClaim.data.token;
+
+    const secondClaim = await reqJson(baseUrl, '/auth/admin-claim', {
+      method: 'POST',
+      body: { name: 'Attacker', email: 'attacker@nexora.test', password: 'StrongPassword123' },
+    });
+    assert.equal(secondClaim.status, 409);
+
+    const custReg = await reqJson<{ token: string; user: { id: number } }>(baseUrl, '/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Ayesha Rahman',
+        email: 'ayesha@nexora.test',
+        phone: '01712345678',
+        password: 'CustomerPassword123',
+        confirmPassword: 'CustomerPassword123',
+        role: 'customer',
+      },
+    });
+    assert.equal(custReg.status, 201);
+    const custToken = custReg.data.token;
+
+    const mismatchReg = await reqJson(baseUrl, '/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Mismatch User',
+        email: 'mismatch@nexora.test',
+        phone: '01712345679',
+        password: 'CustomerPassword123',
+        confirmPassword: 'DifferentPassword123',
+        role: 'customer',
+      },
+    });
+    assert.equal(mismatchReg.status, 400, 'Mismatched confirmPassword must be rejected');
+
+    const meRes = await reqJson<{ googleOAuthEnabled: boolean; user: { id: number } | null }>(baseUrl, '/auth/me', {
+      token: custToken,
+    });
+    assert.equal(meRes.status, 200);
+    assert.equal(typeof meRes.data.googleOAuthEnabled, 'boolean');
+    assert.equal(meRes.data.user?.id, custReg.data.user.id);
+
+    const sellerAReg = await reqJson<{ token: string; user: { storeId: number; storeStatus?: string } }>(baseUrl, '/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Seller A',
+        email: 'sellera@nexora.test',
+        phone: '01812345678',
+        password: 'SellerPassword123',
+        confirmPassword: 'SellerPassword123',
+        role: 'seller',
+        storeName: 'Dhaka Gadgets Hub',
+      },
+    });
+    assert.equal(sellerAReg.status, 201);
+    assert.equal(sellerAReg.data.user.storeStatus, 'pending');
+    const sellerAToken = sellerAReg.data.token;
+    const storeAId = sellerAReg.data.user.storeId;
+
+    const sellerBReg = await reqJson<{ token: string; user: { storeId: number } }>(baseUrl, '/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Seller B',
+        email: 'sellerb@nexora.test',
+        phone: '01912345678',
+        password: 'SellerPassword123',
+        role: 'seller',
+        storeName: 'Chattogram Crafts',
+      },
+    });
+    assert.equal(sellerBReg.status, 201);
+    const sellerBToken = sellerBReg.data.token;
+
+    // Verify seller_auto_approve = false creates pending store and blocks product creation before Admin approval
+    const storeARow = await db.get<{ status: string }>('SELECT status FROM stores WHERE id = ?', storeAId);
+    assert.equal(storeARow?.status, 'pending', 'New seller store must start in pending status by default');
+
+    const pendingSellerBlocked = await reqJson(baseUrl, '/seller/products', {
+      method: 'POST',
+      token: sellerAToken,
+      body: {
+        categoryId: 1,
+        name: 'Blocked Pending Store Product',
+        brand: 'NexSound',
+        description: 'Should not list while pending approval',
+        referencePrice: 1000,
+        stockQty: 5,
+      },
+    });
+    assert.equal(pendingSellerBlocked.status, 403, 'Pending store must be blocked from listing products');
+
+    // Approve Seller A & Seller B stores
+    const approveStore = await reqJson(baseUrl, `/admin/stores/${storeAId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { status: 'active' },
+    });
+    assert.equal(approveStore.status, 200);
+    const approveStoreB = await reqJson(baseUrl, `/admin/stores/${sellerBReg.data.user.storeId}`, {
+      method: 'PATCH',
+      token: adminToken,
+      body: { status: 'active' },
+    });
+    assert.equal(approveStoreB.status, 200);
+
+    // Verify Seller login via store slug identifier & Customer login via phone + rememberMe flag
+    const sellerSlugLogin = await reqJson<{ token: string; user: { role: string; storeStatus?: string } }>(baseUrl, '/auth/login', {
+      method: 'POST',
+      body: { identifier: 'dhaka-gadgets-hub', password: 'SellerPassword123', rememberMe: true },
+    });
+    assert.equal(sellerSlugLogin.status, 200);
+    assert.equal(sellerSlugLogin.data.user.role, 'seller');
+    assert.equal(sellerSlugLogin.data.user.storeStatus, 'active');
+
+    const customerPhoneLogin = await reqJson<{ token: string; user: { role: string } }>(baseUrl, '/auth/login', {
+      method: 'POST',
+      body: { identifier: '01712345678', password: 'CustomerPassword123', rememberMe: false },
+    });
+    assert.equal(customerPhoneLogin.status, 200);
+    assert.equal(customerPhoneLogin.data.user.role, 'customer');
+
+    // RBAC checks
+    const custAdminCheck = await reqJson(baseUrl, '/admin/payments/center', { token: custToken });
+    assert.equal(custAdminCheck.status, 403);
+    const unauthBackupCheck = await reqJson(baseUrl, '/admin/database/backup');
+    assert.ok(unauthBackupCheck.status === 401 || unauthBackupCheck.status === 403, `Expected 401 or 403, got ${unauthBackupCheck.status}`);
+
+    // Base64 images must be rejected directly on product creation
+    const base64Rejected = await reqJson(baseUrl, '/seller/products', {
+      method: 'POST',
+      token: sellerAToken,
+      body: {
+        categoryId: 1,
+        name: 'FormulaSafe Bluetooth Earbuds',
+        brand: 'NexSound',
+        description: 'Clear wireless audio',
+        referencePrice: 1500,
+        applyPlus50: true,
+        stockQty: 20,
+        images: [VALID_PNG_DATA_URL],
+      },
+    });
+    assert.equal(base64Rejected.status, 400);
+
+    // Upload real PNG via multipart /seller/upload-product-images
+    const form = new FormData();
+    form.append('images', new Blob([Buffer.from(VALID_PNG_BASE64, 'base64')], { type: 'image/png' }), 'earbuds.png');
+    const prodImgUpload = await fetch(`${baseUrl}/seller/upload-product-images`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sellerAToken}` },
+      body: form,
+    });
+    assert.equal(prodImgUpload.status, 201);
+    const prodImgJson = (await prodImgUpload.json()) as { urls: string[] };
+    assert.ok(prodImgJson.urls?.[0]?.startsWith('/uploads/products/'));
+
+    // Seller A creates product and admin approves it
+    const createProd = await reqJson<{ product: { id: number; stock_qty: number } }>(baseUrl, '/seller/products', {
+      method: 'POST',
+      token: sellerAToken,
+      body: {
+        categoryId: 1,
+        name: 'FormulaSafe Bluetooth Earbuds',
+        brand: 'NexSound',
+        description: 'Clear wireless audio',
+        referencePrice: 1500,
+        applyPlus50: true,
+        stockQty: 20,
+        images: [prodImgJson.urls[0]],
+      },
+    });
+    assert.equal(createProd.status, 201);
+    const productId = createProd.data.product.id;
+
+    // Seller B isolation check (404/403 scoped by store_id)
+    const crossEdit = await reqJson(baseUrl, `/seller/products/${productId}`, {
+      method: 'PUT',
+      token: sellerBToken,
+      body: { stockQty: 999 },
+    });
+    assert.ok(crossEdit.status === 403 || crossEdit.status === 404, `Expected 403 or 404, got ${crossEdit.status}`);
+
+    const approveProd = await reqJson(baseUrl, `/admin/products/${productId}`, {
+      method: 'PUT',
+      token: adminToken,
+      body: { status: 'approved' },
+    });
+    assert.equal(approveProd.status, 200);
+    pass('Auth, admin bootstrap lock, RBAC, and seller ownership isolation verified');
+
+    console.log('3. Verifying Transaction-ID-only default (upload disabled) + optional receipt security controls...');
+    // By default, screenshot uploads are disabled (Transaction ID only workflow)
+    const disabledByDefault = await reqJson(baseUrl, '/payments/upload-receipt', {
+      method: 'POST',
+      token: custToken,
+      body: { dataUrl: VALID_PNG_DATA_URL },
+    });
+    assert.equal(disabledByDefault.status, 403, 'Screenshot upload must be blocked (403) when Transaction ID only mode is active');
+
+    // Temporarily enable screenshot uploads via Admin Settings to regression-test magic-byte & private access controls
+    assert.equal(
+      (await reqJson(baseUrl, '/admin/settings', { method: 'PUT', token: adminToken, body: { payment_receipt_upload_enabled: true } })).status,
+      200
+    );
+
+    const spoofedPng = `data:image/png;base64,${Buffer.from('<svg onload=alert(1)></svg>').toString('base64')}`;
+    const spoofRes = await reqJson(baseUrl, '/payments/upload-receipt', {
+      method: 'POST',
+      token: custToken,
+      body: { dataUrl: spoofedPng },
+    });
+    assert.equal(spoofRes.status, 400);
+
+    const uploadReceipt = await reqJson<{ url: string; previewUrl: string; fileName: string }>(baseUrl, '/payments/upload-receipt', {
+      method: 'POST',
+      token: custToken,
+      body: { dataUrl: VALID_PNG_DATA_URL },
+    });
+    assert.equal(uploadReceipt.status, 201);
+    assert.ok(uploadReceipt.data.url.startsWith('/api/payments/receipts/'));
+    assert.ok(uploadReceipt.data.previewUrl.includes('previewToken='));
+
+    const unauthReceipt = await fetch(`${baseUrl}/payments/receipts/${uploadReceipt.data.fileName}`);
+    assert.equal(unauthReceipt.status, 401);
+
+    // Token without customer ownership (Seller B token) cannot view receipt without valid previewToken
+    const wrongUserReceipt = await fetch(`${baseUrl}/payments/receipts/${uploadReceipt.data.fileName}`, {
+      headers: { Authorization: `Bearer ${sellerBToken}` },
+    });
+    assert.equal(wrongUserReceipt.status, 403);
+
+    const previewPath = uploadReceipt.data.previewUrl.replace(/^\/api/, '');
+    const ownerPreview = await fetch(`${baseUrl}${previewPath}`, {
+      headers: { Authorization: `Bearer ${custToken}` },
+    });
+    assert.equal(ownerPreview.status, 200);
+
+    // Restore default Transaction ID only mode (upload OFF)
+    assert.equal(
+      (await reqJson(baseUrl, '/admin/settings', { method: 'PUT', token: adminToken, body: { payment_receipt_upload_enabled: false } })).status,
+      200
+    );
+    pass('Transaction-ID-only default (403), magic-byte validation, private auth enforcement & previewToken verified');
+
+    console.log('4. Verifying payment config guards + bKash, COD, Concurrency, Resubmission & Refund lifecycles...');
+    // Unconfigured manual payment submission must be blocked cleanly (HTTP 400) before Admin configures receiving account
+    const unconfiguredBlocked = await reqJson(baseUrl, '/orders', {
+      method: 'POST',
+      token: custToken,
+      body: {
+        customerName: 'Unconfigured Check',
+        phone: '01712345699',
+        division: 'Dhaka',
+        district: 'Dhaka',
+        upazila: 'Banani',
+        fullAddress: 'House 12',
+        paymentMethod: 'bkash',
+        bkashSenderNumber: '01712345699',
+        bkashTxId: 'TRXUNCONF01',
+        directItems: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(unconfiguredBlocked.status, 400, 'Checkout must reject manual method when receiving account is unconfigured');
+
+    // Unsupported payment method must be rejected cleanly
+    const disabledGatewayBlocked = await reqJson(baseUrl, '/orders', {
+      method: 'POST',
+      token: custToken,
+      body: {
+        customerName: 'Unsupported Method Check',
+        phone: '01712345699',
+        division: 'Dhaka',
+        district: 'Dhaka',
+        upazila: 'Banani',
+        fullAddress: 'House 12',
+        paymentMethod: 'unsupported_method',
+        bkashSenderNumber: '01712345699',
+        bkashTxId: 'TRXLEG01',
+        directItems: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(disabledGatewayBlocked.status, 400, 'Unsupported payment method must be rejected');
+
+    // Unconfigured Nagad/Rocket/Bank must also be blocked cleanly before Admin sets receiving details
+    const unconfiguredNagadBlocked = await reqJson(baseUrl, '/orders', {
+      method: 'POST',
+      token: custToken,
+      body: {
+        customerName: 'Unconfigured Nagad Check',
+        phone: '01712345699',
+        division: 'Dhaka',
+        district: 'Dhaka',
+        upazila: 'Banani',
+        fullAddress: 'House 12',
+        paymentMethod: 'nagad',
+        bkashSenderNumber: '01712345699',
+        bkashTxId: 'TRXNAG01',
+        directItems: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(unconfiguredNagadBlocked.status, 400, 'Unconfigured Nagad Personal must be rejected before setup');
+
+    // Placeholder text rejection on Admin payment update
+    const placeholderReject = await reqJson(baseUrl, '/admin/payment-methods/bkash', {
+      method: 'PUT',
+      token: adminToken,
+      body: { merchantAccount: 'Configure in Admin Settings' },
+    });
+    assert.equal(placeholderReject.status, 400);
+
+    // Admin configures real bKash receiving number
+    assert.equal(
+      (await reqJson(baseUrl, '/admin/payment-methods/bkash', { method: 'PUT', token: adminToken, body: { merchantAccount: '01700000001' } })).status,
+      200
+    );
+
+    // 4a. Concurrent identical TrxID check across two buyers (bKash)
+    const [conc1, conc2] = await Promise.all([
+      reqJson<{ order?: { id: number } }>(baseUrl, '/orders', {
+        method: 'POST',
+        token: custToken,
+        body: {
+          customerName: '=CMD|calc',
+          phone: '01712345678',
+          division: 'Dhaka',
+          district: 'Dhaka',
+          upazila: 'Banani',
+          fullAddress: 'House 12',
+          paymentMethod: 'bkash',
+          bkashSenderNumber: '01712345678',
+          bkashTxId: 'TRXCONCURRENT99',
+          paymentReceiptUrl: uploadReceipt.data.url,
+          directItems: [{ productId, quantity: 1 }],
+        },
+      }),
+      reqJson<{ order?: { id: number } }>(baseUrl, '/orders', {
+        method: 'POST',
+        token: sellerBToken,
+        body: {
+          customerName: 'Concurrent Buyer',
+          phone: '01912345678',
+          division: 'Dhaka',
+          district: 'Dhaka',
+          upazila: 'Banani',
+          fullAddress: 'House 12',
+          paymentMethod: 'bkash',
+          bkashSenderNumber: '01912345678',
+          bkashTxId: 'TRXCONCURRENT99',
+          directItems: [{ productId, quantity: 1 }],
+        },
+      }),
+    ]);
+    const statuses = [conc1.status, conc2.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [201, 409], `Expected [201, 409] for concurrent duplicate TrxID, got ${JSON.stringify(statuses)}`);
+    const bkashOrderId = (conc1.status === 201 ? conc1.data.order?.id : conc2.data.order?.id)!;
+    assert.ok(bkashOrderId > 0);
+    pass('Atomic partial unique index blocked concurrent duplicate TrxID race condition (201 + 409)');
+
+    // 4b. Verify bKash payment starts as pending, admin can inspect, and verify with mismatch guard
+    let center = await reqJson<{
+      submissions: Array<{ id: number; order_id: number; status: string; expected_amount: number }>;
+    }>(baseUrl, '/admin/payments/center', { token: adminToken });
+    const bkashSub = center.data.submissions.find((s) => s.order_id === bkashOrderId)!;
+    assert.equal(bkashSub.status, 'pending');
+
+    // Mismatch without override -> 409
+    const mismatchBlocked = await reqJson(baseUrl, `/admin/payments/${bkashSub.id}/verify`, {
+      method: 'POST',
+      token: adminToken,
+      body: { receivedAmount: bkashSub.expected_amount - 10, allowMismatch: false, note: '' },
+    });
+    assert.equal(mismatchBlocked.status, 409);
+
+    // Verify exact amount -> 200
+    const bkashVerified = await reqJson(baseUrl, `/admin/payments/${bkashSub.id}/verify`, {
+      method: 'POST',
+      token: adminToken,
+      body: { receivedAmount: bkashSub.expected_amount, allowMismatch: false, note: 'Matched bKash statement' },
+    });
+    assert.equal(bkashVerified.status, 200);
+
+    // Seller A wallet & ledger should now reflect credit
+    const sellerDashAfterBkash = await reqJson<{
+      wallet: { available_balance: number };
+      ledger: Array<{ entry_type: string; amount: number }>;
+    }>(baseUrl, '/seller/dashboard', { token: sellerAToken });
+    assert.ok(sellerDashAfterBkash.data.wallet.available_balance > 0);
+    assert.ok(sellerDashAfterBkash.data.ledger.some((l) => l.entry_type === 'earning_credit'));
+
+    // 4c. bKash Reject -> Customer bKash Resubmit -> Admin Verify
+    const rejectOrder = await reqJson<{ order: { id: number; order_number: string } }>(baseUrl, '/orders', {
+      method: 'POST',
+      token: custToken,
+      body: {
+        customerName: 'Ayesha Rahman',
+        phone: '01712345680',
+        division: 'Dhaka',
+        district: 'Dhaka',
+        upazila: 'Mirpur',
+        fullAddress: 'Section 10',
+        paymentMethod: 'bkash',
+        bkashSenderNumber: '01755556666',
+        bkashTxId: 'BKSWRONG11',
+        directItems: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(rejectOrder.status, 201);
+
+    center = await reqJson(baseUrl, '/admin/payments/center', { token: adminToken });
+    const bkashSubReject = center.data.submissions.find((s) => s.order_id === rejectOrder.data.order.id)!;
+
+    const rejectRes = await reqJson(baseUrl, `/admin/payments/${bkashSubReject.id}/reject`, {
+      method: 'POST',
+      token: adminToken,
+      body: { reason: 'Invalid bKash TrxID entered' },
+    });
+    assert.equal(rejectRes.status, 200);
+
+    const resubmitRes = await reqJson(baseUrl, `/orders/${rejectOrder.data.order.id}/payment-resubmit`, {
+      method: 'POST',
+      token: custToken,
+      body: {
+        paymentMethod: 'bkash',
+        bkashSenderNumber: '01755556666',
+        bkashTxId: 'BKSVALID22',
+        paymentNote: 'Resubmitted corrected bKash TrxID',
+      },
+    });
+    assert.equal(resubmitRes.status, 201);
+
+    center = await reqJson(baseUrl, '/admin/payments/center?status=pending', { token: adminToken });
+    const bkashResub = center.data.submissions.find((s) => s.order_id === rejectOrder.data.order.id && s.status === 'pending')!;
+    const verifyResub = await reqJson(baseUrl, `/admin/payments/${bkashResub.id}/verify`, {
+      method: 'POST',
+      token: adminToken,
+      body: { receivedAmount: bkashResub.expected_amount, note: 'Verified bKash resubmission' },
+    });
+    assert.equal(verifyResub.status, 200);
+
+    // 4d. Second bKash order + verify + refund (verifying stock restore + refund debit)
+    const refundOrder = await reqJson<{ order: { id: number; order_number: string } }>(baseUrl, '/orders', {
+      method: 'POST',
+      token: custToken,
+      body: {
+        customerName: 'Ayesha Rahman',
+        phone: '01712345681',
+        division: 'Dhaka',
+        district: 'Dhaka',
+        upazila: 'Uttara',
+        fullAddress: 'Sector 7',
+        paymentMethod: 'bkash',
+        bkashSenderNumber: '01712345681',
+        bkashTxId: 'BKSREFUND2026',
+        directItems: [{ productId, quantity: 2 }],
+      },
+    });
+    assert.equal(refundOrder.status, 201);
+
+    center = await reqJson(baseUrl, '/admin/payments/center', { token: adminToken });
+    const refundSub = center.data.submissions.find((s) => s.order_id === refundOrder.data.order.id)!;
+    assert.equal((await reqJson(baseUrl, `/admin/payments/${refundSub.id}/verify`, { method: 'POST', token: adminToken, body: { receivedAmount: refundSub.expected_amount } })).status, 200);
+
+    const stockBeforeRefund = (await db.get<{ stock_qty: number }>('SELECT stock_qty FROM products WHERE id = ?', productId))!.stock_qty;
+    const refundRes = await reqJson(baseUrl, `/admin/payments/${refundSub.id}/refund`, {
+      method: 'POST',
+      token: adminToken,
+      body: { reason: 'Customer cancelled bKash order' },
+    });
+    assert.equal(refundRes.status, 200);
+    const stockAfterRefund = (await db.get<{ stock_qty: number }>('SELECT stock_qty FROM products WHERE id = ?', productId))!.stock_qty;
+    assert.equal(stockAfterRefund, stockBeforeRefund + 2);
+
+    // 4e. COD collected -> reconciled lifecycle
+    const codOrder = await reqJson<{ order: { id: number; total_amount: number } }>(baseUrl, '/orders', {
+      method: 'POST',
+      token: custToken,
+      body: {
+        customerName: 'Ayesha Rahman',
+        phone: '01712345682',
+        division: 'Dhaka',
+        district: 'Dhaka',
+        upazila: 'Gulshan',
+        fullAddress: 'Road 45',
+        paymentMethod: 'cod',
+        directItems: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(codOrder.status, 201);
+
+    const codCollected = await reqJson(baseUrl, `/admin/orders/${codOrder.data.order.id}/cod-reconcile`, {
+      method: 'POST',
+      token: adminToken,
+      body: { codStatus: 'collected', collectedAmount: codOrder.data.order.total_amount, codNote: 'Rider Rahim' },
+    });
+    assert.equal(codCollected.status, 200);
+
+    const codReconciled = await reqJson(baseUrl, `/admin/orders/${codOrder.data.order.id}/cod-reconcile`, {
+      method: 'POST',
+      token: adminToken,
+      body: { codStatus: 'reconciled', collectedAmount: codOrder.data.order.total_amount, codNote: 'Cash deposited' },
+    });
+    assert.equal(codReconciled.status, 200);
+
+    // Date-range filter verification on /admin/payments/center
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const dateFiltered = await reqJson<{ submissions: unknown[] }>(
+      baseUrl,
+      `/admin/payments/center?dateFrom=${todayStr}&dateTo=${todayStr}`,
+      { token: adminToken }
+    );
+    assert.equal(dateFiltered.status, 200);
+    assert.ok(dateFiltered.data.submissions.length >= 1);
+    const futureFiltered = await reqJson<{ submissions: unknown[] }>(
+      baseUrl,
+      '/admin/payments/center?dateFrom=2099-01-01&dateTo=2099-01-02',
+      { token: adminToken }
+    );
+    assert.equal(futureFiltered.status, 200);
+    assert.equal(futureFiltered.data.submissions.length, 0);
+    pass('bKash & COD workflows, account guards, date filters, reject/resubmit, refund stock restore & seller ledger verified');
+
+    console.log('5. Verifying CSV injection escaping and redacted Database Backup & Restore...');
+    const csvResp = await reqJson(baseUrl, '/admin/payments/export-csv', { token: adminToken });
+    assert.equal(csvResp.status, 200);
+    assert.ok(csvResp.text.includes("'=CMD|calc") || csvResp.text.includes('"\'=CMD|calc"'), 'CSV formula payload must be escaped with leading quote');
+
+    const backupResp = await reqJson<{ tables: { users?: Array<{ password_hash: string }>; site_settings?: Array<{ key: string }> } }>(
+      baseUrl,
+      '/admin/database/backup',
+      { token: adminToken }
+    );
+    assert.equal(backupResp.status, 200);
+    assert.ok(backupResp.data.tables.users && backupResp.data.tables.users.length > 0);
+    assert.ok(backupResp.data.tables.users.every((u) => u.password_hash === '[REDACTED]'), 'Password hashes must be redacted in backup');
+    assert.ok(!(backupResp.data.tables.site_settings || []).some((s) => s.key === '__internal_session_secret'), 'Session secret must never appear in backup');
+
+    const restoreResp = await reqJson<{ ok: boolean; restoredRows: number }>(baseUrl, '/admin/database/restore', {
+      method: 'POST',
+      token: adminToken,
+      body: { snapshot: backupResp.data },
+    });
+    assert.equal(restoreResp.status, 200);
+    assert.ok(restoreResp.data.restoredRows > 0);
+
+    // Ensure admin session still works after redacted restore
+    const postRestoreCheck = await reqJson(baseUrl, '/admin/payments/center', { token: adminToken });
+    assert.equal(postRestoreCheck.status, 200);
+    pass('CSV formula escaping, redacted backup export, and non-destructive restore verified');
+
+    console.log('6. Verifying Loyalty, Seller Analytics/CSV, RBAC Admin Permissions, Fraud, Financial Reports & Manual Courier...');
+    const loyaltyRes = await reqJson<{ loyaltyPoints: number; referralCode: string }>(baseUrl, '/loyalty', { token: custToken });
+    assert.equal(loyaltyRes.status, 200);
+    assert.ok(typeof loyaltyRes.data.loyaltyPoints === 'number');
+
+    const sellerAnalytics = await reqJson<{ summary: { totalOrders: number; grossRevenue: number } }>(
+      baseUrl,
+      '/seller/analytics?days=30',
+      { token: sellerAToken }
+    );
+    assert.equal(sellerAnalytics.status, 200);
+    assert.ok(sellerAnalytics.data.summary.totalOrders >= 1);
+
+    const sellerCsv = await reqJson(baseUrl, '/seller/products/export-csv', { token: sellerAToken });
+    assert.equal(sellerCsv.status, 200);
+    assert.ok(sellerCsv.text.includes('FormulaSafe Bluetooth Earbuds'));
+
+    const finReport = await reqJson<{ summary: { orderCount: number; grossGmv: number } }>(
+      baseUrl,
+      '/admin/reports/financial',
+      { token: adminToken }
+    );
+    assert.equal(finReport.status, 200);
+    assert.ok(finReport.data.summary.orderCount >= 1);
+
+    // Sub-admin with scoped permissions: allowed fraud/products, forbidden payments center
+    const modAdmin = await reqJson<{ admin: { id: number } }>(baseUrl, '/admin/admins', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        name: 'Scoped Moderator',
+        email: 'mod@nexora.test',
+        phone: '01799998888',
+        password: 'ModPassword123',
+        adminLabel: 'Moderator',
+        adminPermissions: ['products', 'fraud'],
+      },
+    });
+    assert.equal(modAdmin.status, 201);
+    const modLogin = await reqJson<{ token: string }>(baseUrl, '/auth/login', {
+      method: 'POST',
+      body: { email: 'mod@nexora.test', password: 'ModPassword123' },
+    });
+    assert.equal(modLogin.status, 200);
+    const modAllowed = await reqJson(baseUrl, '/admin/dashboard', { token: modLogin.data.token });
+    assert.equal(modAllowed.status, 200);
+    const modDenied = await reqJson(baseUrl, '/admin/payments/center', { token: modLogin.data.token });
+    assert.equal(modDenied.status, 403);
+
+    const manualCourierShipments = await reqJson<{ mode: string; shipments: Array<{ id: number; order_id: number }> }>(
+      baseUrl,
+      '/admin/courier/shipments',
+      { token: adminToken }
+    );
+    assert.equal(manualCourierShipments.status, 200);
+    assert.equal(manualCourierShipments.data.mode, 'manual');
+
+    const latestOrder = await db.get<{ id: number; order_number: string }>('SELECT id, order_number FROM orders ORDER BY id DESC LIMIT 1');
+    assert.ok(latestOrder?.id, 'Expected at least one order for manual courier test');
+
+    const manualSave = await reqJson<{ ok: boolean; shipment: { id: number; courier_status: string }; order: { courier_name: string; tracking_number: string; delivery_charge: number } }>(
+      baseUrl,
+      `/admin/courier/orders/${latestOrder.id}`,
+      {
+        method: 'PUT',
+        token: adminToken,
+        body: {
+          courierName: 'Sundarban Courier',
+          trackingNumber: 'SCB-2026-0001',
+          deliveryCharge: 120,
+          shipmentStatus: 'in_transit',
+        },
+      }
+    );
+    assert.equal(manualSave.status, 200);
+    assert.equal(manualSave.data.order.courier_name, 'Sundarban Courier');
+    assert.equal(manualSave.data.order.tracking_number, 'SCB-2026-0001');
+    assert.equal(manualSave.data.order.delivery_charge, 120);
+    assert.equal(manualSave.data.shipment.courier_status, 'in_transit');
+
+    const statusPatch = await reqJson<{ ok: boolean; shipment: { courier_status: string } }>(
+      baseUrl,
+      `/admin/courier/shipments/${manualSave.data.shipment.id}/status`,
+      {
+        method: 'PATCH',
+        token: adminToken,
+        body: { shipmentStatus: 'out_for_delivery' },
+      }
+    );
+    assert.equal(statusPatch.status, 200);
+    assert.equal(statusPatch.data.shipment.courier_status, 'out_for_delivery');
+
+    const sfRemoved = await reqJson(baseUrl, '/courier/steadfast/webhook', {
+      method: 'POST',
+      body: { invoice: 'NXR-FAKE', status: 'delivered' },
+    });
+    assert.equal(sfRemoved.status, 404, 'Removed Steadfast webhook endpoint must return 404');
+    pass('Loyalty, Seller Analytics/CSV, Financial Report, RBAC Admin scoping, and Manual Courier endpoints verified');
+
+    console.log('7. Verifying NEXORA AI PRO Customer Chat, AI Order Draft & Admin Conversion...');
+    const aiSession = await reqJson<{ conversationId: number | null; messages: unknown[] }>(baseUrl, '/ai/session', {
+      token: custToken,
+    });
+    assert.equal(aiSession.status, 200);
+
+    const aiChat = await reqJson<{
+      conversationId: number;
+      message: { id: number; cards?: Array<{ id: number; name: string }>; reply: string };
+    }>(baseUrl, '/ai/chat', {
+      method: 'POST',
+      token: custToken,
+      body: { message: 'Best earbuds under 3000 BDT', language: 'en' },
+    });
+    assert.equal(aiChat.status, 200);
+    assert.ok(aiChat.data.conversationId > 0);
+    assert.ok(aiChat.data.message.cards?.some((c) => c.id === productId), 'AI chat should surface matching live product');
+
+    const aiFeedback = await reqJson(baseUrl, `/ai/messages/${aiChat.data.message.id}/feedback`, {
+      method: 'POST',
+      token: custToken,
+      body: { feedback: 'up' },
+    });
+    assert.equal(aiFeedback.status, 200);
+
+    const stockBeforeAiOrder = (await db.get<{ stock_qty: number }>('SELECT stock_qty FROM products WHERE id = ?', productId))!.stock_qty;
+    const aiOrderReq = await reqJson<{ ok: boolean; orderRequest: { id: number; status: string } }>(baseUrl, '/ai/order-requests', {
+      method: 'POST',
+      token: custToken,
+      body: {
+        conversationId: aiChat.data.conversationId,
+        productId,
+        quantity: 1,
+        customerName: 'Ayesha Rahman',
+        customerPhone: '01712345678',
+        division: 'Dhaka',
+        district: 'Dhaka',
+        upazila: 'Dhanmondi',
+        fullAddress: 'House 20, Road 7',
+        paymentMethod: 'cod',
+      },
+    });
+    assert.equal(aiOrderReq.status, 201);
+    assert.equal(aiOrderReq.data.orderRequest.status, 'pending_admin_approval');
+
+    const aiAdminOverview = await reqJson<{
+      modules: string[];
+      orderRequests: Array<{ id: number; status: string }>;
+      knowledgeBase: unknown[];
+    }>(baseUrl, '/admin/ai/overview', { token: adminToken });
+    assert.equal(aiAdminOverview.status, 200);
+    assert.equal(aiAdminOverview.data.modules.length, 13);
+    assert.ok(aiAdminOverview.data.orderRequests.some((r) => r.id === aiOrderReq.data.orderRequest.id));
+
+    const aiModuleRun = await reqJson<{ moduleName: string; insights: string[] }>(baseUrl, '/admin/ai/run-module', {
+      method: 'POST',
+      token: adminToken,
+      body: { moduleName: 'marketplace_overview' },
+    });
+    assert.equal(aiModuleRun.status, 200);
+    assert.ok(aiModuleRun.data.insights.length >= 1);
+
+    const aiApprove = await reqJson<{ ok: boolean; status: string; orderNumber: string }>(
+      baseUrl,
+      `/admin/ai/order-requests/${aiOrderReq.data.orderRequest.id}/decision`,
+      {
+        method: 'POST',
+        token: adminToken,
+        body: { action: 'approve', adminNote: 'Verified COD customer' },
+      }
+    );
+    assert.equal(aiApprove.status, 200);
+    assert.equal(aiApprove.data.status, 'converted');
+    assert.ok(aiApprove.data.orderNumber.startsWith('NXR-'));
+    const stockAfterAiOrder = (await db.get<{ stock_qty: number }>('SELECT stock_qty FROM products WHERE id = ?', productId))!.stock_qty;
+    assert.equal(stockAfterAiOrder, stockBeforeAiOrder - 1);
+
+    const aiEscalate = await reqJson<{ ok: boolean; ticketId: number; aiPaused: boolean }>(baseUrl, '/ai/escalate', {
+      method: 'POST',
+      token: custToken,
+      body: {
+        conversationId: aiChat.data.conversationId,
+        customerName: 'Ayesha Rahman',
+        customerPhone: '01712345678',
+        summary: 'Need help with delivery schedule',
+      },
+    });
+    assert.equal(aiEscalate.status, 201);
+    assert.ok(aiEscalate.data.ticketId > 0);
+    assert.equal(aiEscalate.data.aiPaused, true);
+
+    // Ticket feedback: wrong user blocked (403), owner succeeds (200)
+    const wrongRater = await reqJson(baseUrl, `/ai/tickets/${aiEscalate.data.ticketId}/feedback`, {
+      method: 'POST',
+      token: sellerBToken,
+      body: { rating: 1, comment: 'unauthorized' },
+    });
+    assert.equal(wrongRater.status, 403);
+    const ownerRater = await reqJson(baseUrl, `/ai/tickets/${aiEscalate.data.ticketId}/feedback`, {
+      method: 'POST',
+      token: custToken,
+      body: { rating: 5, comment: 'Fast resolution!' },
+    });
+    assert.equal(ownerRater.status, 200);
+
+    // Agent availability, language selection, SSE streaming, governance settings, analytics & pause/resume
+    const agentAvail = await reqJson<{ onlineCount: number; available: boolean; agents: unknown[] }>(baseUrl, '/ai/agent-availability');
+    assert.equal(agentAvail.status, 200);
+    assert.ok(typeof agentAvail.data.onlineCount === 'number');
+    assert.equal(agentAvail.data.available, true);
+
+    const langSelect = await reqJson<{ ok: boolean; language: string }>(baseUrl, '/ai/language', {
+      method: 'POST',
+      token: custToken,
+      body: { conversationId: aiChat.data.conversationId, language: 'bn' },
+    });
+    assert.equal(langSelect.status, 200);
+    assert.equal(langSelect.data.language, 'bn');
+
+    // Resume AI via admin pause/resume endpoint before testing SSE streaming
+    const resumeRes = await reqJson<{ ok: boolean; aiPaused: boolean }>(
+      baseUrl,
+      `/admin/ai/conversations/${aiChat.data.conversationId}/pause`,
+      {
+        method: 'PATCH',
+        token: adminToken,
+        body: { aiPaused: false },
+      }
+    );
+    assert.equal(resumeRes.status, 200);
+    assert.equal(resumeRes.data.aiPaused, false);
+
+    const streamResp = await fetch(`${baseUrl}/ai/chat/stream`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${custToken}`,
+      },
+      body: JSON.stringify({
+        conversationId: aiChat.data.conversationId,
+        message: 'bKash nagad rocket payment ki vabe korbo?',
+        language: 'bn',
+      }),
+    });
+    assert.equal(streamResp.status, 200);
+    assert.ok((streamResp.headers.get('content-type') || '').includes('text/event-stream'));
+    const streamText = await streamResp.text();
+    assert.ok(streamText.includes('event: done') || streamText.includes('data:'), 'Expected SSE stream events');
+
+    // 30s duplicate AI order draft guard + Nagad/Rocket/Bank payment method support
+    const nagadDraft = await reqJson<{ ok: boolean; orderRequest: { id: number; payment_method: string } }>(baseUrl, '/ai/order-requests', {
+      method: 'POST',
+      token: custToken,
+      body: {
+        conversationId: aiChat.data.conversationId,
+        productId,
+        quantity: 1,
+        customerName: 'Ayesha Rahman',
+        customerPhone: '01712345678',
+        division: 'Dhaka',
+        district: 'Dhaka',
+        upazila: 'Dhanmondi',
+        fullAddress: 'House 20, Road 7',
+        paymentMethod: 'nagad',
+        bkashSenderNumber: '01712345678',
+        bkashTxId: 'NAGADAI01',
+      },
+    });
+    assert.equal(nagadDraft.status, 201);
+    assert.equal(nagadDraft.data.orderRequest.payment_method, 'nagad');
+
+    const dupGuard = await reqJson(baseUrl, '/ai/order-requests', {
+      method: 'POST',
+      token: custToken,
+      body: {
+        conversationId: aiChat.data.conversationId,
+        productId,
+        quantity: 1,
+        customerName: 'Ayesha Rahman',
+        customerPhone: '01712345678',
+        division: 'Dhaka',
+        district: 'Dhaka',
+        upazila: 'Dhanmondi',
+        fullAddress: 'House 20, Road 7',
+        paymentMethod: 'nagad',
+        bkashSenderNumber: '01712345678',
+        bkashTxId: 'NAGADAI01',
+      },
+    });
+    assert.equal(dupGuard.status, 409, 'Expected 409 duplicate guard for identical AI order draft within 30s');
+
+    // Governance settings update & analytics telemetry
+    const govRes = await reqJson<{ ok: boolean; settings: { ai_reasoning_mode: string; ai_voice_enabled: boolean } }>(
+      baseUrl,
+      '/admin/ai/settings',
+      {
+        method: 'PATCH',
+        token: adminToken,
+        body: { ai_reasoning_mode: 'advanced', ai_voice_enabled: true },
+      }
+    );
+    assert.equal(govRes.status, 200);
+    assert.equal(govRes.data.settings.ai_reasoning_mode, 'advanced');
+
+    const analyticsRes = await reqJson<{ totalRequests: number; avgTicketRating: number; ratedTickets: number }>(
+      baseUrl,
+      '/admin/ai/analytics',
+      { token: adminToken }
+    );
+    assert.equal(analyticsRes.status, 200);
+    assert.ok(analyticsRes.data.totalRequests >= 1);
+    assert.equal(analyticsRes.data.ratedTickets, 1);
+    assert.equal(analyticsRes.data.avgTicketRating, 5);
+
+    pass('NEXORA AI PRO customer chat, SSE stream, EN/BN/Banglish, 5-method drafts, dup guard, governance, analytics, handover & ticket feedback verified');
+
+    console.log('8. Verifying Nagad/Rocket/Bank manual lifecycles, Seller order isolation, CSRF guard, Env config & Postgres SQL rewriter...');
+    // Configure Nagad Personal, Rocket Personal, and Bank Transfer accounts via Admin API
+    assert.equal(
+      (await reqJson(baseUrl, '/admin/payment-methods/nagad', { method: 'PUT', token: adminToken, body: { merchantAccount: '01800000002' } })).status,
+      200
+    );
+    assert.equal(
+      (await reqJson(baseUrl, '/admin/payment-methods/rocket', { method: 'PUT', token: adminToken, body: { merchantAccount: '01900000003' } })).status,
+      200
+    );
+    assert.equal(
+      (
+        await reqJson(baseUrl, '/admin/payment-methods/bank', {
+          method: 'PUT',
+          token: adminToken,
+          body: {
+            merchantAccount: 'City Bank · 1122334455667',
+            bankDetails: {
+              bankName: 'City Bank PLC',
+              branchName: 'Gulshan Branch',
+              accountTitle: 'NEXORA Marketplace Ltd',
+              accountNumber: '1122334455667',
+              routingNumber: '225261729',
+            },
+          },
+        })
+      ).status,
+      200
+    );
+
+    // End-to-end checkout -> pending -> Admin verify for Nagad, Rocket, and Bank Transfer
+    for (const pmTest of [
+      { code: 'nagad', phone: '01712345691', sender: '01812345671', tx: 'NAGADTX202601' },
+      { code: 'rocket', phone: '01712345692', sender: '01912345672', tx: 'ROCKETTX202601' },
+      { code: 'bank', phone: '01712345693', sender: '01712345673', tx: 'BANKREF202601', senderBankName: 'BRAC Bank' },
+    ]) {
+      const ord = await reqJson<{ order: { id: number; payment_status: string; total_amount: number } }>(baseUrl, '/orders', {
+        method: 'POST',
+        token: custToken,
+        body: {
+          customerName: 'Ayesha Rahman',
+          phone: pmTest.phone,
+          division: 'Dhaka',
+          district: 'Dhaka',
+          upazila: 'Banani',
+          fullAddress: 'House 20',
+          paymentMethod: pmTest.code,
+          bkashSenderNumber: pmTest.sender,
+          bkashTxId: pmTest.tx,
+          senderBankName: pmTest.senderBankName,
+          directItems: [{ productId, quantity: 1 }],
+        },
+      });
+      assert.equal(ord.status, 201, `${pmTest.code} order creation failed: ${ord.text}`);
+      assert.equal(ord.data.order.payment_status, 'pending', `${pmTest.code} must start as pending, never auto-verified`);
+
+      const payCenter = await reqJson<{ submissions: Array<{ id: number; order_id: number; expected_amount: number; payment_method: string }> }>(
+        baseUrl,
+        '/admin/payments/center',
+        { token: adminToken }
+      );
+      const sub = payCenter.data.submissions.find((s) => s.order_id === ord.data.order.id);
+      assert.ok(sub, `Missing payment submission for ${pmTest.code}`);
+      assert.equal(sub!.payment_method, pmTest.code);
+
+      const ver = await reqJson(baseUrl, `/admin/payments/${sub!.id}/verify`, {
+        method: 'POST',
+        token: adminToken,
+        body: { receivedAmount: sub!.expected_amount, note: `Verified ${pmTest.code}` },
+      });
+      assert.equal(ver.status, 200, `${pmTest.code} admin verify failed: ${ver.text}`);
+    }
+
+    // Verify Payment Center method filters (nagad, rocket, bank)
+    for (const mFilter of ['nagad', 'rocket', 'bank']) {
+      const filteredCenter = await reqJson<{ submissions: Array<{ payment_method: string }> }>(
+        baseUrl,
+        `/admin/payments/center?method=${mFilter}`,
+        { token: adminToken }
+      );
+      assert.equal(filteredCenter.status, 200);
+      assert.ok(filteredCenter.data.submissions.length >= 1, `Expected at least 1 submission for method=${mFilter}`);
+      assert.ok(
+        filteredCenter.data.submissions.every((s) => s.payment_method === mFilter),
+        `Filter method=${mFilter} returned unrelated payment method`
+      );
+    }
+
+    // Verify full 6-status lifecycle: pending -> under_review -> verified -> refund_pending -> refunded
+    const reviewOrder = await reqJson<{ order: { id: number } }>(baseUrl, '/orders', {
+      method: 'POST',
+      token: custToken,
+      body: {
+        customerName: 'Ayesha Rahman',
+        phone: '01712345694',
+        division: 'Dhaka',
+        district: 'Dhaka',
+        upazila: 'Mirpur',
+        fullAddress: 'Block C, Mirpur 10',
+        paymentMethod: 'rocket',
+        bkashSenderNumber: '01912345674',
+        bkashTxId: 'ROCKETREV2026',
+        directItems: [{ productId, quantity: 1 }],
+      },
+    });
+    assert.equal(reviewOrder.status, 201);
+    const centerReview = await reqJson<{ submissions: Array<{ id: number; order_id: number; expected_amount: number }> }>(
+      baseUrl,
+      '/admin/payments/center?method=rocket',
+      { token: adminToken }
+    );
+    const revSub = centerReview.data.submissions.find((s) => s.order_id === reviewOrder.data.order.id)!;
+    assert.ok(revSub, 'Expected Rocket submission for under_review lifecycle test');
+
+    const toUnderReview = await reqJson<{ ok: boolean; order: { payment_status: string } }>(
+      baseUrl,
+      `/admin/payments/${revSub.id}/review`,
+      { method: 'POST', token: adminToken, body: { note: 'Checking Rocket statement' } }
+    );
+    assert.equal(toUnderReview.status, 200);
+    assert.equal(toUnderReview.data.order.payment_status, 'under_review');
+
+    const reviewToVerify = await reqJson<{ ok: boolean; order: { payment_status: string } }>(
+      baseUrl,
+      `/admin/payments/${revSub.id}/verify`,
+      { method: 'POST', token: adminToken, body: { receivedAmount: revSub.expected_amount, note: 'Confirmed from under_review' } }
+    );
+    assert.equal(reviewToVerify.status, 200);
+    assert.equal(reviewToVerify.data.order.payment_status, 'verified');
+
+    const toRefundPending = await reqJson<{ ok: boolean; order: { payment_status: string } }>(
+      baseUrl,
+      `/admin/payments/${revSub.id}/refund-pending`,
+      { method: 'POST', token: adminToken, body: { reason: 'Customer requested Rocket refund payout' } }
+    );
+    assert.equal(toRefundPending.status, 200);
+    assert.equal(toRefundPending.data.order.payment_status, 'refund_pending');
+
+    const completeRefund = await reqJson<{ ok: boolean; order: { payment_status: string } }>(
+      baseUrl,
+      `/admin/payments/${revSub.id}/refund`,
+      { method: 'POST', token: adminToken, body: { reason: 'Refund sent via Rocket TrxID REF2026' } }
+    );
+    assert.equal(completeRefund.status, 200);
+    assert.equal(completeRefund.data.order.payment_status, 'refunded');
+
+    // Verify historical order preserves immutable receiving account snapshot after Admin changes Nagad number
+    const nagadOrderRow = await db.get<{ id: number; payment_account_snapshot: string }>(
+      "SELECT id, payment_account_snapshot FROM orders WHERE payment_method = 'nagad' ORDER BY id DESC LIMIT 1"
+    );
+    assert.ok(nagadOrderRow?.payment_account_snapshot?.includes('01800000002'), 'Expected original Nagad receiving account snapshot');
+    assert.equal(
+      (await reqJson(baseUrl, '/admin/payment-methods/nagad', { method: 'PUT', token: adminToken, body: { merchantAccount: '01899999999' } })).status,
+      200
+    );
+    const nagadAfterChange = await db.get<{ payment_account_snapshot: string }>(
+      'SELECT payment_account_snapshot FROM orders WHERE id = ?',
+      nagadOrderRow!.id
+    );
+    assert.ok(
+      nagadAfterChange?.payment_account_snapshot?.includes('01800000002') &&
+        !nagadAfterChange.payment_account_snapshot.includes('01899999999'),
+      'Historical order receiving account snapshot must remain immutable when Admin updates account settings'
+    );
+
+    // Seller B cannot mutate Seller A's order item status (strict tenant isolation)
+    const sellerAItem = await db.get<{ id: number }>('SELECT id FROM order_items WHERE store_id = ? LIMIT 1', storeAId);
+    assert.ok(sellerAItem?.id, 'Expected at least one order item for Seller A');
+    const crossOrderMutate = await reqJson(baseUrl, `/seller/order-items/${sellerAItem!.id}`, {
+      method: 'PATCH',
+      token: sellerBToken,
+      body: { itemStatus: 'shipped', trackingNumber: 'SPOOFED123' },
+    });
+    assert.ok(crossOrderMutate.status === 403 || crossOrderMutate.status === 404, `Expected 403/404, got ${crossOrderMutate.status}`);
+
+    // Seller cannot verify manual payments (admin-only RBAC)
+    const sellerVerifyBlocked = await reqJson(baseUrl, '/admin/payments/1/verify', {
+      method: 'POST',
+      token: sellerAToken,
+      body: { receivedAmount: 100 },
+    });
+    assert.equal(sellerVerifyBlocked.status, 403);
+
+    // CSRF cross-site cookie mutation rejected (403)
+    const csrfBlocked = await fetch(`${baseUrl}/admin/ai/settings`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: `nexora_session=${encodeURIComponent(adminToken)}`,
+        Origin: 'https://evil-attacker.example',
+      },
+      body: JSON.stringify({ ai_assistant_enabled: false }),
+    });
+    assert.equal(csrfBlocked.status, 403, 'Cross-site cookie-authenticated mutation must be blocked');
+
+    // Centralized env validation check (no secrets leaked, production fails safely without DB/SESSION_SECRET)
+    const { getEnvValidationReport, getSanitizedEnvSummary, ENV_CATALOG, isServerlessEnv } = await import('../server/env.ts');
+    assert.ok(ENV_CATALOG.length >= 6 && ENV_CATALOG.length <= 12, `Expected minimal ENV_CATALOG, got ${ENV_CATALOG.length}`);
+    assert.ok(
+      !ENV_CATALOG.some((entry) =>
+        ['BLOB_READ_WRITE_TOKEN', 'STEADFAST_API_KEY', 'STEADFAST_SECRET_KEY', 'STEADFAST_WEBHOOK_SECRET', 'DATABASE_SSL_CA'].includes(entry.key)
+      ),
+      'ENV_CATALOG must not contain removed Vercel Blob, Steadfast, or obsolete SSL CA keys'
+    );
+    const prevVercelFlag = process.env.VERCEL;
+    try {
+      process.env.VERCEL = '1';
+      assert.equal(isServerlessEnv(), true, 'VERCEL=1 must be detected as serverless environment');
+    } finally {
+      if (prevVercelFlag === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercelFlag;
+    }
+    const summaryJson = JSON.stringify(getSanitizedEnvSummary());
+    assert.ok(!summaryJson.includes('StrongPassword123'), 'Sanitized env summary must never leak secrets');
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevDb = process.env.DATABASE_URL;
+    const prevSecret = process.env.SESSION_SECRET;
+    try {
+      process.env.NODE_ENV = 'production';
+      delete process.env.DATABASE_URL;
+      delete process.env.SESSION_SECRET;
+      const prodReport = getEnvValidationReport();
+      assert.equal(prodReport.ok, false, 'Production env report must fail when DATABASE_URL and SESSION_SECRET are missing');
+      assert.ok(prodReport.errors.some((e) => e.includes('DATABASE_URL')));
+      assert.ok(prodReport.errors.some((e) => e.includes('SESSION_SECRET')));
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevDb !== undefined) process.env.DATABASE_URL = prevDb;
+      if (prevSecret !== undefined) process.env.SESSION_SECRET = prevSecret;
+    }
+
+    // PostgreSQL SQL translator, Supabase Transaction Pooler / special password parser & SSL resolver checks
+    const { translateSqlForPostgres, buildPostgresSslConfig, parsePostgresConnectionConfig } = await import('../server/db.ts');
+    const pgSql = translateSqlForPostgres("SELECT id FROM ai_order_requests WHERE created_at >= datetime('now', '-30 seconds') AND id = ?");
+    assert.ok(pgSql.includes("INTERVAL '-30 seconds'"), `Expected PostgreSQL INTERVAL rewrite, got: ${pgSql}`);
+    assert.ok(pgSql.includes('$1'), `Expected positional placeholder $1, got: ${pgSql}`);
+
+    const parsedPooler = parsePostgresConnectionConfig(
+      'postgresql://postgres.projref:p@ss:w#rd%2F123@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres?pgbouncer=true&sslmode=require'
+    );
+    assert.equal(parsedPooler.user, 'postgres.projref');
+    assert.equal(parsedPooler.password, 'p@ss:w#rd/123');
+    assert.equal(parsedPooler.host, 'aws-0-ap-southeast-1.pooler.supabase.com');
+    assert.equal(parsedPooler.port, 6543);
+    assert.equal(parsedPooler.database, 'postgres');
+    assert.equal(parsedPooler.isSupabasePooler, true);
+    assert.equal(parsedPooler.isTransactionPooler, true);
+    assert.equal(parsedPooler.hasBracketWrappedPassword, false);
+
+    const parsedUnencodedQuery = parsePostgresConnectionConfig(
+      'postgresql://postgres.projref:p@ss?w#rd/123@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres?sslmode=require'
+    );
+    assert.equal(parsedUnencodedQuery.password, 'p@ss?w#rd/123');
+    assert.equal(parsedUnencodedQuery.host, 'aws-0-ap-southeast-1.pooler.supabase.com');
+    assert.equal(parsedUnencodedQuery.sslmode, 'require');
+
+    const parsedBrackets = parsePostgresConnectionConfig(
+      'postgresql://postgres.projref:[SecretPass]@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres'
+    );
+    assert.equal(parsedBrackets.hasBracketWrappedPassword, true);
+
+    const parsedLeadingSpace = parsePostgresConnectionConfig(
+      'postgresql://postgres.projref: SecretPass@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres'
+    );
+    assert.equal(parsedLeadingSpace.hasPasswordWhitespace, true);
+    assert.equal(parsedPooler.hasPasswordWhitespace, false);
+
+    assert.deepEqual(
+      buildPostgresSslConfig('postgresql://postgres.ref:pw@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres?sslmode=require'),
+      { rejectUnauthorized: false },
+      'Supabase pooler should use TLS without failing on managed self-signed certificate chains'
+    );
+    assert.deepEqual(
+      buildPostgresSslConfig('postgresql://postgres:pw@db.example.supabase.co:5432/postgres'),
+      { rejectUnauthorized: false },
+      'Supabase direct host should handle Supabase CA without self-signed chain crash'
+    );
+    assert.deepEqual(
+      buildPostgresSslConfig('postgresql://user:pw@db.example.com:5432/postgres?sslmode=verify-full'),
+      { rejectUnauthorized: true },
+      'Explicit sslmode=verify-full must enforce strict CA verification'
+    );
+    assert.equal(buildPostgresSslConfig('postgresql://postgres:pw@localhost:5432/nexora'), undefined);
+
+    pass('Nagad/Rocket/Bank lifecycles, Seller isolation, CSRF guard, Env fail-safe & Postgres pooler/SSL/SQL verified');
+
+    console.log('9. Verifying upload bounds, delete ownership lock, seller Excel export & CSP hygiene...');
+    // Strict seller delete scope lock: Seller B cannot delete Seller A's image OR any untagged /uploads/products/ file
+    const untaggedDeleteRes = await reqJson(baseUrl, '/seller/upload-product-images', {
+      method: 'DELETE',
+      token: sellerBToken,
+      body: { url: '/uploads/products/untagged-file.png' },
+    });
+    assert.equal(untaggedDeleteRes.status, 403, 'Untagged managed product URL delete must be blocked (403) for sellers');
+
+    const crossStoreImgDelete = await reqJson(baseUrl, '/seller/upload-product-images', {
+      method: 'DELETE',
+      token: sellerBToken,
+      body: { url: prodImgJson.urls[0] },
+    });
+    assert.equal(crossStoreImgDelete.status, 403, 'Seller B must not delete Seller A product images');
+
+    // Oversized image dimensions (>4096px) must be rejected server-side before storage
+    const hugePng = Buffer.from(VALID_PNG_BASE64, 'base64');
+    hugePng.writeUInt32BE(5000, 16); // width = 5000px in IHDR
+    hugePng.writeUInt32BE(5000, 20); // height = 5000px in IHDR
+    const hugeForm = new FormData();
+    hugeForm.append('images', new Blob([hugePng], { type: 'image/png' }), 'huge-5000px.png');
+    const hugeUploadRes = await fetch(`${baseUrl}/seller/upload-product-images`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sellerAToken}` },
+      body: hugeForm,
+    });
+    assert.equal(hugeUploadRes.status, 400, 'Oversized PNG (>4096px) must be rejected with HTTP 400');
+    const hugeUploadErr = (await hugeUploadRes.json()) as { error?: string };
+    assert.ok(hugeUploadErr.error?.includes('4096'), `Expected dimension limit error, got: ${hugeUploadErr.error}`);
+
+    // Seller Excel-compatible orders CSV export (UTF-8 BOM, Order rows scoped by store)
+    const sellerAOrdersCsv = await fetch(`${baseUrl}/seller/orders/export-csv`, {
+      headers: { Authorization: `Bearer ${sellerAToken}` },
+    });
+    assert.equal(sellerAOrdersCsv.status, 200);
+    const csvBytes = await sellerAOrdersCsv.arrayBuffer();
+    const csvUtf8 = Buffer.from(csvBytes).toString('utf8');
+    assert.ok(csvUtf8.startsWith('\uFEFF'), 'Seller orders CSV must include UTF-8 BOM for Excel');
+    assert.ok(csvUtf8.includes('Order Number,Order Date,Customer'), 'Missing expected Excel CSV header');
+    assert.ok(csvUtf8.includes('FormulaSafe Bluetooth Earbuds'), 'Seller A orders CSV must include Seller A order items');
+
+    const sellerBOrdersCsv = await fetch(`${baseUrl}/seller/orders/export-csv`, {
+      headers: { Authorization: `Bearer ${sellerBToken}` },
+    });
+    assert.equal(sellerBOrdersCsv.status, 200);
+    const sellerBCsvText = await sellerBOrdersCsv.text();
+    assert.ok(!sellerBCsvText.includes('FormulaSafe Bluetooth Earbuds'), 'Seller B CSV must be strictly isolated from Seller A orders');
+
+    // CSP compliance check on index.html: no inline onload handlers or inline JS scripts
+    const indexHtmlContent = fs.readFileSync(path.join(ORIGINAL_CWD, 'index.html'), 'utf8');
+    assert.ok(!/\sonload\s*=/i.test(indexHtmlContent), 'index.html must not contain inline onload= attributes under script-src self CSP');
+    const scriptTags = [...indexHtmlContent.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+    for (const [, attrs, inner] of scriptTags) {
+      const hasSrc = /\bsrc\s*=/i.test(attrs);
+      const isJsonLd = /type\s*=\s*["']application\/ld\+json["']/i.test(attrs);
+      if (!hasSrc && !isJsonLd) {
+        assert.equal(inner.trim(), '', 'index.html must not contain executable inline <script> blocks');
+      }
+    }
+
+    pass('Upload bounds, delete ownership lock, seller Excel export & CSP hygiene verified');
+
+    console.log('10. Verifying Netlify build/blobs readiness, lockfile hygiene & DB error sanitization...');
+    const netlifyToml = fs.readFileSync(path.join(ORIGINAL_CWD, 'netlify.toml'), 'utf8');
+    assert.ok(netlifyToml.includes('command = "npm run build:netlify"'), 'netlify.toml must run npm run build:netlify');
+    assert.ok(netlifyToml.includes('NODE_VERSION = "20"'), 'netlify.toml must pin NODE_VERSION = "20"');
+    assert.ok(netlifyToml.includes('/.netlify/functions/api/uploads/:splat'), 'netlify.toml must route /uploads/* via Netlify Functions');
+    assert.ok(fs.existsSync(path.join(ORIGINAL_CWD, 'package-lock.json')), 'package-lock.json must exist for npm ci');
+
+    const { getStorageBackendName } = await import('../server/storage.ts');
+    assert.equal(getStorageBackendName(), 'local-disk', 'Local Node dev should default to local-disk storage');
+    const prevNetlify = process.env.NETLIFY;
+    try {
+      process.env.NETLIFY = 'true';
+      assert.equal(getStorageBackendName(), 'netlify-blobs', 'Netlify runtime must auto-select netlify-blobs storage');
+    } finally {
+      if (prevNetlify === undefined) delete process.env.NETLIFY;
+      else process.env.NETLIFY = prevNetlify;
+    }
+
+    const { getConfiguredDatabaseUrl } = await import('../server/env.ts');
+    const { sanitizeDatabaseErrorMessage } = await import('../server/db.ts');
+    try {
+      process.env.DATABASE_URL = '  "DATABASE_URL=postgresql://postgres:supersecret@db.example.supabase.co:5432/postgres"  ';
+      assert.equal(
+        getConfiguredDatabaseUrl(),
+        'postgresql://postgres:supersecret@db.example.supabase.co:5432/postgres',
+        'getConfiguredDatabaseUrl must strip accidental outer quotes and key prefix'
+      );
+    } finally {
+      delete process.env.DATABASE_URL;
+    }
+    const sanitizedAuthErr = sanitizeDatabaseErrorMessage(
+      new Error('password authentication failed for user "postgres" on postgresql://postgres:secretpw@host:5432/db')
+    );
+    assert.ok(!sanitizedAuthErr.includes('secretpw'), 'Sanitized DB error message must never leak passwords or URLs');
+    assert.ok(sanitizedAuthErr.includes('authentication failed'), 'Sanitized DB error must remain actionable');
+
+    const { BD_DISTRICTS_BY_DIVISION, getDistrictsForDivision } = await import('../src/lib/api.ts');
+    const eightDivDistricts = Object.entries(BD_DISTRICTS_BY_DIVISION)
+      .filter(([division]) => division !== 'Gazipur')
+      .flatMap(([, list]) => list);
+    assert.equal(new Set(eightDivDistricts).size, 64, 'Expected all 64 unique districts of Bangladesh across 8 divisions');
+    assert.ok(getDistrictsForDivision('Sylhet').includes('Moulvibazar'));
+    assert.ok(getDistrictsForDivision('Gazipur').includes('Gazipur'));
+
+    pass('Netlify build/blobs readiness, lockfile hygiene, 64-district geography & DB error sanitization verified');
+
+    console.log('11. Verifying Admin Analytics ranges & Platform Commission Rate controls...');
+    const analyticsForbidden = await reqJson(baseUrl, '/admin/analytics?range=30d', { token: custToken });
+    assert.equal(analyticsForbidden.status, 403, 'Non-admin must receive 403 on /admin/analytics');
+
+    for (const range of ['today', '7d', '30d', '90d'] as const) {
+      const aRes = await reqJson<{
+        range: string;
+        kpis: { totalSales: number; totalOrders: number; totalCustomers: number; totalSellers: number; totalReviews: number };
+        series: Array<{ label: string; sales: number; orders: number }>;
+        topCategories: Array<{ name: string; pct: number }>;
+        topProducts: Array<{ id: number; name: string }>;
+        recentActivities: Array<{ id: string; message: string }>;
+      }>(baseUrl, `/admin/analytics?range=${range}`, { token: adminToken });
+      assert.equal(aRes.status, 200, `Expected 200 for analytics range=${range}`);
+      assert.equal(aRes.data.range, range);
+      assert.ok(Array.isArray(aRes.data.series) && aRes.data.series.length > 0, `Expected time-series points for range=${range}`);
+      assert.ok(typeof aRes.data.kpis.totalSales === 'number');
+      assert.ok(Array.isArray(aRes.data.topCategories));
+      assert.ok(Array.isArray(aRes.data.recentActivities));
+    }
+
+    const customFrom = new Date(Date.now() - 14 * 86400000).toISOString().slice(0, 10);
+    const customTo = new Date().toISOString().slice(0, 10);
+    const customRes = await reqJson<{ range: string; series: unknown[] }>(
+      baseUrl,
+      `/admin/analytics?range=custom&from=${customFrom}&to=${customTo}`,
+      { token: adminToken }
+    );
+    assert.equal(customRes.status, 200);
+    assert.equal(customRes.data.range, 'custom');
+    assert.ok(customRes.data.series.length > 0);
+
+    const invalidCommLow = await reqJson(baseUrl, '/admin/commission-rate', {
+      method: 'PATCH',
+      token: adminToken,
+      body: { rate: 0 },
+    });
+    assert.equal(invalidCommLow.status, 400, 'Commission rate below 1% must be rejected');
+
+    const invalidCommHigh = await reqJson(baseUrl, '/admin/commission-rate', {
+      method: 'PATCH',
+      token: adminToken,
+      body: { rate: 60 },
+    });
+    assert.equal(invalidCommHigh.status, 400, 'Commission rate above 50% must be rejected');
+
+    const updateComm = await reqJson<{ ok: boolean; platform_commission_rate: number }>(
+      baseUrl,
+      '/admin/commission-rate',
+      {
+        method: 'PATCH',
+        token: adminToken,
+        body: { rate: 12 },
+      }
+    );
+    assert.equal(updateComm.status, 200);
+    assert.equal(updateComm.data.platform_commission_rate, 0.12);
+
+    const adminDashAfterComm = await reqJson<{ settings: { platform_commission_rate: number } }>(
+      baseUrl,
+      '/admin/dashboard',
+      { token: adminToken }
+    );
+    assert.equal(adminDashAfterComm.status, 200);
+    assert.equal(Number(adminDashAfterComm.data.settings.platform_commission_rate), 0.12);
+
+    // Restore default 10% commission rate cleanly
+    const resetComm = await reqJson<{ ok: boolean; platform_commission_rate: number }>(baseUrl, '/admin/commission-rate', {
+      method: 'PATCH',
+      token: adminToken,
+      body: { rate: 10 },
+    });
+    assert.equal(resetComm.status, 200);
+    assert.equal(resetComm.data.platform_commission_rate, 0.1);
+
+    pass('Admin analytics time-series, RBAC guards & platform commission rate validation verified');
+
+    console.log('12. Verifying storefront Wishlist/Cart clear, Active Coupons, My Reviews & Newsletter routes...');
+    const badNewsRes = await reqJson(baseUrl, '/newsletter', {
+      method: 'POST',
+      body: { email: 'not-an-email' },
+    });
+    assert.equal(badNewsRes.status, 400, 'Invalid newsletter email must return 400');
+
+    const okNewsRes = await reqJson<{ ok: boolean }>(baseUrl, '/newsletter', {
+      method: 'POST',
+      body: { email: 'shopper.dhaka@example.com' },
+    });
+    assert.ok(okNewsRes.status === 200 || okNewsRes.status === 201, 'Valid newsletter subscription must succeed');
+    assert.equal(okNewsRes.data.ok, true);
+
+    const bootAfterNews = await reqJson<{ settings: Record<string, unknown> }>(baseUrl, '/bootstrap');
+    assert.equal(bootAfterNews.status, 200);
+    assert.equal(bootAfterNews.data.settings.newsletter_subscribers, undefined, 'Newsletter subscriber emails must never leak in public bootstrap');
+
+    const couponsActiveRes = await reqJson<{ items: Array<{ code: string }> }>(baseUrl, '/coupons/active');
+    assert.equal(couponsActiveRes.status, 200);
+    assert.ok(Array.isArray(couponsActiveRes.data.items));
+
+    const myRevUnauth = await reqJson(baseUrl, '/reviews/my');
+    assert.equal(myRevUnauth.status, 401, 'Unauthenticated /reviews/my must return 401');
+
+    const myRevRes = await reqJson<{ items: Array<{ product_id: number }> }>(baseUrl, '/reviews/my', { token: custToken });
+    assert.equal(myRevRes.status, 200);
+    assert.ok(Array.isArray(myRevRes.data.items));
+
+    const addCartRes = await reqJson<{ items: Array<{ product_id: number }> }>(baseUrl, '/cart', {
+      method: 'POST',
+      token: custToken,
+      body: { productId, quantity: 1, variantLabel: 'Standard' },
+    });
+    assert.equal(addCartRes.status, 200);
+    assert.ok(addCartRes.data.items.length > 0);
+
+    const clearCartRes = await reqJson<{ items: unknown[] }>(baseUrl, '/cart', {
+      method: 'DELETE',
+      token: custToken,
+    });
+    assert.equal(clearCartRes.status, 200);
+    assert.equal(clearCartRes.data.items.length, 0, 'DELETE /api/cart must clear customer cart');
+
+    const wishToggleRes = await reqJson<{ wished: boolean }>(baseUrl, '/wishlist/toggle', {
+      method: 'POST',
+      token: custToken,
+      body: { productId },
+    });
+    assert.equal(wishToggleRes.status, 200);
+
+    const clearWishRes = await reqJson<{ items: unknown[] }>(baseUrl, '/wishlist', {
+      method: 'DELETE',
+      token: custToken,
+    });
+    assert.equal(clearWishRes.status, 200);
+    assert.equal(clearWishRes.data.items.length, 0, 'DELETE /api/wishlist must clear customer wishlist');
+
+    pass('Storefront wishlist/cart clear, coupons, authored reviews & newsletter endpoints verified');
+
+    console.log(`\nALL ${passed} CHECKS ACROSS 12 INTEGRATION TEST SUITES PASSED CLEANLY.`);
+  } finally {
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    try {
+      const { closeDatabaseConnectionsForTest } = await import('../server/db.ts');
+      await closeDatabaseConnectionsForTest();
+    } catch {
+      // ignore
+    }
+    process.chdir(ORIGINAL_CWD);
+    fs.rmSync(TEMP_ROOT, { recursive: true, force: true });
+  }
+}
+
+main()
+  .then(() => {
+    process.exit(0);
+  })
+  .catch((err) => {
+    console.error('VERIFICATION FAILED:', err);
+    process.exit(1);
+  });

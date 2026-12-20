@@ -1,0 +1,721 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  BadgeCheck,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
+  Headset,
+  Mail,
+  Megaphone,
+  Package,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Star,
+  Store as StoreIcon,
+  Truck,
+} from 'lucide-react';
+import type {
+  AppView,
+  Banner,
+  Campaign,
+  Category,
+  HomepageSectionConfig,
+  Product,
+  Review,
+  SiteSettings,
+  Store,
+} from '../types.ts';
+import { apiFetch, formatBDT, getEffectivePrice } from '../lib/api.ts';
+import { type AppLanguage, getUiCopy, localizeSectionTitle } from '../lib/i18n.ts';
+import { CategoryIcon, ProductVisual } from './ProductVisual.tsx';
+import { ProductCard } from './ProductCard.tsx';
+import { NexoraBrandMark } from './HeaderAndNav.tsx';
+import nexoraBlueHero from '../assets/images/nexora_blue_hero_1797777072587.jpg';
+import nexoraSellerStudio from '../assets/images/nexora_seller_studio_1797314518780.webp';
+
+interface HomeViewProps {
+  categories: Category[];
+  banners: Banner[];
+  campaigns?: Campaign[];
+  stores: Store[];
+  products: Product[];
+  recentReviews: Review[];
+  recentlyViewed: Product[];
+  settings: SiteSettings;
+  lang?: AppLanguage;
+  wishlistIds: Set<number>;
+  compareIds: Set<number>;
+  onNavigate: (view: AppView) => void;
+  onQuickView: (product: Product) => void;
+  onAddToCart: (product: Product) => void;
+  onBuyNow: (product: Product) => void;
+  onToggleWishlist: (productId: number) => void;
+  onToggleCompare: (product: Product) => void;
+  onOpenAuthModal: (mode: 'register-seller') => void;
+}
+
+const DEFAULT_SECTIONS: HomepageSectionConfig[] = [
+  { key: 'featured_products', label: 'Featured Products', enabled: true },
+  { key: 'best_sellers', label: 'Best Sellers', enabled: true },
+  { key: 'flash_sale', label: 'Flash Sale', enabled: true },
+  { key: 'new_arrivals', label: 'New Arrivals', enabled: true },
+  { key: 'recommended', label: 'Recommended Products', enabled: true },
+  { key: 'trending', label: 'Trending Products', enabled: true },
+  { key: 'top_rated', label: 'Top Rated Products', enabled: true },
+  { key: 'special_offers', label: 'Special Offers', enabled: true },
+  { key: 'featured_brands', label: 'Featured Brands', enabled: true },
+  { key: 'popular_stores', label: 'Top Selling Stores', enabled: true },
+];
+
+const CATEGORY_TINTS = [
+  'bg-[#FDECEF] dark:bg-rose-950/30 text-[#0755E9]',
+  'bg-[#EAF2FF] dark:bg-blue-950/40 text-[#0755E9]',
+  'bg-[#EEF2F7] dark:bg-slate-800 text-[#071B42]',
+  'bg-[#FDF2F8] dark:bg-pink-950/30 text-[#0755E9]',
+  'bg-[#FEF6E6] dark:bg-amber-950/30 text-[#071B42]',
+  'bg-[#ECFDF5] dark:bg-emerald-950/30 text-[#0755E9]',
+];
+
+interface HeroSectionProps {
+  dealProduct: Product | null;
+  primaryHeroLabel: string;
+  secondaryHeroLabel: string;
+  siteName: string;
+  lang: AppLanguage;
+  ui: ReturnType<typeof getUiCopy>;
+  onNavigate: (view: AppView) => void;
+  onBuyNow: (product: Product) => void;
+}
+
+const HeroSection = React.memo(function HeroSection({
+  dealProduct,
+  primaryHeroLabel,
+  secondaryHeroLabel,
+  siteName,
+  lang,
+  ui,
+  onNavigate,
+  onBuyNow,
+}: HeroSectionProps) {
+  const isBn = lang === 'bn';
+
+  return (
+    <section className="max-w-[1320px] mx-auto px-4 lg:px-6 pt-5 pb-6">
+      <div className={`grid grid-cols-1 ${dealProduct ? 'lg:grid-cols-12' : ''} gap-5 items-stretch`}>
+        {/* Futuristic Corporate Hero Card matching Design 3 */}
+        <div
+          className={`${
+            dealProduct ? 'lg:col-span-8' : ''
+          } relative rounded-3xl overflow-hidden bg-[#050D25] text-white min-h-[380px] sm:min-h-[420px] md:min-h-[460px] flex flex-col justify-between shadow-[0_24px_54px_-20px_rgba(5,13,37,0.8)] border border-white/10`}
+        >
+          <img
+            src={nexoraBlueHero}
+            alt={`${siteName} corporate business platform showcase`}
+            width={1280}
+            height={560}
+            loading="eager"
+            decoding="sync"
+            fetchPriority="high"
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover object-right opacity-90"
+          />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#050D25]/98 via-[#0A1635]/90 to-transparent" />
+
+          <div className="relative z-10 p-6 sm:p-10 md:p-12 max-w-xl flex flex-col justify-center flex-1">
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#0866FF]/20 border border-[#00C8FF]/30 backdrop-blur-md mb-5 w-fit">
+              <span className="w-2 h-2 rounded-full bg-[#00C8FF] animate-pulse" />
+              <span className="font-display font-semibold text-xs tracking-wider uppercase text-[#00C8FF]">
+                {isBn ? 'NEXORA-তে স্বাগতম' : 'Welcome to NEXORA'}
+              </span>
+            </div>
+
+            <h1 className="font-display font-extrabold text-3xl sm:text-4xl md:text-[48px] leading-[1.08] tracking-tight text-balance">
+              {isBn ? (
+                <>
+                  আপনার বিশ্বস্ত <span className="text-[#00C8FF]">অনলাইন বিজনেস পার্টনার।</span>
+                </>
+              ) : (
+                <>
+                  Your Trusted <span className="text-[#00C8FF]">Online Business Partner</span>
+                </>
+              )}
+            </h1>
+
+            <p className="text-sm sm:text-base text-[#A9B7D0] mt-4 leading-relaxed max-w-lg">
+              {isBn
+                ? 'NEXORA-এর সাথে কেনাকাটা, শিক্ষা এবং ব্যবসা পরিচালনা করুন — আপনার সকল প্রয়োজনের একটি পূর্ণাঙ্গ প্ল্যাটফর্ম।'
+                : 'Shop, Learn and Grow with NEXORA – A complete platform for all your needs.'}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-3.5 mt-7">
+              <button
+                type="button"
+                onClick={() => onNavigate({ name: 'catalog' })}
+                className="px-7 min-h-[46px] rounded-full bg-[#0866FF] hover:bg-[#0752D0] text-white text-sm font-semibold shadow-lg shadow-[#0866FF]/40 transition-all whitespace-nowrap cursor-pointer inline-flex items-center gap-2"
+              >
+                <span>{isBn ? 'আরও অনুসন্ধান করুন' : primaryHeroLabel}</span>
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate({ name: 'contact' })}
+                className="px-6 min-h-[46px] rounded-full bg-[#0A1635]/80 hover:bg-[#0A1635] border border-white/20 text-white text-sm font-semibold transition-all whitespace-nowrap cursor-pointer backdrop-blur-md"
+              >
+                {isBn ? 'যোগাযোগ করুন' : secondaryHeroLabel}
+              </button>
+            </div>
+          </div>
+
+          <div className="relative z-10 px-6 sm:px-10 pb-6 flex items-center justify-between text-xs text-[#A9B7D0]">
+            <span className="flex items-center gap-2">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              {isBn ? '৬৪ জেলায় নিরাপদ ডেলিভারি' : 'Secure Delivery Across 64 Districts'}
+            </span>
+            <span className="hidden sm:inline font-mono text-[#00C8FF]">BDT (৳) Transparent Pricing</span>
+          </div>
+        </div>
+
+        {/* Optional Featured Deal Card */}
+        {dealProduct && (
+          <div className="lg:col-span-4 rounded-3xl bg-[#0A1635] border border-white/10 p-5 flex flex-col justify-between shadow-xl text-white">
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <span className="font-display font-bold text-sm text-white flex items-center gap-1.5">
+                  <Flame className="w-4 h-4 text-[#00C8FF]" aria-hidden="true" />
+                  <span>{ui.featuredDeal}</span>
+                </span>
+                {dealProduct.discount_percent > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#0866FF]/30 border border-[#00C8FF]/40 text-[#00C8FF] text-xs font-bold tabular-nums">
+                    -{dealProduct.discount_percent}%
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onNavigate({ name: 'product', slug: dealProduct.slug })}
+                aria-label={`View ${dealProduct.name}`}
+                className="w-full bg-white/5 rounded-2xl overflow-hidden aspect-[4/3] mb-3.5 p-3 block cursor-pointer"
+              >
+                <ProductVisual
+                  imageUrl={dealProduct.image_url}
+                  title={dealProduct.name}
+                  categorySlug={dealProduct.category_slug}
+                  fit="contain"
+                  priority
+                  width={400}
+                  height={300}
+                  sizes="(max-width: 1024px) 92vw, 380px"
+                  className="w-full h-full"
+                />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate({ name: 'product', slug: dealProduct.slug })}
+                className="font-display font-bold text-sm sm:text-base text-white text-left hover:text-[#00C8FF] line-clamp-2 transition-colors cursor-pointer"
+              >
+                {dealProduct.name}
+              </button>
+              <div className="mt-2 flex items-baseline gap-2.5">
+                <span className="font-display font-extrabold text-xl text-[#00C8FF] tabular-nums">
+                  {formatBDT(getEffectivePrice(dealProduct.selling_price, dealProduct.discount_percent))}
+                </span>
+                {dealProduct.discount_percent > 0 && (
+                  <span className="text-xs text-[#A9B7D0] line-through tabular-nums">
+                    {formatBDT(dealProduct.selling_price)}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onBuyNow(dealProduct)}
+              className="mt-4 w-full min-h-[42px] px-4 rounded-xl bg-[#0866FF] hover:bg-[#0752D0] text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer shadow-md"
+            >
+              {ui.buyNow}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 4-Column Service Benefits Strip directly beneath Hero */}
+      <div className="mt-4 bg-[#0A1635] border border-white/10 text-white rounded-2xl p-4 sm:px-6 shadow-xl grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+        {[
+          {
+            icon: Truck,
+            title: isBn ? 'দ্রুত ডেলিভারি' : 'Trusted Platform',
+            sub: isBn ? 'সারা বাংলাদেশে' : '100% Secure Shopping',
+          },
+          {
+            icon: ShieldCheck,
+            title: isBn ? 'প্রশস্ত পণ্য পরিসর' : 'Wide Product Range',
+            sub: isBn ? '৩০+ ক্যাটাগরি' : '30+ Product Categories',
+          },
+          {
+            icon: Headset,
+            title: isBn ? 'সেরা সাপোর্ট' : 'Best Support',
+            sub: isBn ? 'সবসময় আপনার পাশে' : 'Customer Support',
+          },
+          {
+            icon: RotateCcw,
+            title: isBn ? 'বর্ধিষ্ণু কমিউনিটি' : 'Growing Community',
+            sub: isBn ? 'কেনা-বেচা একসাথে' : 'Shop, Sell & Grow',
+          },
+        ].map((benefit) => (
+          <div key={benefit.title} className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-[#0866FF]/20 border border-[#00C8FF]/30 text-[#00C8FF] flex items-center justify-center shrink-0">
+              <benefit.icon className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <p className="font-display font-bold text-xs sm:text-sm text-white truncate">
+                {benefit.title}
+              </p>
+              <p className="text-[11px] sm:text-xs text-[#A9B7D0] truncate">
+                {benefit.sub}
+              </p>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+});
+
+export const HomeView = React.memo(function HomeView({
+  categories,
+  banners,
+  campaigns = [],
+  stores,
+  products,
+  recentReviews,
+  recentlyViewed,
+  settings,
+  lang = 'en',
+  wishlistIds,
+  compareIds,
+  onNavigate,
+  onQuickView,
+  onAddToCart,
+  onBuyNow,
+  onToggleWishlist,
+  onToggleCompare,
+  onOpenAuthModal,
+}: HomeViewProps) {
+  const ui = getUiCopy(lang);
+  const isBn = lang === 'bn';
+  const [newsletterEmail, setNewsletterEmail] = useState('');
+  const [newsletterSubmitting, setNewsletterSubmitting] = useState(false);
+  const [newsletterMsg, setNewsletterMsg] = useState('');
+
+  const handleNewsletterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newsletterEmail.trim()) return;
+    setNewsletterSubmitting(true);
+    setNewsletterMsg('');
+    try {
+      await apiFetch('/newsletter', {
+        method: 'POST',
+        body: JSON.stringify({ email: newsletterEmail.trim() }),
+      });
+      setNewsletterMsg(isBn ? 'সফলভাবে নিউজলেটারে সাবস্ক্রাইব করা হয়েছে!' : 'Subscribed successfully to NEXORA newsletter!');
+      setNewsletterEmail('');
+    } catch (err) {
+      setNewsletterMsg(err instanceof Error ? err.message : 'Unable to subscribe.');
+    } finally {
+      setNewsletterSubmitting(false);
+    }
+  };
+
+  const dealProduct = useMemo(() => {
+    if (settings.hero_deal_product_slug) {
+      const found = products.find((p) => p.slug === settings.hero_deal_product_slug);
+      if (found) return found;
+    }
+    return products.find((p) => p.discount_percent >= 10 && p.stock_qty > 0) || products[0] || null;
+  }, [products, settings.hero_deal_product_slug]);
+
+  const featuredCats = useMemo(() => {
+    return categories.filter((c) => c.is_featured === 1 || c.is_visible === 1).slice(0, 9);
+  }, [categories]);
+
+  const trendingProducts = useMemo(() => products.filter((p) => p.is_trending === 1 || p.is_flash_sale === 1).slice(0, 8), [products]);
+  const bestSellers = useMemo(() => products.filter((p) => p.is_best_seller === 1).slice(0, 8), [products]);
+  const newArrivals = useMemo(() => products.filter((p) => p.is_new_arrival === 1).slice(0, 8), [products]);
+  const specialOffers = useMemo(() => products.filter((p) => p.discount_percent >= 15).slice(0, 8), [products]);
+
+  const sectionsConfig = useMemo(() => {
+    if (Array.isArray(settings.homepage_sections) && settings.homepage_sections.length > 0) {
+      return settings.homepage_sections;
+    }
+    return DEFAULT_SECTIONS;
+  }, [settings.homepage_sections]);
+
+  const isSectionEnabled = useCallback(
+    (key: string) => {
+      const match = sectionsConfig.find((s) => s.key === key);
+      return match ? match.enabled : true;
+    },
+    [sectionsConfig]
+  );
+
+  return (
+    <div className="space-y-10 pb-16">
+      {/* Hero Section */}
+      <HeroSection
+        dealProduct={dealProduct}
+        primaryHeroLabel={settings.hero_cta_primary_label || (isBn ? 'আরও অনুসন্ধান করুন' : 'Explore More')}
+        secondaryHeroLabel={settings.hero_cta_secondary_label || (isBn ? 'যোগাযোগ করুন' : 'Contact Us')}
+        siteName={settings.site_name || 'NEXORA'}
+        lang={lang}
+        ui={ui}
+        onNavigate={onNavigate}
+        onBuyNow={onBuyNow}
+      />
+
+      {/* Popular Categories Showcase */}
+      {featuredCats.length > 0 && (
+        <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+          <div className="flex items-center justify-between mb-5">
+            <div>
+              <h2 className="font-display font-extrabold text-xl sm:text-2xl text-[#17233C] dark:text-white tracking-tight">
+                {isBn ? 'জনপ্রিয় ক্যাটাগরি' : 'Popular Categories'}
+              </h2>
+              <p className="text-xs sm:text-sm text-[#64748B] dark:text-slate-400 mt-0.5">
+                {isBn ? 'আমাদের শীর্ষ ক্যাটাগরিগুলো ব্রাউজ করুন' : 'Explore our top categories'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate({ name: 'catalog' })}
+              className="text-xs sm:text-sm font-semibold text-[#0755E9] dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>{ui.viewAll}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-9 gap-3.5">
+            {featuredCats.map((cat, idx) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => onNavigate({ name: 'catalog', category: cat.slug })}
+                className="group p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 hover:border-[#0755E9] dark:hover:border-blue-500 text-center flex flex-col items-center justify-center gap-3 transition-all duration-300 hover:shadow-lg hover:-translate-y-1 cursor-pointer"
+              >
+                <div
+                  className={`w-14 h-14 rounded-2xl ${
+                    CATEGORY_TINTS[idx % CATEGORY_TINTS.length]
+                  } flex items-center justify-center group-hover:scale-110 transition-transform shadow-2xs`}
+                >
+                  <CategoryIcon name={cat.icon_name || 'Package'} className="w-6 h-6" />
+                </div>
+                <div className="min-w-0 w-full">
+                  <p className="font-display font-bold text-xs sm:text-[13px] text-[#17233C] dark:text-white truncate group-hover:text-[#0755E9]">
+                    {cat.name}
+                  </p>
+                  <p className="text-[10px] text-[#64748B] dark:text-slate-400 mt-0.5 tabular-nums">
+                    {cat.product_count} {isBn ? 'পণ্য' : 'items'}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Featured / Trending Products Showcase */}
+      {isSectionEnabled('featured_products') && trendingProducts.length > 0 && (
+        <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+          <div className="flex items-center justify-between mb-5">
+            <div>
+              <h2 className="font-display font-extrabold text-xl sm:text-2xl text-[#17233C] dark:text-white tracking-tight flex items-center gap-2">
+                <Flame className="w-5 h-5 text-rose-500 fill-rose-500" />
+                <span>{isBn ? 'ট্রেন্ডিং পণ্যসমূহ' : 'Trending Products'}</span>
+              </h2>
+              <p className="text-xs sm:text-sm text-[#64748B] dark:text-slate-400 mt-0.5">
+                {isBn ? 'বর্তমান সপ্তাহের সবচেয়ে জনপ্রিয় ও ট্রেন্ডিং পণ্য' : 'Most popular products right now'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate({ name: 'catalog', flag: 'trending' })}
+              className="text-xs sm:text-sm font-semibold text-[#0755E9] dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>{ui.viewAll}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+            {trendingProducts.map((p) => (
+              <ProductCard
+                key={p.id}
+                product={p}
+                lang={lang}
+                isWished={wishlistIds.has(p.id)}
+                isCompared={compareIds.has(p.id)}
+                onOpenProduct={(slug) => onNavigate({ name: 'product', slug })}
+                onQuickView={onQuickView}
+                onAddToCart={onAddToCart}
+                onToggleWishlist={onToggleWishlist}
+                onToggleCompare={onToggleCompare}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Best Sellers */}
+      {isSectionEnabled('best_sellers') && bestSellers.length > 0 && (
+        <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+          <div className="flex items-center justify-between mb-5">
+            <div>
+              <h2 className="font-display font-extrabold text-xl sm:text-2xl text-[#17233C] dark:text-white tracking-tight flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-amber-500" />
+                <span>{isBn ? 'বেস্ট সেলার পণ্য' : 'Best Sellers'}</span>
+              </h2>
+              <p className="text-xs sm:text-sm text-[#64748B] dark:text-slate-400 mt-0.5">
+                {isBn ? 'গ্রাহকদের পছন্দের সেরা বিক্রীত পণ্যসমূহ' : 'Top rated items chosen by buyers'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate({ name: 'catalog', flag: 'best' })}
+              className="text-xs sm:text-sm font-semibold text-[#0755E9] dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>{ui.viewAll}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+            {bestSellers.map((p) => (
+              <ProductCard
+                key={p.id}
+                product={p}
+                lang={lang}
+                isWished={wishlistIds.has(p.id)}
+                isCompared={compareIds.has(p.id)}
+                onOpenProduct={(slug) => onNavigate({ name: 'product', slug })}
+                onQuickView={onQuickView}
+                onAddToCart={onAddToCart}
+                onToggleWishlist={onToggleWishlist}
+                onToggleCompare={onToggleCompare}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Why Choose NEXORA? Section matching Design 3 */}
+      <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+        <div className="rounded-3xl bg-[#050D25] text-white p-8 sm:p-12 relative overflow-hidden shadow-2xl border border-white/10">
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0866FF]/15 via-transparent to-[#00C8FF]/10 pointer-events-none" />
+          <div className="relative z-10 max-w-2xl mb-8 space-y-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#00C8FF]">
+              {isBn ? 'কেন NEXORA বেছে নেবেন?' : 'Why Choose NEXORA?'}
+            </span>
+            <h2 className="font-display font-extrabold text-2xl sm:text-3xl text-white">
+              {isBn ? 'আপনার ব্যবসার বিশ্বস্ত ডিজিটাল সঙ্গী' : 'Your Trusted Digital Commerce Ecosystem'}
+            </h2>
+            <p className="text-sm text-[#A9B7D0]">
+              {isBn
+                ? 'যাচাইকৃত সেলার, নিরাপদ পেমেন্ট এবং দ্রুততম কুরিয়ার ডেলিভারি নিয়ে গঠিত বাংলাদেশের শীর্ষস্থানীয় মার্কেটপ্লেস।'
+                : 'Verified sellers, secure bKash/Nagad transactions, and reliable nationwide delivery.'}
+            </p>
+          </div>
+
+          <div className="relative z-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            {[
+              {
+                icon: BadgeCheck,
+                title: isBn ? 'যাচাইকৃত সেলার' : 'Verified Sellers',
+                desc: isBn ? '১০০% বিশ্বস্ত ও নিবন্ধিত মার্চেন্ট' : '100% genuine merchants across Bangladesh',
+              },
+              {
+                icon: ShieldCheck,
+                title: isBn ? 'নিরাপদ পেমেন্ট' : 'Secure Payments',
+                desc: isBn ? 'bKash, Nagad, Rocket ও ক্যাশ অন ডেলিভারি' : 'bKash, Nagad, Rocket & COD verification',
+              },
+              {
+                icon: Truck,
+                title: isBn ? 'নির্ভরযোগ্য ডেলিভারি' : 'Reliable Delivery',
+                desc: isBn ? 'দ্রুততম সময়ে হোম ডেলিভারি' : 'Fast doorstep parcel dispatch',
+              },
+              {
+                icon: Sparkles,
+                title: isBn ? 'সাশ্রয়ী মূল্য' : 'Competitive Prices',
+                desc: isBn ? 'সেরা দামে সেরা মানের পণ্য' : 'Best market value with direct deals',
+              },
+              {
+                icon: Package,
+                title: isBn ? 'সহজ অর্ডার ও ট্র্যাকিং' : 'Easy Ordering',
+                desc: isBn ? 'রিয়েল-টাইম অর্ডার স্ট্যাটাস ট্র্যাকিং' : 'Real-time order tracking & status updates',
+              },
+              {
+                icon: Headset,
+                title: isBn ? 'ডেডিকেটেড কাস্টমার সাপোর্ট' : 'Dedicated Support',
+                desc: isBn ? 'সপ্তাহের ৬ দিন হটলাইন সেবা' : 'Responsive customer service team',
+              },
+            ].map((item, idx) => (
+              <div
+                key={idx}
+                className="p-5 rounded-2xl bg-[#0A1635]/80 border border-white/10 hover:border-[#0866FF] transition-colors space-y-2 backdrop-blur-md"
+              >
+                <div className="w-10 h-10 rounded-xl bg-[#0866FF]/20 text-[#00C8FF] flex items-center justify-center">
+                  <item.icon className="w-5 h-5" />
+                </div>
+                <h3 className="font-display font-bold text-sm text-white">{item.title}</h3>
+                <p className="text-xs text-[#A9B7D0] leading-relaxed">{item.desc}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Become a Seller Section */}
+      {settings.seller_registration_enabled !== false && (
+        <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+          <div className="rounded-3xl overflow-hidden bg-gradient-to-r from-[#050D25] via-[#0866FF]/25 to-[#0A1635] border border-white/10 p-8 sm:p-12 text-white flex flex-col lg:flex-row items-center justify-between gap-8 shadow-2xl">
+            <div className="space-y-3 max-w-xl">
+              <span className="px-3 py-1 rounded-full bg-[#0866FF]/30 border border-[#00C8FF]/40 text-[#00C8FF] text-xs font-bold uppercase tracking-wider">
+                {isBn ? 'মার্চেন্ট হোন' : 'Seller Recruitment'}
+              </span>
+              <h2 className="font-display font-extrabold text-2xl sm:text-4xl text-white">
+                {isBn ? 'NEXORA-র সাথে আপনার ব্যবসা বাড়ান' : 'Grow Your Business with NEXORA'}
+              </h2>
+              <p className="text-sm sm:text-base text-[#A9B7D0] leading-relaxed">
+                {isBn
+                  ? 'অনলাইনে বিক্রি শুরু করুন, সারা দেশের হাজারো গ্রাহকের কাছে পৌঁছান এবং আমাদের শক্তিশালী মার্কেটপ্লেসের সাথে আপনার ব্যবসা প্রসারিত করুন।'
+                  : 'Start selling online, reach more customers and grow your business with our marketplace.'}
+              </p>
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenAuthModal('register-seller')}
+                  className="px-7 min-h-[46px] rounded-full bg-[#0866FF] hover:bg-[#0752D0] text-white text-sm font-semibold shadow-lg shadow-[#0866FF]/40 transition-all cursor-pointer inline-flex items-center gap-2"
+                >
+                  <span>{ui.becomeSeller}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="w-full lg:w-96 rounded-2xl overflow-hidden shadow-2xl border border-white/10 shrink-0">
+              <img
+                src={nexoraSellerStudio}
+                alt="NEXORA Seller Studio"
+                width={500}
+                height={320}
+                className="w-full h-auto object-cover hover:scale-105 transition-transform duration-500"
+              />
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Statistics Section */}
+      <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+        <div className="rounded-3xl bg-[#050D25] border border-white/10 p-8 sm:p-10 grid grid-cols-2 lg:grid-cols-4 gap-6 text-center text-white shadow-xl">
+          {[
+            { label: isBn ? 'মোট পণ্য' : 'Total Products', value: `${(products.length || 0).toLocaleString()}+` },
+            { label: isBn ? 'নিবন্ধিত গ্রাহক' : 'Registered Customers', value: '500K+' },
+            { label: isBn ? 'সক্রিয় সেলার' : 'Active Sellers', value: `${stores.length || 50}+` },
+            { label: isBn ? 'সফল অর্ডার' : 'Successful Orders', value: '1M+' },
+          ].map((stat) => (
+            <div key={stat.label} className="p-4 rounded-2xl bg-white/5 border border-white/5">
+              <p className="font-display font-extrabold text-3xl sm:text-4xl text-[#00C8FF] tabular-nums">{stat.value}</p>
+              <p className="text-xs sm:text-sm text-[#A9B7D0] mt-1 font-medium">{stat.label}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Testimonials */}
+      {recentReviews.length > 0 && (
+        <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+          <div className="text-center max-w-xl mx-auto mb-8 space-y-2">
+            <h2 className="font-display font-extrabold text-2xl sm:text-3xl text-[#17233C] dark:text-white">
+              {isBn ? 'গ্রাহকদের মতামত' : 'Customer Testimonials'}
+            </h2>
+            <p className="text-xs sm:text-sm text-[#64748B] dark:text-slate-400">
+              {isBn ? 'আমাদের সন্তুষ্ট গ্রাহকদের বাস্তব অভিজ্ঞতা ও রিভিউ' : 'Real reviews from verified shoppers across Bangladesh'}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {recentReviews.slice(0, 3).map((rev) => (
+              <div
+                key={rev.id}
+                className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 shadow-sm flex flex-col justify-between gap-4"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-center gap-1 text-amber-400">
+                    {Array.from({ length: 5 }).map((_, i) => (
+                      <Star
+                        key={i}
+                        className={`w-4 h-4 ${i < rev.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-200 dark:text-slate-700'}`}
+                      />
+                    ))}
+                  </div>
+                  <p className="text-xs sm:text-sm text-[#17233C] dark:text-slate-200 leading-relaxed italic">
+                    "{rev.comment}"
+                  </p>
+                </div>
+                <div className="flex items-center justify-between pt-3 border-t border-[#E4E7EC] dark:border-slate-800 text-xs">
+                  <div>
+                    <p className="font-display font-bold text-[#17233C] dark:text-white">{rev.user_name}</p>
+                    <p className="text-[11px] text-[#64748B] dark:text-slate-400">{rev.product_name || 'Verified Purchase'}</p>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-semibold text-[10px]">
+                    Verified
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Newsletter Section matching Design 3 */}
+      <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+        <div className="rounded-3xl bg-[#050D25] border border-white/10 p-8 sm:p-12 text-center text-white relative overflow-hidden shadow-2xl">
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0866FF]/20 via-transparent to-[#00C8FF]/15 pointer-events-none" />
+          <div className="relative z-10 max-w-xl mx-auto space-y-4">
+            <h2 className="font-display font-extrabold text-2xl sm:text-3xl text-white">
+              {isBn ? 'বিশেষ অফার ও আপডেটের জন্য সাবস্ক্রাইব করুন' : 'Subscribe to Our Newsletter'}
+            </h2>
+            <p className="text-xs sm:text-sm text-[#A9B7D0]">
+              {isBn
+                ? 'নতুন পণ্য, ডিসকাউন্ট কুপন এবং ফ্ল্যাশ সেল সম্পর্কে সবার আগে জানতে আপনার ইমেইল দিন।'
+                : 'Get notified about new product arrivals, exclusive discount coupons, and flash sales.'}
+            </p>
+
+            <form onSubmit={handleNewsletterSubmit} className="flex flex-col sm:flex-row gap-3 max-w-md mx-auto pt-2">
+              <input
+                type="email"
+                required
+                value={newsletterEmail}
+                onChange={(e) => setNewsletterEmail(e.target.value)}
+                placeholder={isBn ? 'আপনার ইমেইল ঠিকানা...' : 'Enter your email address...'}
+                className="flex-1 px-4 min-h-[44px] rounded-full bg-[#0A1635] border border-white/20 text-sm text-white placeholder-[#A9B7D0] focus:outline-none focus:border-[#0866FF]"
+              />
+              <button
+                type="submit"
+                disabled={newsletterSubmitting}
+                className="px-7 min-h-[44px] rounded-full bg-[#0866FF] hover:bg-[#0752D0] text-white text-xs sm:text-sm font-semibold whitespace-nowrap cursor-pointer shadow-lg shadow-[#0866FF]/40 transition-all disabled:opacity-50"
+              >
+                {newsletterSubmitting ? (isBn ? 'সাবস্ক্রাইব হচ্ছে...' : 'Subscribing...') : isBn ? 'সাবস্ক্রাইব' : 'Subscribe'}
+              </button>
+            </form>
+            {newsletterMsg && <p className="text-xs text-emerald-400 font-medium pt-1">{newsletterMsg}</p>}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+});

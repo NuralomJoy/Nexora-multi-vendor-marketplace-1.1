@@ -1,0 +1,228 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "Hind Siliguri", system-ui, sans-serif;
+  --font-sans: "DM Sans", "Hind Siliguri", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-royal: #0755E9;
+  --color-navy: #071B42;
+  --color-electric: #0755E9;
+  --color-accent: #C2410C;
+  --color-canvas: #F7F9FD;
+  --color-ice: #EAF2FF;
+  --color-lightblue: #EAF2FF;
+}
+
+:root {
+  --brand-primary: #0755E9;
+  --brand-secondary: #071B42;
+  --brand-accent: #C2410C;
+  --brand-bg: #F7F9FD;
+  --brand-font: "DM Sans", "Hind Siliguri", system-ui, sans-serif;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--brand-font, var(--font-sans));
+    scroll-behavior: smooth;
+    overflow-x: clip;
+    max-width: 100%;
+    text-rendering: optimizeLegibility;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  :focus-visible {
+    outline: 2px solid #2563EB;
+    outline-offset: 2px;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@keyframes nx-fade-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes nx-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes nx-slide-in-right {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-nx-fade-up {
+  animation: nx-fade-up 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-nx-scale-in {
+  animation: nx-scale-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-nx-slide-in-right {
+  animation: nx-slide-in-right 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* NEXORA Admin Dark-Navy Glassmorphism Surface Tokens */
+.nx-admin-shell {
+  background-color: #050d25;
+  background-image:
+    radial-gradient(ellipse 65% 45% at 22% 0%, rgba(0, 102, 255, 0.18), transparent 65%),
+    radial-gradient(ellipse 55% 45% at 90% 10%, rgba(124, 58, 237, 0.17), transparent 65%),
+    radial-gradient(ellipse 45% 40% at 75% 88%, rgba(6, 182, 212, 0.1), transparent 70%);
+  color: #f1f5f9;
+}
+
+.nx-admin-card {
+  background: rgba(11, 23, 57, 0.74);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  box-shadow: 0 14px 40px -14px rgba(2, 8, 23, 0.75);
+}
+
+.nx-admin-legacy-adapt .bg-white {
+  background: rgba(11, 23, 57, 0.76) !important;
+  backdrop-filter: blur(16px);
+  border-color: rgba(255, 255, 255, 0.1) !important;
+  color: #f1f5f9;
+}
+
+.nx-admin-legacy-adapt .bg-\[\#F8FAFC\],
+.nx-admin-legacy-adapt .bg-\[\#F6F8FB\],
+.nx-admin-legacy-adapt .bg-\[\#EFF6FF\],
+.nx-admin-legacy-adapt .bg-\[\#F0F5FF\] {
+  background: rgba(255, 255, 255, 0.045) !important;
+  border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+.nx-admin-legacy-adapt .border-\[\#E4E7EC\],
+.nx-admin-legacy-adapt .divide-\[\#E4E7EC\] > :not(:first-child) {
+  border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+.nx-admin-legacy-adapt .text-\[\#0B1F3A\],
+.nx-admin-legacy-adapt .text-\[\#101828\],
+.nx-admin-legacy-adapt .text-\[\#344054\] {
+  color: #f1f5f9 !important;
+}
+
+.nx-admin-legacy-adapt .text-\[\#667085\],
+.nx-admin-legacy-adapt .text-\[\#475467\] {
+  color: #94a3b8 !important;
+}
+
+.nx-admin-legacy-adapt .text-\[\#1746A2\] {
+  color: #38bdf8 !important;
+}
+
+.nx-admin-legacy-adapt input:not([type='checkbox']):not([type='radio']):not([type='color']):not([type='file']),
+.nx-admin-legacy-adapt select,
+.nx-admin-legacy-adapt textarea {
+  background: rgba(5, 13, 37, 0.85) !important;
+  border-color: rgba(255, 255, 255, 0.15) !important;
+  color: #f8fafc !important;
+}
+
+.nx-admin-legacy-adapt input::placeholder,
+.nx-admin-legacy-adapt textarea::placeholder {
+  color: #64748b !important;
+}
+
+.nx-admin-legacy-adapt thead,
+.nx-admin-legacy-adapt tr:hover {
+  background: rgba(255, 255, 255, 0.03) !important;
+}
+
+/* Custom subtle scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
+html.dark ::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.defer-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 420px;
+}
+
+@media print {
+  header,
+  footer,
+  nav[aria-label="Mobile navigation"] {
+    display: none !important;
+  }
+}

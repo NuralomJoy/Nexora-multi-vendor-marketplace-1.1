@@ -1,0 +1,2627 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  Bell,
+  CheckCircle2,
+  CreditCard,
+  Download,
+  Eye,
+  Globe,
+  HelpCircle,
+  History,
+  Lock,
+  Megaphone,
+  MessageSquare,
+  Palette,
+  Plus,
+  RotateCcw,
+  Save,
+  Search,
+  ShieldCheck,
+  ShoppingBag,
+  Store as StoreIcon,
+  Trash2,
+  Truck,
+  Upload,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import {
+  ADMIN_PERMISSION_KEYS,
+  ADMIN_ROLE_PRESETS,
+  type AdminUserSummary,
+  type Campaign,
+  type DeliveryZone,
+  type FaqItem,
+  type FooterConfig,
+  type HeaderConfig,
+  type HomepageSectionConfig,
+  type NavLinkConfig,
+  type PaymentMethodConfig,
+  type SettingsHistoryEntry,
+  type SiteSettings,
+  type SupportTicket,
+} from '../types.ts';
+import { apiFetch, fetchAuthorizedBlobUrl, isManualPaymentConfigured } from '../lib/api.ts';
+
+type SettingsSectionId =
+  | 'general'
+  | 'appearance'
+  | 'payments'
+  | 'delivery'
+  | 'contact_support'
+  | 'sellers'
+  | 'products_orders'
+  | 'marketing'
+  | 'notifications'
+  | 'security'
+  | 'history';
+
+interface AdminSettingsCenterProps {
+  settings: SiteSettings;
+  paymentMethods: PaymentMethodConfig[];
+  deliveryZones: DeliveryZone[];
+  faqs: FaqItem[];
+  supportTickets: SupportTicket[];
+  campaigns: Campaign[];
+  settingsHistory: SettingsHistoryEntry[];
+  admins: AdminUserSummary[];
+  onReload: (silent?: boolean) => Promise<void>;
+  onRefreshBootstrap: () => void;
+  onNotify: (msg: string) => void;
+  onBack: () => void;
+  onJumpTab?: (tab: 'banners' | 'coupons' | 'overview') => void;
+}
+
+const SECTION_META: Array<{
+  id: SettingsSectionId;
+  label: string;
+  description: string;
+  keywords: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  {
+    id: 'general',
+    label: 'General Website',
+    description: 'Brand identity, logo, favicon, currency, language, timezone & maintenance mode',
+    keywords: 'name logo favicon tagline description domain bdt currency language bangla english timezone maintenance',
+    icon: Globe,
+  },
+  {
+    id: 'appearance',
+    label: 'Appearance & Layout',
+    description: 'Light/dark mode, colors, typography, hero CTAs, header, footer & homepage sections',
+    keywords: 'theme dark light color primary secondary accent font hero header footer navigation sections order menu',
+    icon: Palette,
+  },
+  {
+    id: 'payments',
+    label: 'Payment Methods',
+    description: 'Cash on Delivery (COD) and bKash accounts, instructions & gateway configuration',
+    keywords: 'cod bkash payment merchant verification instructions manual gateway tokenized',
+    icon: CreditCard,
+  },
+  {
+    id: 'delivery',
+    label: 'Delivery & Courier',
+    description: 'Bangladesh zones, charges, free shipping threshold, couriers & area rules',
+    keywords: 'delivery shipping division zone charge express courier tracking return window threshold',
+    icon: Truck,
+  },
+  {
+    id: 'contact_support',
+    label: 'Contact, FAQ & Tickets',
+    description: 'Hotline, WhatsApp, social links, business hours, FAQs & customer support inbox',
+    keywords: 'contact support phone email whatsapp facebook messenger telegram address hours faq tickets reply',
+    icon: MessageSquare,
+  },
+  {
+    id: 'sellers',
+    label: 'Seller Policies',
+    description: 'Commission rate, auto-approval, verification rules, payout minimum & vendor terms',
+    keywords: 'seller vendor registration approval commission withdrawal payout policy terms limit products',
+    icon: StoreIcon,
+  },
+  {
+    id: 'products_orders',
+    label: 'Products, Orders & Invoice',
+    description: 'Product approval, stock alerts, order limits, cancel/return rules & invoice notes',
+    keywords: 'product approval images low stock order min max cancel return window invoice header footer tax',
+    icon: ShoppingBag,
+  },
+  {
+    id: 'marketing',
+    label: 'Marketing & Campaigns',
+    description: 'Announcement bar, promo text, free shipping promo & scheduled marketplace campaigns',
+    keywords: 'announcements banner promotion campaign flash sale free shipping discount schedule coupon',
+    icon: Megaphone,
+  },
+  {
+    id: 'notifications',
+    label: 'Notifications & Alerts',
+    description: 'In-app admin/seller triggers and optional external email/SMS integration flags',
+    keywords: 'notifications alerts order seller bkash ticket low stock email sms smtp',
+    icon: Bell,
+  },
+  {
+    id: 'security',
+    label: 'Security & Admin Roles',
+    description: 'Session timeout, guest checkout control, confirmation prompts & admin team accounts',
+    keywords: 'security session hours confirm critical guest checkout registration admin role team create',
+    icon: Lock,
+  },
+  {
+    id: 'history',
+    label: 'History & Reset',
+    description: 'Audit trail of settings changes and safe reset-to-defaults tools',
+    keywords: 'history audit reset default backup restore',
+    icon: History,
+  },
+];
+
+const SECTION_KEYS: Record<SettingsSectionId, Array<keyof SiteSettings>> = {
+  general: [
+    'site_name',
+    'site_tagline',
+    'site_description',
+    'site_logo_url',
+    'site_favicon_url',
+    'site_domain',
+    'currency_code',
+    'currency_symbol',
+    'default_language',
+    'timezone',
+    'maintenance_mode',
+    'maintenance_message',
+  ],
+  appearance: [
+    'theme_mode',
+    'primary_color',
+    'secondary_color',
+    'accent_color',
+    'bg_color',
+    'font_family',
+    'hero_deal_product_slug',
+    'hero_cta_primary_label',
+    'hero_cta_secondary_label',
+    'hero_show_featured_deal',
+    'homepage_sections',
+    'nav_links',
+    'header_config',
+    'footer_config',
+  ],
+  payments: ['bkash_merchant_number'],
+  delivery: ['return_shipping_policy'],
+  contact_support: [
+    'support_phone',
+    'support_email',
+    'whatsapp_number',
+    'facebook_page',
+    'messenger_link',
+    'telegram_link',
+    'instagram_link',
+    'youtube_link',
+    'site_address',
+    'business_hours',
+    'live_support_enabled',
+    'contact_page_intro',
+    'support_categories',
+  ],
+  sellers: [
+    'seller_registration_enabled',
+    'seller_auto_approve',
+    'seller_require_verification_badge',
+    'platform_commission_rate',
+    'seller_min_withdrawal',
+    'seller_max_products',
+    'seller_payout_rules',
+    'seller_store_policy',
+    'seller_terms',
+  ],
+  products_orders: [
+    'product_require_admin_approval',
+    'product_max_images',
+    'product_low_stock_threshold',
+    'order_allow_customer_cancel',
+    'order_min_amount',
+    'order_max_amount',
+    'order_return_window_days',
+    'order_return_policy',
+    'invoice_header_note',
+    'invoice_footer_note',
+    'invoice_show_tax',
+  ],
+  marketing: ['announcements', 'free_shipping_promo_enabled', 'free_shipping_promo_min', 'promo_banner_text'],
+  notifications: [
+    'notify_new_order',
+    'notify_new_seller',
+    'notify_payment_submitted',
+    'notify_support_ticket',
+    'notify_low_stock',
+    'notify_seller_approval',
+    'external_email_enabled',
+    'external_sms_enabled',
+  ],
+  security: ['admin_session_hours', 'admin_require_confirm_critical', 'allow_guest_checkout', 'allow_customer_registration'],
+  history: [],
+};
+
+export function AdminSettingsCenter({
+  settings,
+  paymentMethods,
+  deliveryZones,
+  faqs,
+  supportTickets,
+  campaigns,
+  settingsHistory,
+  admins,
+  onReload,
+  onRefreshBootstrap,
+  onNotify,
+  onBack,
+  onJumpTab,
+}: AdminSettingsCenterProps) {
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>('general');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [draft, setDraft] = useState<SiteSettings>(() => ({ ...settings }));
+  const [saving, setSaving] = useState(false);
+  const [uploadingAsset, setUploadingAsset] = useState<'logo' | 'favicon' | null>(null);
+  const [lastSavedState, setLastSavedState] = useState<'synced' | 'saved' | 'published'>('synced');
+  const [showPreviewModal, setShowPreviewModal] = useState(false);
+  const [pendingSwitchSection, setPendingSwitchSection] = useState<SettingsSectionId | null>(null);
+  const [resetConfirmKeys, setResetConfirmKeys] = useState<string[] | 'all' | null>(null);
+
+  // Payment Methods local edit state
+  const [pmEdits, setPmEdits] = useState<Record<number, PaymentMethodConfig>>({});
+  const [savingPmId, setSavingPmId] = useState<number | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [restoreConfirm, setRestoreConfirm] = useState<{ fileName: string; snapshot: unknown } | null>(null);
+
+  // Delivery Zone edit / add state
+  const [dzEdits, setDzEdits] = useState<Record<number, DeliveryZone>>({});
+  const [savingDzId, setSavingDzId] = useState<number | null>(null);
+  const [newZoneDiv, setNewZoneDiv] = useState('');
+  const [newZoneStd, setNewZoneStd] = useState('120');
+  const [newZoneExp, setNewZoneExp] = useState('200');
+  const [newZoneThr, setNewZoneThr] = useState('5000');
+  const [newZoneDays, setNewZoneDays] = useState('2-4 business days');
+  const [newZoneCourier, setNewZoneCourier] = useState('Steadfast Courier');
+
+  // FAQ form state
+  const [faqCategory, setFaqCategory] = useState('Orders & Delivery');
+  const [faqQuestion, setFaqQuestion] = useState('');
+  const [faqAnswer, setFaqAnswer] = useState('');
+
+  // Support ticket reply state
+  const [ticketReplies, setTicketReplies] = useState<Record<number, { status: SupportTicket['status']; reply: string }>>({});
+
+  // Campaign form state
+  const [campTitle, setCampTitle] = useState('');
+  const [campSubtitle, setCampSubtitle] = useState('');
+  const [campBadge, setCampBadge] = useState('LIMITED DEAL');
+  const [campDiscount, setCampDiscount] = useState('Up to 25% Off');
+  const [campFlag, setCampFlag] = useState('flash');
+  const [campStart, setCampStart] = useState('');
+  const [campEnd, setCampEnd] = useState('');
+
+  // New Admin form state
+  const [newAdminName, setNewAdminName] = useState('');
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminPass, setNewAdminPass] = useState('');
+  const [newAdminLabel, setNewAdminLabel] = useState('Operations Admin');
+  const [newAdminPerms, setNewAdminPerms] = useState<string[]>(() => [...ADMIN_ROLE_PRESETS['Operations Admin']]);
+  const [roleEdits, setRoleEdits] = useState<Record<number, string>>({});
+  const [permEdits, setPermEdits] = useState<Record<number, string[]>>({});
+
+  useEffect(() => {
+    setDraft({ ...settings });
+  }, [settings]);
+
+  useEffect(() => {
+    const pmMap: Record<number, PaymentMethodConfig> = {};
+    for (const pm of paymentMethods) pmMap[pm.id] = { ...pm };
+    setPmEdits(pmMap);
+  }, [paymentMethods]);
+
+  useEffect(() => {
+    const dzMap: Record<number, DeliveryZone> = {};
+    for (const dz of deliveryZones) dzMap[dz.id] = { ...dz };
+    setDzEdits(dzMap);
+  }, [deliveryZones]);
+
+  useEffect(() => {
+    const tMap: Record<number, { status: SupportTicket['status']; reply: string }> = {};
+    for (const t of supportTickets) {
+      tMap[t.id] = { status: t.status, reply: t.admin_reply || '' };
+    }
+    setTicketReplies(tMap);
+  }, [supportTickets]);
+
+  useEffect(() => {
+    const rMap: Record<number, string> = {};
+    const pMap: Record<number, string[]> = {};
+    for (const a of admins) {
+      rMap[a.id] = a.admin_label || 'Admin';
+      pMap[a.id] = Array.isArray(a.admin_permissions) && a.admin_permissions.length > 0
+        ? [...a.admin_permissions]
+        : [...(ADMIN_ROLE_PRESETS[a.admin_label] || ['orders'])];
+    }
+    setRoleEdits(rMap);
+    setPermEdits(pMap);
+  }, [admins]);
+
+  const dirtyKeys = useMemo(() => {
+    const keys = new Set([...Object.keys(settings), ...Object.keys(draft)]) as Set<keyof SiteSettings>;
+    const changed: Array<keyof SiteSettings> = [];
+    for (const k of keys) {
+      if (JSON.stringify(draft[k]) !== JSON.stringify(settings[k])) {
+        changed.push(k);
+      }
+    }
+    return changed;
+  }, [draft, settings]);
+
+  const hasUnsavedChanges = dirtyKeys.length > 0;
+
+  useEffect(() => {
+    const handler = (e: BeforeUnloadEvent) => {
+      if (hasUnsavedChanges) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [hasUnsavedChanges]);
+
+  const filteredSections = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return SECTION_META;
+    return SECTION_META.filter(
+      (s) =>
+        s.label.toLowerCase().includes(q) ||
+        s.description.toLowerCase().includes(q) ||
+        s.keywords.toLowerCase().includes(q)
+    );
+  }, [searchQuery]);
+
+  const setField = <K extends keyof SiteSettings>(key: K, val: SiteSettings[K]) => {
+    setDraft((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const saveKeys = async (keysToSave: Array<keyof SiteSettings>, label = 'Settings saved and published live.') => {
+    const payload: Record<string, unknown> = {};
+    for (const k of keysToSave) {
+      if (draft[k] !== undefined) {
+        payload[k] = draft[k];
+      }
+    }
+    if (Object.keys(payload).length === 0) {
+      onNotify('No changes to save in this section.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await apiFetch('/admin/settings', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      setLastSavedState('published');
+      onNotify(label);
+      await onReload(true);
+      onRefreshBootstrap();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to save settings.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveAll = async () => {
+    const keys = dirtyKeys.length > 0 ? dirtyKeys : SECTION_KEYS[activeSection];
+    await saveKeys(keys, 'All website changes saved and published live.');
+  };
+
+  const handleRequestSectionChange = (nextId: SettingsSectionId) => {
+    if (nextId === activeSection) return;
+    const currentKeys = SECTION_KEYS[activeSection];
+    const hasCurrentDirty = dirtyKeys.some((k) => currentKeys.includes(k));
+    if (hasCurrentDirty) {
+      setPendingSwitchSection(nextId);
+      return;
+    }
+    setActiveSection(nextId);
+  };
+
+  const handleAssetUpload = async (file: File | undefined, target: 'logo' | 'favicon') => {
+    if (!file) return;
+    if (file.size > 500 * 1024) {
+      onNotify('Image file must be under 500 KB.');
+      return;
+    }
+    setUploadingAsset(target);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read file.'));
+        reader.readAsDataURL(file);
+      });
+      const res = await apiFetch<{ url: string }>('/admin/upload-asset', {
+        method: 'POST',
+        body: JSON.stringify({ filename: file.name, dataUrl }),
+      });
+      if (target === 'logo') setField('site_logo_url', res.url);
+      else setField('site_favicon_url', res.url);
+      onNotify(`${target === 'logo' ? 'Logo' : 'Favicon'} uploaded. Click Save Changes to publish.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Asset upload failed.');
+    } finally {
+      setUploadingAsset(null);
+    }
+  };
+
+  const handleResetConfirm = async () => {
+    if (!resetConfirmKeys) return;
+    setSaving(true);
+    try {
+      await apiFetch('/admin/settings/reset', {
+        method: 'POST',
+        body: JSON.stringify(resetConfirmKeys === 'all' ? {} : { keys: resetConfirmKeys }),
+      });
+      setResetConfirmKeys(null);
+      setLastSavedState('saved');
+      onNotify(resetConfirmKeys === 'all' ? 'All settings restored to NEXORA defaults.' : 'Section restored to defaults.');
+      await onReload(true);
+      onRefreshBootstrap();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to reset settings.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const headerCfg: HeaderConfig = draft.header_config || {
+    show_announcements: true,
+    show_category_bar: true,
+    show_seller_cta: true,
+    sticky_header: true,
+  };
+  const footerCfg: FooterConfig = draft.footer_config || {
+    about_text: '',
+    copyright_text: '',
+    show_social_links: true,
+    show_payment_badges: true,
+  };
+  const homepageSections: HomepageSectionConfig[] = draft.homepage_sections || [];
+  const navLinks: NavLinkConfig[] = draft.nav_links || [];
+
+  const moveHomepageSection = (index: number, dir: -1 | 1) => {
+    const nextIdx = index + dir;
+    if (nextIdx < 0 || nextIdx >= homepageSections.length) return;
+    const copy = [...homepageSections];
+    const [item] = copy.splice(index, 1);
+    copy.splice(nextIdx, 0, item);
+    setField('homepage_sections', copy);
+  };
+
+  const moveNavLink = (index: number, dir: -1 | 1) => {
+    const nextIdx = index + dir;
+    if (nextIdx < 0 || nextIdx >= navLinks.length) return;
+    const copy = [...navLinks];
+    const [item] = copy.splice(index, 1);
+    copy.splice(nextIdx, 0, item);
+    setField('nav_links', copy);
+  };
+
+  const activeMeta = SECTION_META.find((s) => s.id === activeSection)!;
+
+  return (
+    <div className="space-y-5">
+      {/* Top Control Bar */}
+      <div className="bg-white border border-[#E4E7EC] rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="px-3 py-2 rounded-xl border border-[#E4E7EC] text-xs font-semibold text-[#101828] hover:border-[#1746A2] hover:text-[#1746A2] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
+          </button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="font-display font-bold text-lg text-[#0B1F3A] truncate">Website Settings & Control Center</h2>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#475467]">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    hasUnsavedChanges ? 'bg-amber-500' : lastSavedState === 'published' ? 'bg-emerald-600' : 'bg-[#1746A2]'
+                  }`}
+                />
+                {hasUnsavedChanges ? `Unsaved (${dirtyKeys.length})` : lastSavedState === 'published' ? 'Published Live' : 'Saved'}
+              </span>
+            </div>
+            <p className="text-xs text-[#667085] truncate">
+              Manage branding, appearance, payments, shipping, support, seller rules, and security directly from the database.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowPreviewModal(true)}
+            className="px-3.5 py-2 rounded-xl border border-[#E4E7EC] text-xs font-semibold text-[#101828] hover:border-[#1746A2] hover:text-[#1746A2] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>Preview Live</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setResetConfirmKeys('all')}
+            disabled={saving}
+            className="px-3.5 py-2 rounded-xl border border-[#E4E7EC] text-xs font-semibold text-red-600 hover:bg-red-50 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset All</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleSaveAll}
+            disabled={saving}
+            className="px-4 py-2 rounded-xl bg-[#1746A2] text-white text-xs font-semibold hover:bg-[#0B1F3A] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>{saving ? 'Saving...' : 'Save & Publish All'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Unsaved Changes Banner */}
+      {hasUnsavedChanges && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-amber-900 font-medium">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              You have {dirtyKeys.length} unsaved setting change{dirtyKeys.length > 1 ? 's' : ''} ({dirtyKeys.slice(0, 3).join(', ')}
+              {dirtyKeys.length > 3 ? '...' : ''}). Save to publish updates to the live storefront.
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDraft({ ...settings })}
+              className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-amber-900 font-semibold cursor-pointer"
+            >
+              Discard Draft
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveAll}
+              disabled={saving}
+              className="px-3.5 py-1.5 rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer"
+            >
+              Save & Publish
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Unsaved Section Switch Confirmation */}
+      {pendingSwitchSection && (
+        <div className="bg-[#EFF6FF] border border-[#1746A2]/30 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <span className="font-semibold text-[#0B1F3A]">
+            Save changes in "{activeMeta.label}" before switching to "{SECTION_META.find((s) => s.id === pendingSwitchSection)?.label}"?
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                await saveKeys(SECTION_KEYS[activeSection]);
+                setActiveSection(pendingSwitchSection);
+                setPendingSwitchSection(null);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer"
+            >
+              Save & Switch
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const copy = { ...draft };
+                for (const k of SECTION_KEYS[activeSection]) copy[k] = settings[k] as never;
+                setDraft(copy);
+                setActiveSection(pendingSwitchSection);
+                setPendingSwitchSection(null);
+              }}
+              className="px-3 py-1.5 rounded-lg border border-[#E4E7EC] bg-white text-[#101828] font-semibold cursor-pointer"
+            >
+              Discard & Switch
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingSwitchSection(null)}
+              className="px-2.5 py-1.5 text-[#667085] font-medium cursor-pointer"
+            >
+              Stay
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Split Layout: Searchable Settings Sidebar + Content Area */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Left Settings Sidebar */}
+        <aside className="lg:col-span-3 bg-white border border-[#E4E7EC] rounded-2xl p-3 space-y-3">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[#667085] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search settings..."
+              className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#E4E7EC] text-xs focus:outline-none focus:border-[#1746A2]"
+            />
+          </div>
+
+          <nav className="flex lg:flex-col gap-1 overflow-x-auto pb-1 lg:pb-0">
+            {filteredSections.map((sec) => {
+              const isSelected = activeSection === sec.id;
+              const secDirty = dirtyKeys.some((k) => SECTION_KEYS[sec.id].includes(k));
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  onClick={() => handleRequestSectionChange(sec.id)}
+                  className={`px-3 py-2.5 rounded-xl text-left text-xs font-semibold flex items-center justify-between gap-2 whitespace-nowrap transition-colors cursor-pointer ${
+                    isSelected ? 'bg-[#1746A2] text-white' : 'text-[#344054] hover:bg-[#F8FAFC]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <sec.icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{sec.label}</span>
+                  </span>
+                  {secDirty && <span className={`w-2 h-2 rounded-full shrink-0 ${isSelected ? 'bg-amber-300' : 'bg-amber-500'}`} />}
+                </button>
+              );
+            })}
+            {filteredSections.length === 0 && (
+              <p className="text-xs text-[#667085] px-3 py-4 text-center">No matching settings module found.</p>
+            )}
+          </nav>
+        </aside>
+
+        {/* Active Module Workspace */}
+        <div className="lg:col-span-9 space-y-5">
+          {/* Section Header Card */}
+          <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display font-bold text-base text-[#0B1F3A]">{activeMeta.label}</h3>
+              <p className="text-xs text-[#667085] mt-0.5">{activeMeta.description}</p>
+            </div>
+            {SECTION_KEYS[activeSection].length > 0 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setResetConfirmKeys(SECTION_KEYS[activeSection] as string[])}
+                  className="px-3 py-1.5 rounded-lg border border-[#E4E7EC] text-xs font-semibold text-[#667085] hover:text-red-600 cursor-pointer"
+                >
+                  Reset Section
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => saveKeys(SECTION_KEYS[activeSection], `${activeMeta.label} saved and published live.`)}
+                  className="px-4 py-1.5 rounded-lg bg-[#1746A2] text-white text-xs font-semibold hover:bg-[#0B1F3A] cursor-pointer disabled:opacity-50"
+                >
+                  Save Section
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* 1. GENERAL WEBSITE */}
+          {activeSection === 'general' && (
+            <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-[#344054] mb-1">Website Name</label>
+                  <input
+                    value={String(draft.site_name || '')}
+                    onChange={(e) => setField('site_name', e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#344054] mb-1">Website Tagline</label>
+                  <input
+                    value={String(draft.site_tagline || '')}
+                    onChange={(e) => setField('site_tagline', e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-sm"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold text-[#344054] mb-1">Website Description (Meta & SEO)</label>
+                  <textarea
+                    rows={2}
+                    value={String(draft.site_description || '')}
+                    onChange={(e) => setField('site_description', e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#344054] mb-1">Website Logo URL or Upload</label>
+                  <div className="flex gap-2">
+                    <input
+                      value={String(draft.site_logo_url || '')}
+                      onChange={(e) => setField('site_logo_url', e.target.value)}
+                      placeholder="/uploads/... or https://... (blank = NEXORA wordmark)"
+                      className="flex-1 px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                    />
+                    <label className="px-3 py-2 rounded-lg border border-[#E4E7EC] bg-[#F8FAFC] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:border-[#1746A2] shrink-0">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingAsset === 'logo' ? '...' : 'Upload'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="hidden"
+                        onChange={(e) => handleAssetUpload(e.target.files?.[0], 'logo')}
+                      />
+                    </label>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#344054] mb-1">Favicon URL or Upload</label>
+                  <div className="flex gap-2">
+                    <input
+                      value={String(draft.site_favicon_url || '')}
+                      onChange={(e) => setField('site_favicon_url', e.target.value)}
+                      placeholder="/favicon.ico or /uploads/..."
+                      className="flex-1 px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                    />
+                    <label className="px-3 py-2 rounded-lg border border-[#E4E7EC] bg-[#F8FAFC] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:border-[#1746A2] shrink-0">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingAsset === 'favicon' ? '...' : 'Upload'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/x-icon,image/jpeg,image/webp"
+                        className="hidden"
+                        onChange={(e) => handleAssetUpload(e.target.files?.[0], 'favicon')}
+                      />
+                    </label>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#344054] mb-1">Website Domain</label>
+                  <input
+                    value={String(draft.site_domain || '')}
+                    onChange={(e) => setField('site_domain', e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs font-mono"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#344054] mb-1">Currency Code</label>
+                    <input
+                      value={String(draft.currency_code || 'BDT')}
+                      onChange={(e) => setField('currency_code', e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#344054] mb-1">Symbol</label>
+                    <input
+                      value={String(draft.currency_symbol || '৳')}
+                      onChange={(e) => setField('currency_symbol', e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#344054] mb-1">Default Storefront Language</label>
+                  <select
+                    value={draft.default_language || 'en'}
+                    onChange={(e) => setField('default_language', e.target.value as 'en' | 'bn')}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs bg-white"
+                  >
+                    <option value="en">English (International)</option>
+                    <option value="bn">বাংলা / Bangla + English</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#344054] mb-1">Timezone</label>
+                  <select
+                    value={String(draft.timezone || 'Asia/Dhaka')}
+                    onChange={(e) => setField('timezone', e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs bg-white"
+                  >
+                    <option value="Asia/Dhaka">Asia/Dhaka (BST, UTC+6)</option>
+                    <option value="UTC">UTC</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Maintenance Mode */}
+              <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] space-y-3">
+                <label className="flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-bold text-[#0B1F3A]">Maintenance Mode</p>
+                    <p className="text-[11px] text-[#667085]">
+                      Temporarily shows a maintenance screen to public visitors while Admins remain able to sign in and manage settings.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.maintenance_mode)}
+                    onChange={(e) => setField('maintenance_mode', e.target.checked)}
+                    className="w-4 h-4 accent-[#1746A2]"
+                  />
+                </label>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#344054] mb-1">Maintenance Message</label>
+                  <input
+                    value={String(draft.maintenance_message || '')}
+                    onChange={(e) => setField('maintenance_message', e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs bg-white"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 2. APPEARANCE & LAYOUT */}
+          {activeSection === 'appearance' && (
+            <div className="space-y-5">
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#344054] mb-1">Theme Mode</label>
+                    <select
+                      value={draft.theme_mode || 'light'}
+                      onChange={(e) => setField('theme_mode', e.target.value as 'light' | 'dark')}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs bg-white"
+                    >
+                      <option value="light">Light Marketplace</option>
+                      <option value="dark">Dark Slate Mode</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#344054] mb-1">Font Family</label>
+                    <select
+                      value={String(draft.font_family || 'Plus Jakarta Sans')}
+                      onChange={(e) => setField('font_family', e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs bg-white"
+                    >
+                      <option value="Plus Jakarta Sans">Plus Jakarta Sans + Hind Siliguri</option>
+                      <option value="Inter">Inter + Hind Siliguri</option>
+                      <option value="DM Sans">DM Sans + Noto Sans Bengali</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#344054] mb-1">Deal of the Day Product Slug</label>
+                    <input
+                      value={String(draft.hero_deal_product_slug || '')}
+                      onChange={(e) => setField('hero_deal_product_slug', e.target.value)}
+                      placeholder="auto-pick highest discount if empty"
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs font-mono"
+                    />
+                  </div>
+                </div>
+
+                {/* Color Palette Controls */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  {(
+                    [
+                      ['primary_color', 'Primary Brand Color', '#1746A2'],
+                      ['secondary_color', 'Secondary Electric Blue', '#2563EB'],
+                      ['accent_color', 'Accent / Promo Orange', '#F97316'],
+                      ['bg_color', 'Light Canvas Background', '#F7F8FA'],
+                    ] as const
+                  ).map(([key, label, def]) => (
+                    <div key={key} className="p-3 rounded-xl border border-[#E4E7EC] bg-[#F8FAFC]">
+                      <label className="block text-[11px] font-semibold text-[#344054] mb-2">{label}</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={String(draft[key] || def)}
+                          onChange={(e) => setField(key, e.target.value)}
+                          className="w-8 h-8 rounded border border-[#E4E7EC] cursor-pointer"
+                        />
+                        <input
+                          value={String(draft[key] || def)}
+                          onChange={(e) => setField(key, e.target.value)}
+                          className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#E4E7EC] bg-white text-xs font-mono"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Hero CTAs */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-[#E4E7EC]">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#344054] mb-1">Hero Primary CTA Text</label>
+                    <input
+                      value={String(draft.hero_cta_primary_label || 'Shop Now')}
+                      onChange={(e) => setField('hero_cta_primary_label', e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#344054] mb-1">Hero Secondary CTA Text</label>
+                    <input
+                      value={String(draft.hero_cta_secondary_label || 'Explore Categories')}
+                      onChange={(e) => setField('hero_cta_secondary_label', e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] text-xs font-semibold cursor-pointer self-end">
+                    <input
+                      type="checkbox"
+                      checked={draft.hero_show_featured_deal !== false}
+                      onChange={(e) => setField('hero_show_featured_deal', e.target.checked)}
+                      className="accent-[#1746A2]"
+                    />
+                    <span>Show "Deals Hot of the Day" Box</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Homepage Sections Reorder & Toggle */}
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-3">
+                <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Homepage Sections Order & Visibility</h4>
+                <div className="space-y-2">
+                  {homepageSections.map((sec, idx) => (
+                    <div
+                      key={sec.key}
+                      className="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <label className="flex items-center gap-2.5 font-semibold text-[#101828] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={sec.enabled}
+                          onChange={(e) => {
+                            const next = [...homepageSections];
+                            next[idx] = { ...sec, enabled: e.target.checked };
+                            setField('homepage_sections', next);
+                          }}
+                          className="accent-[#1746A2]"
+                        />
+                        <input
+                          value={sec.label}
+                          onChange={(e) => {
+                            const next = [...homepageSections];
+                            next[idx] = { ...sec, label: e.target.value };
+                            setField('homepage_sections', next);
+                          }}
+                          className="px-2 py-1 rounded border border-[#E4E7EC] bg-white text-xs font-semibold"
+                        />
+                      </label>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => moveHomepageSection(idx, -1)}
+                          disabled={idx === 0}
+                          className="p-1.5 rounded border border-[#E4E7EC] bg-white disabled:opacity-40 cursor-pointer"
+                          title="Move Up"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => moveHomepageSection(idx, 1)}
+                          disabled={idx === homepageSections.length - 1}
+                          className="p-1.5 rounded border border-[#E4E7EC] bg-white disabled:opacity-40 cursor-pointer"
+                          title="Move Down"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Navigation Menu & Header / Footer */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-3">
+                  <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Header Navigation Links</h4>
+                  <div className="space-y-2">
+                    {navLinks.map((lnk, idx) => (
+                      <div key={lnk.id} className="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] flex items-center justify-between gap-2 text-xs">
+                        <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={lnk.enabled}
+                            onChange={(e) => {
+                              const next = [...navLinks];
+                              next[idx] = { ...lnk, enabled: e.target.checked };
+                              setField('nav_links', next);
+                            }}
+                            className="accent-[#1746A2]"
+                          />
+                          <input
+                            value={lnk.label}
+                            onChange={(e) => {
+                              const next = [...navLinks];
+                              next[idx] = { ...lnk, label: e.target.value };
+                              setField('nav_links', next);
+                            }}
+                            className="w-full px-2 py-1 rounded border border-[#E4E7EC] bg-white text-xs font-medium"
+                          />
+                        </label>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => moveNavLink(idx, -1)}
+                            disabled={idx === 0}
+                            className="p-1 rounded border border-[#E4E7EC] bg-white disabled:opacity-40 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => moveNavLink(idx, 1)}
+                            disabled={idx === navLinks.length - 1}
+                            className="p-1 rounded border border-[#E4E7EC] bg-white disabled:opacity-40 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-4">
+                  <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Header & Footer Visibility</h4>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    {[
+                      ['show_announcements', 'Announcement Bar'],
+                      ['show_category_bar', 'Category Strip'],
+                      ['show_seller_cta', 'Become a Seller Button'],
+                      ['sticky_header', 'Sticky Top Header'],
+                    ].map(([k, lbl]) => (
+                      <label key={k} className="flex items-center gap-2 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E4E7EC] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(headerCfg[k as keyof HeaderConfig])}
+                          onChange={(e) => setField('header_config', { ...headerCfg, [k]: e.target.checked })}
+                          className="accent-[#1746A2]"
+                        />
+                        <span>{lbl}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#344054] mb-1">Footer Brand Summary</label>
+                    <textarea
+                      rows={2}
+                      value={footerCfg.about_text}
+                      onChange={(e) => setField('footer_config', { ...footerCfg, about_text: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#344054] mb-1">Copyright Line</label>
+                    <input
+                      value={footerCfg.copyright_text}
+                      onChange={(e) => setField('footer_config', { ...footerCfg, copyright_text: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 3. PAYMENT METHODS */}
+          {activeSection === 'payments' && (
+            <div className="space-y-4">
+              <div className="bg-[#EFF6FF] border border-[#1746A2]/20 rounded-2xl p-4 text-xs text-[#0B1F3A] space-y-2.5">
+                <p>
+                  Configure NEXORA&apos;s 5 primary payment methods: <strong>bKash Personal</strong>, <strong>Nagad Personal</strong>, <strong>Rocket Personal</strong>, <strong>Bank Transfer</strong> (all manual verification), and <strong>Cash on Delivery (COD)</strong>. Historical orders keep an immutable snapshot of the receiving account used at checkout.
+                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#1746A2]/15">
+                  <div>
+                    <p className="font-semibold text-[#0B1F3A]">Customer Payment Proof Mode</p>
+                    <p className="text-[11px] text-[#475467]">
+                      Default: <strong>Transaction ID only</strong> (screenshot uploads disabled). Enable only if you configure persistent private storage.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = !(draft.payment_receipt_upload_enabled === true);
+                      setField('payment_receipt_upload_enabled', next);
+                      try {
+                        await apiFetch('/admin/settings', {
+                          method: 'PUT',
+                          body: JSON.stringify({ payment_receipt_upload_enabled: next }),
+                        });
+                        onNotify(next ? 'Payment screenshot uploads enabled.' : 'Transaction ID only mode active (screenshot uploads disabled).');
+                        onRefreshBootstrap();
+                      } catch (err) {
+                        onNotify(err instanceof Error ? err.message : 'Unable to update proof mode setting.');
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                      draft.payment_receipt_upload_enabled === true
+                        ? 'bg-[#1746A2] text-white'
+                        : 'bg-white border border-[#1746A2]/30 text-[#1746A2]'
+                    }`}
+                  >
+                    {draft.payment_receipt_upload_enabled === true ? 'Screenshot Upload: ON' : 'Transaction ID Only (Upload OFF)'}
+                  </button>
+                </div>
+              </div>
+              {paymentMethods.map((pm) => {
+                const edit = pmEdits[pm.id] || pm;
+                const isAccountComplete = isManualPaymentConfigured(edit);
+                const isBankMethod = pm.code === 'bank';
+                const parsedBank = (() => {
+                  try {
+                    const obj = JSON.parse(edit.bank_details || '{}') as Record<string, string>;
+                    return {
+                      bankName: obj.bankName || '',
+                      branchName: obj.branchName || '',
+                      accountTitle: obj.accountTitle || '',
+                      accountNumber: obj.accountNumber || '',
+                      routingNumber: obj.routingNumber || '',
+                    };
+                  } catch {
+                    return { bankName: '', branchName: '', accountTitle: '', accountNumber: '', routingNumber: '' };
+                  }
+                })();
+                const updateBankField = (field: keyof typeof parsedBank, value: string) => {
+                  const next = { ...parsedBank, [field]: value };
+                  setPmEdits((prev) => ({ ...prev, [pm.id]: { ...edit, bank_details: JSON.stringify(next) } }));
+                };
+                return (
+                  <div key={pm.id} className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="font-mono font-bold text-xs uppercase px-2.5 py-1 rounded bg-[#F8FAFC] border border-[#E4E7EC] text-[#1746A2]">
+                          {pm.code}
+                        </span>
+                        <input
+                          value={edit.display_name}
+                          onChange={(e) =>
+                            setPmEdits((prev) => ({ ...prev, [pm.id]: { ...edit, display_name: e.target.value } }))
+                          }
+                          className="px-3 py-1.5 rounded-lg border border-[#E4E7EC] text-sm font-bold text-[#0B1F3A]"
+                        />
+                        {edit.payment_type === 'manual' && (
+                          <span
+                            className={`text-[11px] font-semibold px-2.5 py-1 rounded-md border ${
+                              isAccountComplete
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            {isAccountComplete ? 'Receiving Account Ready' : 'Incomplete Account — Blocked at Checkout'}
+                          </span>
+                        )}
+                      </div>
+                      <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(edit.is_enabled)}
+                          onChange={(e) =>
+                            setPmEdits((prev) => ({ ...prev, [pm.id]: { ...edit, is_enabled: e.target.checked ? 1 : 0 } }))
+                          }
+                          className="w-4 h-4 accent-[#1746A2]"
+                        />
+                        <span>{edit.is_enabled ? 'Enabled at Checkout' : 'Disabled'}</span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                      <div>
+                        <label className="block font-semibold text-[#344054] mb-1">Mode</label>
+                        <select
+                          value={edit.payment_type}
+                          onChange={(e) =>
+                            setPmEdits((prev) => ({
+                              ...prev,
+                              [pm.id]: { ...edit, payment_type: e.target.value as PaymentMethodConfig['payment_type'] },
+                            }))
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white"
+                        >
+                          <option value="cod">Cash on Delivery</option>
+                          <option value="manual">Manual Verification (Personal / Bank)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-[#344054] mb-1">
+                          {pm.code === 'cod'
+                            ? 'Account Number (Not Required)'
+                            : isBankMethod
+                              ? 'Bank Account Summary / Number'
+                              : `${pm.code.toUpperCase()} Personal / Wallet Number`}
+                        </label>
+                        <input
+                          value={edit.merchant_account}
+                          onChange={(e) =>
+                            setPmEdits((prev) => ({ ...prev, [pm.id]: { ...edit, merchant_account: e.target.value } }))
+                          }
+                          placeholder={
+                            pm.code === 'cod'
+                              ? 'Not required for COD'
+                              : isBankMethod
+                                ? 'e.g. City Bank · A/C 123456789'
+                                : 'e.g. 017XXXXXXXX'
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-[#344054] mb-1">Account Label & Display Order</label>
+                        <div className="flex gap-2">
+                          <input
+                            value={edit.account_type}
+                            onChange={(e) =>
+                              setPmEdits((prev) => ({ ...prev, [pm.id]: { ...edit, account_type: e.target.value } }))
+                            }
+                            className="flex-1 px-3 py-2 rounded-lg border border-[#E4E7EC]"
+                          />
+                          <input
+                            type="number"
+                            min={1}
+                            value={edit.sort_order}
+                            onChange={(e) =>
+                              setPmEdits((prev) => ({ ...prev, [pm.id]: { ...edit, sort_order: Number(e.target.value) || 1 } }))
+                            }
+                            className="w-16 px-2.5 py-2 rounded-lg border border-[#E4E7EC] text-center tabular-nums"
+                          />
+                        </div>
+                      </div>
+
+                      {isBankMethod && (
+                        <div className="md:col-span-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC]">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#475467] mb-1">Bank Name</label>
+                            <input
+                              value={parsedBank.bankName}
+                              onChange={(e) => updateBankField('bankName', e.target.value)}
+                              placeholder="e.g. City Bank PLC"
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-[#E4E7EC] bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#475467] mb-1">Branch Name</label>
+                            <input
+                              value={parsedBank.branchName}
+                              onChange={(e) => updateBankField('branchName', e.target.value)}
+                              placeholder="e.g. Gulshan Branch"
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-[#E4E7EC] bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#475467] mb-1">Account Title</label>
+                            <input
+                              value={parsedBank.accountTitle}
+                              onChange={(e) => updateBankField('accountTitle', e.target.value)}
+                              placeholder="Account Holder Name"
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-[#E4E7EC] bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#475467] mb-1">Account Number</label>
+                            <input
+                              value={parsedBank.accountNumber}
+                              onChange={(e) => updateBankField('accountNumber', e.target.value)}
+                              placeholder="Account Number"
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-[#E4E7EC] bg-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#475467] mb-1">Routing Number</label>
+                            <input
+                              value={parsedBank.routingNumber}
+                              onChange={(e) => updateBankField('routingNumber', e.target.value)}
+                              placeholder="9-digit Routing"
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-[#E4E7EC] bg-white font-mono"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="md:col-span-2">
+                        <label className="block font-semibold text-[#344054] mb-1">Checkout Instructions Shown to Customers</label>
+                        <input
+                          value={edit.instructions}
+                          onChange={(e) =>
+                            setPmEdits((prev) => ({ ...prev, [pm.id]: { ...edit, instructions: e.target.value } }))
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-[#344054] mb-1">Verification Rules</label>
+                        <input
+                          value={edit.verification_rules}
+                          onChange={(e) =>
+                            setPmEdits((prev) => ({ ...prev, [pm.id]: { ...edit, verification_rules: e.target.value } }))
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={savingPmId === pm.id}
+                        onClick={async () => {
+                          setSavingPmId(pm.id);
+                          try {
+                            await apiFetch(`/admin/payment-methods/${pm.id}`, {
+                              method: 'PUT',
+                              body: JSON.stringify({
+                                displayName: edit.display_name,
+                                paymentType: edit.payment_type,
+                                isEnabled: Boolean(edit.is_enabled),
+                                sortOrder: edit.sort_order,
+                                merchantAccount: edit.merchant_account,
+                                accountType: edit.account_type,
+                                bankDetails: isBankMethod ? parsedBank : undefined,
+                                instructions: edit.instructions,
+                                verificationRules: edit.verification_rules,
+                              }),
+                            });
+                            onNotify(`${edit.display_name} settings saved and synced.`);
+                            await onReload(true);
+                            onRefreshBootstrap();
+                          } catch (err) {
+                            onNotify(err instanceof Error ? err.message : 'Unable to save payment method.');
+                          } finally {
+                            setSavingPmId(null);
+                          }
+                        }}
+                        className="px-4 py-2 rounded-lg bg-[#1746A2] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {savingPmId === pm.id ? 'Saving...' : `Save ${edit.display_name}`}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 4. DELIVERY & TRACKING */}
+          {activeSection === 'delivery' && (
+            <div className="space-y-5">
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-3">
+                <label className="block text-xs font-semibold text-[#344054]">Global Return & Shipping Policy</label>
+                <textarea
+                  rows={2}
+                  value={String(draft.return_shipping_policy || '')}
+                  onChange={(e) => setField('return_shipping_policy', e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                />
+              </div>
+
+              {/* Add Delivery Zone */}
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  try {
+                    await apiFetch('/admin/delivery', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        division: newZoneDiv,
+                        standardCharge: Number(newZoneStd),
+                        expressCharge: Number(newZoneExp),
+                        freeThreshold: Number(newZoneThr),
+                        estimatedDays: newZoneDays,
+                        courierName: newZoneCourier,
+                      }),
+                    });
+                    setNewZoneDiv('');
+                    onNotify('Delivery zone added.');
+                    await onReload(true);
+                    onRefreshBootstrap();
+                  } catch (err) {
+                    onNotify(err instanceof Error ? err.message : 'Unable to add zone.');
+                  }
+                }}
+                className="bg-white border border-[#E4E7EC] rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end text-xs"
+              >
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold mb-1">Add New Zone / District</label>
+                  <input required value={newZoneDiv} onChange={(e) => setNewZoneDiv(e.target.value)} placeholder="e.g. Dhaka Suburbs" className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Standard (৳)</label>
+                  <input type="number" min={0} required value={newZoneStd} onChange={(e) => setNewZoneStd(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Express (৳)</label>
+                  <input type="number" min={0} required value={newZoneExp} onChange={(e) => setNewZoneExp(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Free Above (৳)</label>
+                  <input type="number" min={0} required value={newZoneThr} onChange={(e) => setNewZoneThr(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                </div>
+                <button type="submit" className="py-2 px-3 rounded-lg bg-[#1746A2] text-white font-semibold inline-flex items-center justify-center gap-1 cursor-pointer">
+                  <Plus className="w-3.5 h-3.5" /> Add Zone
+                </button>
+              </form>
+
+              <div className="space-y-3">
+                {deliveryZones.map((dz) => {
+                  const edit = dzEdits[dz.id] || dz;
+                  return (
+                    <div key={dz.id} className="bg-white border border-[#E4E7EC] rounded-2xl p-4 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-3">
+                          <span className="font-display font-bold text-sm text-[#0B1F3A]">{edit.division}</span>
+                          <label className="flex items-center gap-1.5 font-semibold text-[#475467] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={edit.is_enabled !== 0}
+                              onChange={(e) =>
+                                setDzEdits((prev) => ({ ...prev, [dz.id]: { ...edit, is_enabled: e.target.checked ? 1 : 0 } }))
+                              }
+                              className="accent-[#1746A2]"
+                            />
+                            <span>{edit.is_enabled !== 0 ? 'Active' : 'Paused'}</span>
+                          </label>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={savingDzId === dz.id}
+                            onClick={async () => {
+                              setSavingDzId(dz.id);
+                              try {
+                                await apiFetch(`/admin/delivery/${dz.id}`, {
+                                  method: 'PUT',
+                                  body: JSON.stringify({
+                                    division: edit.division,
+                                    standardCharge: edit.standard_charge,
+                                    expressCharge: edit.express_charge,
+                                    freeThreshold: edit.free_threshold,
+                                    estimatedDays: edit.estimated_days,
+                                    isEnabled: edit.is_enabled !== 0,
+                                    courierName: edit.courier_name || 'Steadfast Courier',
+                                    courierPhone: edit.courier_phone || '',
+                                    cityAreaRules: edit.city_area_rules || '',
+                                  }),
+                                });
+                                onNotify(`Zone "${edit.division}" saved.`);
+                                await onReload(true);
+                                onRefreshBootstrap();
+                              } catch (err) {
+                                onNotify(err instanceof Error ? err.message : 'Unable to save zone.');
+                              } finally {
+                                setSavingDzId(null);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer"
+                          >
+                            {savingDzId === dz.id ? 'Saving...' : 'Save'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await apiFetch(`/admin/delivery/${dz.id}`, { method: 'DELETE' });
+                                onNotify(`Zone "${edit.division}" deleted.`);
+                                await onReload(true);
+                                onRefreshBootstrap();
+                              } catch (err) {
+                                onNotify(err instanceof Error ? err.message : 'Unable to delete zone.');
+                              }
+                            }}
+                            className="p-1.5 rounded-lg border border-red-200 text-red-600 cursor-pointer"
+                            title="Delete zone"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] text-[#667085] mb-1">Standard (৳)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={edit.standard_charge}
+                            onChange={(e) =>
+                              setDzEdits((prev) => ({ ...prev, [dz.id]: { ...edit, standard_charge: Number(e.target.value) || 0 } }))
+                            }
+                            className="w-full px-2.5 py-1.5 rounded border border-[#E4E7EC] tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#667085] mb-1">Express (৳)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={edit.express_charge}
+                            onChange={(e) =>
+                              setDzEdits((prev) => ({ ...prev, [dz.id]: { ...edit, express_charge: Number(e.target.value) || 0 } }))
+                            }
+                            className="w-full px-2.5 py-1.5 rounded border border-[#E4E7EC] tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#667085] mb-1">Free Above (৳)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={edit.free_threshold}
+                            onChange={(e) =>
+                              setDzEdits((prev) => ({ ...prev, [dz.id]: { ...edit, free_threshold: Number(e.target.value) || 0 } }))
+                            }
+                            className="w-full px-2.5 py-1.5 rounded border border-[#E4E7EC] tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#667085] mb-1">Est. Delivery</label>
+                          <input
+                            value={edit.estimated_days}
+                            onChange={(e) => setDzEdits((prev) => ({ ...prev, [dz.id]: { ...edit, estimated_days: e.target.value } }))}
+                            className="w-full px-2.5 py-1.5 rounded border border-[#E4E7EC]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#667085] mb-1">Courier Partner</label>
+                          <input
+                            value={edit.courier_name || ''}
+                            onChange={(e) => setDzEdits((prev) => ({ ...prev, [dz.id]: { ...edit, courier_name: e.target.value } }))}
+                            className="w-full px-2.5 py-1.5 rounded border border-[#E4E7EC]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#667085] mb-1">Area Notes</label>
+                          <input
+                            value={edit.city_area_rules || ''}
+                            onChange={(e) => setDzEdits((prev) => ({ ...prev, [dz.id]: { ...edit, city_area_rules: e.target.value } }))}
+                            placeholder="Metro / Upazila"
+                            className="w-full px-2.5 py-1.5 rounded border border-[#E4E7EC]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 5. CONTACT, FAQ & SUPPORT TICKETS */}
+          {activeSection === 'contact_support' && (
+            <div className="space-y-5">
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Support Phone</label>
+                  <input value={String(draft.support_phone || '')} onChange={(e) => setField('support_phone', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Support Email</label>
+                  <input value={String(draft.support_email || '')} onChange={(e) => setField('support_email', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">WhatsApp Number</label>
+                  <input value={String(draft.whatsapp_number || '')} onChange={(e) => setField('whatsapp_number', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Business Hours</label>
+                  <input value={String(draft.business_hours || '')} onChange={(e) => setField('business_hours', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Facebook Page URL</label>
+                  <input value={String(draft.facebook_page || '')} onChange={(e) => setField('facebook_page', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Messenger Link</label>
+                  <input value={String(draft.messenger_link || '')} onChange={(e) => setField('messenger_link', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Telegram Link</label>
+                  <input value={String(draft.telegram_link || '')} onChange={(e) => setField('telegram_link', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Office Address</label>
+                  <input value={String(draft.site_address || '')} onChange={(e) => setField('site_address', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block font-semibold text-[#344054] mb-1">Contact & Support Page Intro</label>
+                  <textarea rows={2} value={String(draft.contact_page_intro || '')} onChange={(e) => setField('contact_page_intro', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <label className="md:col-span-2 flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] cursor-pointer">
+                  <input type="checkbox" checked={draft.live_support_enabled !== false} onChange={(e) => setField('live_support_enabled', e.target.checked)} className="accent-[#1746A2]" />
+                  <span className="font-semibold text-[#0B1F3A]">Enable Customer Support Center & Ticket Submission</span>
+                </label>
+              </div>
+
+              {/* FAQ Manager */}
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-4">
+                <h4 className="font-display font-bold text-sm text-[#0B1F3A] flex items-center gap-2">
+                  <HelpCircle className="w-4 h-4 text-[#1746A2]" />
+                  <span>Manage Storefront FAQs ({faqs.length})</span>
+                </h4>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    try {
+                      await apiFetch('/admin/faqs', {
+                        method: 'POST',
+                        body: JSON.stringify({ category: faqCategory, question: faqQuestion, answer: faqAnswer }),
+                      });
+                      setFaqQuestion('');
+                      setFaqAnswer('');
+                      onNotify('FAQ item published.');
+                      await onReload(true);
+                      onRefreshBootstrap();
+                    } catch (err) {
+                      onNotify(err instanceof Error ? err.message : 'Unable to add FAQ.');
+                    }
+                  }}
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end text-xs"
+                >
+                  <div className="sm:col-span-3">
+                    <label className="block font-semibold mb-1">Category</label>
+                    <input value={faqCategory} onChange={(e) => setFaqCategory(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <div className="sm:col-span-4">
+                    <label className="block font-semibold mb-1">Question</label>
+                    <input required value={faqQuestion} onChange={(e) => setFaqQuestion(e.target.value)} placeholder="Customer question..." className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <div className="sm:col-span-4">
+                    <label className="block font-semibold mb-1">Answer</label>
+                    <input required value={faqAnswer} onChange={(e) => setFaqAnswer(e.target.value)} placeholder="Clear answer..." className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <button type="submit" className="sm:col-span-1 py-2 px-3 rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer">
+                    Add
+                  </button>
+                </form>
+
+                <div className="divide-y divide-[#E4E7EC]">
+                  {faqs.map((f) => (
+                    <div key={f.id} className="py-3 flex items-start justify-between gap-3 text-xs">
+                      <div>
+                        <p className="font-bold text-[#0B1F3A]">[{f.category}] {f.question}</p>
+                        <p className="text-[#667085] mt-0.5">{f.answer}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiFetch(`/admin/faqs/${f.id}`, { method: 'DELETE' });
+                          onNotify('FAQ deleted.');
+                          await onReload(true);
+                          onRefreshBootstrap();
+                        }}
+                        className="text-red-600 hover:underline shrink-0 cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Customer Support Tickets Inbox */}
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-3">
+                <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Customer Support Tickets ({supportTickets.length})</h4>
+                {supportTickets.length === 0 ? (
+                  <p className="text-xs text-[#667085]">No customer support tickets opened yet.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {supportTickets.map((t) => {
+                      const state = ticketReplies[t.id] || { status: t.status, reply: t.admin_reply || '' };
+                      return (
+                        <div key={t.id} className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] space-y-2.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-bold text-[#0B1F3A]">
+                              #{t.id} · {t.subject} <span className="font-normal text-[#667085]">({t.category})</span>
+                            </p>
+                            <span className="text-[#667085]">{t.customer_name} · {t.customer_phone || t.customer_email || 'Guest'}</span>
+                          </div>
+                          <p className="text-[#344054]">{t.message}</p>
+                          <div className="flex flex-wrap gap-2 items-center pt-1">
+                            <select
+                              value={state.status}
+                              onChange={(e) =>
+                                setTicketReplies((prev) => ({
+                                  ...prev,
+                                  [t.id]: { ...state, status: e.target.value as SupportTicket['status'] },
+                                }))
+                              }
+                              className="px-2.5 py-1.5 rounded-lg border border-[#E4E7EC] bg-white"
+                            >
+                              <option value="open">Open</option>
+                              <option value="in_progress">In Progress</option>
+                              <option value="resolved">Resolved</option>
+                              <option value="closed">Closed</option>
+                            </select>
+                            <input
+                              value={state.reply}
+                              onChange={(e) =>
+                                setTicketReplies((prev) => ({ ...prev, [t.id]: { ...state, reply: e.target.value } }))
+                              }
+                              placeholder="Type official admin reply..."
+                              className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-[#E4E7EC] bg-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await apiFetch(`/admin/support/tickets/${t.id}`, {
+                                    method: 'PATCH',
+                                    body: JSON.stringify({ status: state.status, adminReply: state.reply }),
+                                  });
+                                  onNotify(`Ticket #${t.id} updated.`);
+                                  await onReload(true);
+                                } catch (err) {
+                                  onNotify(err instanceof Error ? err.message : 'Unable to update ticket.');
+                                }
+                              }}
+                              className="px-3.5 py-1.5 rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer"
+                            >
+                              Send Reply
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 6. SELLER POLICIES */}
+          {activeSection === 'sellers' && (
+            <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {[
+                  ['seller_registration_enabled', 'Allow Seller Registration'],
+                  ['seller_auto_approve', 'Auto-Approve New Stores'],
+                  ['seller_require_verification_badge', 'Require Verification Badge'],
+                ].map(([k, lbl]) => (
+                  <label key={k} className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft[k as keyof SiteSettings])}
+                      onChange={(e) => setField(k as keyof SiteSettings, e.target.checked as never)}
+                      className="accent-[#1746A2]"
+                    />
+                    <span>{lbl}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Global Commission Rate (%)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    step={0.5}
+                    value={Math.round(Number(draft.platform_commission_rate ?? 0.1) * 1000) / 10}
+                    onChange={(e) => setField('platform_commission_rate', Math.max(0.01, Math.min(0.5, Number(e.target.value) / 100)))}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Minimum Payout Withdrawal (৳)</label>
+                  <input
+                    type="number"
+                    min={50}
+                    value={Number(draft.seller_min_withdrawal ?? 500)}
+                    onChange={(e) => setField('seller_min_withdrawal', Math.max(50, Number(e.target.value) || 50))}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Max Products Per Seller Store</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={Number(draft.seller_max_products ?? 500)}
+                    onChange={(e) => setField('seller_max_products', Math.max(1, Number(e.target.value) || 1))}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-[#344054] mb-1">Seller Payout Rules</label>
+                <textarea rows={2} value={String(draft.seller_payout_rules || '')} onChange={(e) => setField('seller_payout_rules', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+              </div>
+              <div>
+                <label className="block font-semibold text-[#344054] mb-1">Seller Store Policy</label>
+                <textarea rows={2} value={String(draft.seller_store_policy || '')} onChange={(e) => setField('seller_store_policy', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+              </div>
+              <div>
+                <label className="block font-semibold text-[#344054] mb-1">Marketplace Seller Terms</label>
+                <textarea rows={2} value={String(draft.seller_terms || '')} onChange={(e) => setField('seller_terms', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+              </div>
+            </div>
+          )}
+
+          {/* 7. PRODUCTS, ORDERS & INVOICE */}
+          {activeSection === 'products_orders' && (
+            <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.product_require_admin_approval !== false}
+                    onChange={(e) => setField('product_require_admin_approval', e.target.checked)}
+                    className="accent-[#1746A2]"
+                  />
+                  <span>Require Admin Approval for Seller Products</span>
+                </label>
+                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.order_allow_customer_cancel !== false}
+                    onChange={(e) => setField('order_allow_customer_cancel', e.target.checked)}
+                    className="accent-[#1746A2]"
+                  />
+                  <span>Allow Customer Order Cancellation</span>
+                </label>
+                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.invoice_show_tax)}
+                    onChange={(e) => setField('invoice_show_tax', e.target.checked)}
+                    className="accent-[#1746A2]"
+                  />
+                  <span>Show VAT/Tax Breakdown on Invoices</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div>
+                  <label className="block font-semibold mb-1">Max Product Images</label>
+                  <input type="number" min={1} max={12} value={Number(draft.product_max_images ?? 6)} onChange={(e) => setField('product_max_images', Number(e.target.value) || 6)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Low Stock Threshold</label>
+                  <input type="number" min={0} value={Number(draft.product_low_stock_threshold ?? 5)} onChange={(e) => setField('product_low_stock_threshold', Number(e.target.value) || 0)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Min Order (৳)</label>
+                  <input type="number" min={0} value={Number(draft.order_min_amount ?? 0)} onChange={(e) => setField('order_min_amount', Number(e.target.value) || 0)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Max Order (৳)</label>
+                  <input type="number" min={0} value={Number(draft.order_max_amount ?? 500000)} onChange={(e) => setField('order_max_amount', Number(e.target.value) || 0)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Return Window (Days)</label>
+                  <input type="number" min={0} value={Number(draft.order_return_window_days ?? 7)} onChange={(e) => setField('order_return_window_days', Number(e.target.value) || 0)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold mb-1">Invoice Header Note</label>
+                  <input value={String(draft.invoice_header_note || '')} onChange={(e) => setField('invoice_header_note', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Invoice Footer Note</label>
+                  <input value={String(draft.invoice_footer_note || '')} onChange={(e) => setField('invoice_footer_note', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold mb-1">Order Return & Refund Policy</label>
+                  <textarea rows={2} value={String(draft.order_return_policy || '')} onChange={(e) => setField('order_return_policy', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 8. MARKETING & CAMPAIGNS */}
+          {activeSection === 'marketing' && (
+            <div className="space-y-5">
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4 text-xs">
+                <div>
+                  <label className="block font-semibold mb-1">Top Announcement Ticker Messages (one per line)</label>
+                  <textarea
+                    rows={3}
+                    value={(draft.announcements || []).join('\n')}
+                    onChange={(e) => setField('announcements', e.target.value.split('\n'))}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.free_shipping_promo_enabled)}
+                      onChange={(e) => setField('free_shipping_promo_enabled', e.target.checked)}
+                      className="accent-[#1746A2]"
+                    />
+                    <span>Global Free Shipping Promo</span>
+                  </label>
+                  <div>
+                    <label className="block font-semibold mb-1">Promo Minimum Subtotal (৳)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={Number(draft.free_shipping_promo_min ?? 3000)}
+                      onChange={(e) => setField('free_shipping_promo_min', Number(e.target.value) || 0)}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Homepage Promo Strip Text</label>
+                    <input
+                      value={String(draft.promo_banner_text || '')}
+                      onChange={(e) => setField('promo_banner_text', e.target.value)}
+                      placeholder="e.g. Eid Super Sale Live Nationwide"
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]"
+                    />
+                  </div>
+                </div>
+                {onJumpTab && (
+                  <div className="flex flex-wrap gap-2 pt-2">
+                    <button type="button" onClick={() => onJumpTab('banners')} className="px-3 py-1.5 rounded-lg border border-[#E4E7EC] text-[#1746A2] font-semibold cursor-pointer">
+                      Manage Hero Banners
+                    </button>
+                    <button type="button" onClick={() => onJumpTab('coupons')} className="px-3 py-1.5 rounded-lg border border-[#E4E7EC] text-[#1746A2] font-semibold cursor-pointer">
+                      Manage Discount Coupons
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Scheduled Campaigns CRUD */}
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-4 text-xs">
+                <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Scheduled Flash Sale & Promotional Campaigns</h4>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    try {
+                      await apiFetch('/admin/campaigns', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          title: campTitle,
+                          subtitle: campSubtitle,
+                          badgeText: campBadge,
+                          discountLabel: campDiscount,
+                          targetFlag: campFlag,
+                          startAt: campStart,
+                          endAt: campEnd,
+                        }),
+                      });
+                      setCampTitle('');
+                      setCampSubtitle('');
+                      onNotify('Campaign created.');
+                      await onReload(true);
+                      onRefreshBootstrap();
+                    } catch (err) {
+                      onNotify(err instanceof Error ? err.message : 'Unable to create campaign.');
+                    }
+                  }}
+                  className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
+                >
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold mb-1">Campaign Title *</label>
+                    <input required value={campTitle} onChange={(e) => setCampTitle(e.target.value)} placeholder="Winter Tech Fest" className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold mb-1">Subtitle</label>
+                    <input value={campSubtitle} onChange={(e) => setCampSubtitle(e.target.value)} placeholder="Verified gadgets & lifestyle deals" className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Discount Label</label>
+                    <input value={campDiscount} onChange={(e) => setCampDiscount(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Target Flag</label>
+                    <select value={campFlag} onChange={(e) => setCampFlag(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white">
+                      <option value="flash">Flash Sale</option>
+                      <option value="special">Special Offers</option>
+                      <option value="featured">Featured</option>
+                      <option value="new">New Arrivals</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold mb-1">Start Date/Time (optional)</label>
+                    <input type="datetime-local" value={campStart} onChange={(e) => setCampStart(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold mb-1">End Date/Time (optional)</label>
+                    <input type="datetime-local" value={campEnd} onChange={(e) => setCampEnd(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <button type="submit" className="sm:col-span-2 py-2 px-4 rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer">
+                    + Launch Campaign
+                  </button>
+                </form>
+
+                <div className="space-y-2">
+                  {campaigns.map((cp) => (
+                    <div key={cp.id} className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-bold text-[#0B1F3A]">{cp.title} · <span className="text-[#1746A2]">{cp.discount_label}</span></p>
+                        <p className="text-[#667085]">{cp.subtitle || `Targets ${cp.target_flag} catalog`}</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch(`/admin/campaigns/${cp.id}`, {
+                              method: 'PUT',
+                              body: JSON.stringify({ isActive: cp.is_active === 0 }),
+                            });
+                            await onReload(true);
+                            onRefreshBootstrap();
+                          }}
+                          className="px-3 py-1 rounded border border-[#E4E7EC] bg-white font-semibold cursor-pointer"
+                        >
+                          {cp.is_active ? 'Active' : 'Paused'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch(`/admin/campaigns/${cp.id}`, { method: 'DELETE' });
+                            onNotify('Campaign deleted.');
+                            await onReload(true);
+                            onRefreshBootstrap();
+                          }}
+                          className="text-red-600 hover:underline cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 9. NOTIFICATIONS */}
+          {activeSection === 'notifications' && (
+            <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5 text-xs">
+              <div>
+                <h4 className="font-display font-bold text-sm text-[#0B1F3A] mb-3">In-App Admin & Seller Alert Triggers</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {[
+                    ['notify_new_order', 'New Customer Order Alert'],
+                    ['notify_new_seller', 'New Seller Store Registration Alert'],
+                    ['notify_payment_submitted', 'Manual Payment TrxID Submitted Alert'],
+                    ['notify_support_ticket', 'Customer Support Ticket Opened Alert'],
+                    ['notify_low_stock', 'Product Low Stock Alert'],
+                    ['notify_seller_approval', 'Seller Store & Product Approval Alert'],
+                  ].map(([k, lbl]) => (
+                    <label key={k} className="flex items-center justify-between p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                      <span>{lbl}</span>
+                      <input
+                        type="checkbox"
+                        checked={draft[k as keyof SiteSettings] !== false}
+                        onChange={(e) => setField(k as keyof SiteSettings, e.target.checked as never)}
+                        className="w-4 h-4 accent-[#1746A2]"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] space-y-3">
+                <p className="font-bold text-[#0B1F3A]">Optional External Notification Channels (Disabled Until Configured)</p>
+                <p className="text-[11px] text-[#667085]">
+                  In-app alerts work immediately with zero external paid services. External SMTP Email or Bangladesh SMS Gateway dispatch remains inactive unless server credentials are configured in `.env`.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.external_email_enabled)}
+                      onChange={(e) => setField('external_email_enabled', e.target.checked)}
+                      className="accent-[#1746A2]"
+                    />
+                    <span>Enable External Email Dispatch (requires SMTP env)</span>
+                  </label>
+                  <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.external_sms_enabled)}
+                      onChange={(e) => setField('external_sms_enabled', e.target.checked)}
+                      className="accent-[#1746A2]"
+                    />
+                    <span>Enable External SMS Dispatch (requires SMS Gateway env)</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 10. SECURITY & ADMIN ROLES */}
+          {activeSection === 'security' && (
+            <div className="space-y-5 text-xs">
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block font-semibold text-[#344054] mb-1">Admin Session Lifetime (Hours, max 168)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={168}
+                      value={Number(draft.admin_session_hours ?? 168)}
+                      onChange={(e) => setField('admin_session_hours', Math.min(168, Math.max(1, Number(e.target.value) || 24)))}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draft.allow_guest_checkout !== false}
+                      onChange={(e) => setField('allow_guest_checkout', e.target.checked)}
+                      className="accent-[#1746A2]"
+                    />
+                    <span>Allow Guest Checkout</span>
+                  </label>
+                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draft.allow_customer_registration !== false}
+                      onChange={(e) => setField('allow_customer_registration', e.target.checked)}
+                      className="accent-[#1746A2]"
+                    />
+                    <span>Allow Customer Registration</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Admin Team & Role-Based Permissions */}
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4">
+                <h4 className="font-display font-bold text-sm text-[#0B1F3A] flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-[#1746A2]" />
+                  <span>Admin Accounts & Role-Based Permissions ({admins.length})</span>
+                </h4>
+                <div className="space-y-3">
+                  {admins.map((a) => {
+                    const currentPerms = permEdits[a.id] || [];
+                    const isWildcard = currentPerms.includes('*');
+                    return (
+                      <div key={a.id} className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <p className="font-bold text-[#0B1F3A]">{a.name}</p>
+                            <p className="text-[#667085]">{a.email}</p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              aria-label={`Role preset for ${a.name}`}
+                              value={Object.keys(ADMIN_ROLE_PRESETS).includes(roleEdits[a.id] ?? '') ? roleEdits[a.id] : ''}
+                              onChange={(e) => {
+                                const presetName = e.target.value;
+                                if (!presetName) return;
+                                setRoleEdits((prev) => ({ ...prev, [a.id]: presetName }));
+                                setPermEdits((prev) => ({ ...prev, [a.id]: [...(ADMIN_ROLE_PRESETS[presetName] || ['orders'])] }));
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg border border-[#E4E7EC] bg-white"
+                            >
+                              <option value="">Custom Role</option>
+                              {Object.keys(ADMIN_ROLE_PRESETS).map((preset) => (
+                                <option key={preset} value={preset}>{preset}</option>
+                              ))}
+                            </select>
+                            <input
+                              value={roleEdits[a.id] ?? a.admin_label}
+                              onChange={(e) => setRoleEdits((prev) => ({ ...prev, [a.id]: e.target.value }))}
+                              placeholder="Role label"
+                              className="px-2.5 py-1.5 rounded-lg border border-[#E4E7EC] bg-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await apiFetch(`/admin/admins/${a.id}`, {
+                                    method: 'PATCH',
+                                    body: JSON.stringify({
+                                      adminLabel: roleEdits[a.id],
+                                      adminPermissions: permEdits[a.id] || ['orders'],
+                                    }),
+                                  });
+                                  onNotify('Admin role and permissions updated.');
+                                  await onReload(true);
+                                } catch (err) {
+                                  onNotify(err instanceof Error ? err.message : 'Unable to update role permissions.');
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer"
+                            >
+                              Save Role & Permissions
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E4E7EC]">
+                          <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-white border border-[#E4E7EC] font-semibold cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={isWildcard}
+                              onChange={(e) =>
+                                setPermEdits((prev) => ({
+                                  ...prev,
+                                  [a.id]: e.target.checked ? ['*'] : ['orders'],
+                                }))
+                              }
+                              className="accent-[#1746A2]"
+                            />
+                            <span>Full Super Admin (*)</span>
+                          </label>
+                          {!isWildcard &&
+                            ADMIN_PERMISSION_KEYS.map((permKey) => (
+                              <label key={permKey} className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white border border-[#E4E7EC] text-[11px] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={currentPerms.includes(permKey)}
+                                  onChange={(e) =>
+                                    setPermEdits((prev) => {
+                                      const existing = prev[a.id] || [];
+                                      const next = e.target.checked
+                                        ? Array.from(new Set([...existing, permKey]))
+                                        : existing.filter((k) => k !== permKey);
+                                      return { ...prev, [a.id]: next };
+                                    })
+                                  }
+                                  className="accent-[#1746A2]"
+                                />
+                                <span className="font-mono">{permKey}</span>
+                              </label>
+                            ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    try {
+                      await apiFetch('/admin/admins', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          name: newAdminName,
+                          email: newAdminEmail,
+                          password: newAdminPass,
+                          adminLabel: newAdminLabel,
+                          adminPermissions: newAdminPerms.length > 0 ? newAdminPerms : ['orders'],
+                        }),
+                      });
+                      setNewAdminName('');
+                      setNewAdminEmail('');
+                      setNewAdminPass('');
+                      setNewAdminLabel('Operations Admin');
+                      setNewAdminPerms([...ADMIN_ROLE_PRESETS['Operations Admin']]);
+                      onNotify('New admin account created with assigned RBAC permissions.');
+                      await onReload(true);
+                    } catch (err) {
+                      onNotify(err instanceof Error ? err.message : 'Unable to create admin account.');
+                    }
+                  }}
+                  className="space-y-3 pt-4 border-t border-[#E4E7EC]"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
+                    <div>
+                      <label className="block font-semibold mb-1">Admin Name</label>
+                      <input required value={newAdminName} onChange={(e) => setNewAdminName(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">Email</label>
+                      <input required type="email" value={newAdminEmail} onChange={(e) => setNewAdminEmail(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">Password (min 6)</label>
+                      <input required type="password" minLength={6} value={newAdminPass} onChange={(e) => setNewAdminPass(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">Role Preset</label>
+                      <select
+                        value={Object.keys(ADMIN_ROLE_PRESETS).includes(newAdminLabel) ? newAdminLabel : ''}
+                        onChange={(e) => {
+                          const p = e.target.value;
+                          if (!p) return;
+                          setNewAdminLabel(p);
+                          setNewAdminPerms([...(ADMIN_ROLE_PRESETS[p] || ['orders'])]);
+                        }}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white"
+                      >
+                        <option value="">Custom</option>
+                        {Object.keys(ADMIN_ROLE_PRESETS).map((preset) => (
+                          <option key={preset} value={preset}>{preset}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">Role Label</label>
+                      <input value={newAdminLabel} onChange={(e) => setNewAdminLabel(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                    </div>
+                    <button type="submit" className="py-2 px-3 rounded-lg bg-[#0B1F3A] text-white font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                      <UserPlus className="w-3.5 h-3.5" /> Add Admin
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC]">
+                    <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-white border border-[#E4E7EC] font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={newAdminPerms.includes('*')}
+                        onChange={(e) => setNewAdminPerms(e.target.checked ? ['*'] : ['orders'])}
+                        className="accent-[#1746A2]"
+                      />
+                      <span>Full Super Admin (*)</span>
+                    </label>
+                    {!newAdminPerms.includes('*') &&
+                      ADMIN_PERMISSION_KEYS.map((permKey) => (
+                        <label key={permKey} className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white border border-[#E4E7EC] text-[11px] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={newAdminPerms.includes(permKey)}
+                            onChange={(e) =>
+                              setNewAdminPerms((prev) =>
+                                e.target.checked
+                                  ? Array.from(new Set([...prev, permKey]))
+                                  : prev.filter((k) => k !== permKey)
+                              )
+                            }
+                            className="accent-[#1746A2]"
+                          />
+                          <span className="font-mono">{permKey}</span>
+                        </label>
+                      ))}
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* 11. CHANGE HISTORY, BACKUP & RESET */}
+          {activeSection === 'history' && (
+            <div className="space-y-5 text-xs">
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Database Backup &amp; Recovery</h4>
+                    <p className="text-[#667085] mt-0.5">
+                      Export a full redacted JSON database snapshot for safekeeping or restore a previously exported snapshot safely in a transaction.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={backupBusy}
+                      onClick={async () => {
+                        setBackupBusy(true);
+                        try {
+                          const { objectUrl } = await fetchAuthorizedBlobUrl('/api/admin/database/backup');
+                          const a = document.createElement('a');
+                          a.href = objectUrl;
+                          a.download = `nexora-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                          document.body.appendChild(a);
+                          a.click();
+                          document.body.removeChild(a);
+                          URL.revokeObjectURL(objectUrl);
+                          onNotify('Database backup snapshot downloaded.');
+                        } catch (err) {
+                          onNotify(err instanceof Error ? err.message : 'Unable to export backup.');
+                        } finally {
+                          setBackupBusy(false);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-[#1746A2] hover:bg-[#2563EB] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{backupBusy ? 'Exporting...' : 'Download Database Snapshot (.json)'}</span>
+                    </button>
+                    <label className="px-4 py-2 rounded-xl border border-[#E4E7EC] hover:border-[#1746A2] font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Load Snapshot File</span>
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          try {
+                            const text = await file.text();
+                            const parsed = JSON.parse(text);
+                            setRestoreConfirm({ fileName: file.name, snapshot: parsed });
+                          } catch {
+                            onNotify('Selected file is not valid JSON backup data.');
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {restoreConfirm && (
+                  <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="font-bold text-amber-950">Ready to restore snapshot: {restoreConfirm.fileName}</p>
+                      <p className="text-amber-900 mt-0.5">
+                        This replaces restorable marketplace tables transactionally while preserving current authentication accounts if redacted.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRestoreConfirm(null)}
+                        className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white font-semibold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={backupBusy}
+                        onClick={async () => {
+                          setBackupBusy(true);
+                          try {
+                            const res = await apiFetch<{ restoredTables: number; restoredRows: number }>('/admin/database/restore', {
+                              method: 'POST',
+                              body: JSON.stringify({ snapshot: restoreConfirm.snapshot }),
+                            });
+                            setRestoreConfirm(null);
+                            onNotify(`Restored ${res.restoredRows} rows across ${res.restoredTables} tables.`);
+                            await onReload(true);
+                            onRefreshBootstrap();
+                          } catch (err) {
+                            onNotify(err instanceof Error ? err.message : 'Database restore failed.');
+                          } finally {
+                            setBackupBusy(false);
+                          }
+                        }}
+                        className="px-3.5 py-1.5 rounded-lg bg-amber-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {backupBusy ? 'Restoring...' : 'Confirm Database Restore'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Settings Change History ({settingsHistory.length})</h4>
+                    <p className="text-[#667085]">Every saved configuration update records a timestamped snapshot in the database.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setResetConfirmKeys('all')}
+                    className="px-4 py-2 rounded-xl border border-red-200 text-red-600 font-semibold hover:bg-red-50 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset All Settings to Defaults</span>
+                  </button>
+                </div>
+
+                <div className="divide-y divide-[#E4E7EC]">
+                  {settingsHistory.length === 0 ? (
+                    <p className="text-[#667085] py-4">No settings modifications recorded yet.</p>
+                  ) : (
+                    settingsHistory.map((h) => (
+                      <div key={h.id} className="py-3 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="font-semibold text-[#0B1F3A]">{h.summary}</p>
+                          <p className="text-[#667085]">By {h.actor_name}</p>
+                        </div>
+                        <span className="text-[#667085] tabular-nums">{h.created_at}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Reset Confirmation Modal */}
+      {resetConfirmKeys && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#E4E7EC] rounded-2xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center gap-2.5 text-red-600">
+              <AlertTriangle className="w-5 h-5" />
+              <h3 className="font-display font-bold text-base text-[#0B1F3A]">Confirm Settings Reset</h3>
+            </div>
+            <p className="text-xs text-[#667085] leading-relaxed">
+              {resetConfirmKeys === 'all'
+                ? 'This will restore all general, theme, policy, notification, and layout settings to factory NEXORA defaults in the database.'
+                : `This will restore the ${resetConfirmKeys.length} setting(s) in this section to factory defaults.`}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setResetConfirmKeys(null)}
+                className="px-4 py-2 rounded-xl border border-[#E4E7EC] text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleResetConfirm}
+                className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {saving ? 'Resetting...' : 'Confirm Reset'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Live Preview Modal */}
+      {showPreviewModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-2xl rounded-2xl border overflow-hidden ${
+              draft.theme_mode === 'dark' ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-[#E4E7EC] text-[#101828]'
+            }`}
+          >
+            <div className="px-5 py-3.5 border-b border-black/10 flex items-center justify-between">
+              <span className="text-xs font-bold flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                Live Draft Preview ({draft.theme_mode === 'dark' ? 'Dark Mode' : 'Light Mode'})
+              </span>
+              <button type="button" onClick={() => setShowPreviewModal(false)} className="p-1 rounded hover:bg-black/10 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div style={{ backgroundColor: draft.theme_mode === 'dark' ? '#0f172a' : String(draft.bg_color || '#F7F8FA') }} className="p-5 space-y-4">
+              {headerCfg.show_announcements && (draft.announcements || []).filter(Boolean).length > 0 && (
+                <div style={{ backgroundColor: String(draft.primary_color || '#1746A2') }} className="text-white text-[11px] font-medium px-3 py-1.5 rounded-lg text-center">
+                  {(draft.announcements || []).filter(Boolean)[0]}
+                </div>
+              )}
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  {draft.site_logo_url ? (
+                    <img src={String(draft.site_logo_url)} alt="Preview Logo" className="h-7 object-contain" />
+                  ) : (
+                    <span style={{ color: String(draft.primary_color || '#1746A2') }} className="font-display font-extrabold text-lg">
+                      {draft.site_name || 'NEXORA'}
+                    </span>
+                  )}
+                  <span className="text-[11px] opacity-75">{draft.site_tagline}</span>
+                </div>
+                <div className="flex gap-2 text-[11px]">
+                  {navLinks.filter((n) => n.enabled).slice(0, 4).map((n) => (
+                    <span key={n.id} className="font-semibold opacity-80">{n.label}</span>
+                  ))}
+                </div>
+              </div>
+              <div
+                style={{
+                  background: `linear-gradient(120deg, ${String(draft.primary_color || '#1746A2')}, ${String(draft.secondary_color || '#2563EB')})`,
+                }}
+                className="rounded-xl p-6 text-white space-y-3"
+              >
+                <p className="text-xs uppercase tracking-wider opacity-80">{draft.currency_code} ({draft.currency_symbol}) Marketplace</p>
+                <h4 className="font-display font-bold text-xl">{draft.site_name || 'NEXORA'} — {draft.site_tagline}</h4>
+                <div className="flex flex-wrap gap-2">
+                  <span style={{ backgroundColor: String(draft.accent_color || '#F97316') }} className="px-4 py-2 rounded-lg text-xs font-bold text-white">
+                    {draft.hero_cta_primary_label || 'Shop Now'}
+                  </span>
+                  <span className="px-4 py-2 rounded-lg bg-white/15 text-xs font-semibold text-white">
+                    {draft.hero_cta_secondary_label || 'Explore Categories'}
+                  </span>
+                </div>
+              </div>
+              <div className="text-[11px] opacity-75 flex justify-between">
+                <span>{footerCfg.copyright_text}</span>
+                <span>{draft.support_phone} · {draft.support_email}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

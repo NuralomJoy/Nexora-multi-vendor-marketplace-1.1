@@ -1,0 +1,283 @@
+import { realtimeClient } from './realtime.ts';
+
+let authToken: string | null = null;
+
+// Ephemeral in-memory guest session ID (no localStorage token leakage)
+const guestSessionId =
+  typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? `guest-${crypto.randomUUID()}`
+    : `guest-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+export function setAuthToken(token: string | null): void {
+  authToken = token;
+  realtimeClient.updateAuth(token);
+}
+
+export function getAuthToken(): string | null {
+  return authToken;
+}
+
+export function getGuestSessionId(): string {
+  return guestSessionId;
+}
+
+export interface ApiFetchOptions extends RequestInit {
+  cacheMode?: RequestCache;
+}
+
+export async function apiFetch<T = unknown>(path: string, options: ApiFetchOptions = {}): Promise<T> {
+  const { cacheMode = 'no-store', ...fetchOptions } = options;
+  const method = String(fetchOptions.method || 'GET').toUpperCase();
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+    'x-guest-session': guestSessionId,
+    ...(method !== 'GET' && method !== 'HEAD' ? { 'Content-Type': 'application/json' } : {}),
+    ...(cacheMode === 'no-store' ? { 'Cache-Control': 'no-cache' } : {}),
+    ...((fetchOptions.headers as Record<string, string>) || {}),
+  };
+
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+  }
+
+  const res = await fetch(`/api${path}`, {
+    cache: cacheMode,
+    ...fetchOptions,
+    headers,
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export async function uploadPaymentReceipt(file: File): Promise<{ url: string; previewUrl: string; fileName: string }> {
+  const form = new FormData();
+  form.append('receipt', file);
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+    'x-guest-session': guestSessionId,
+  };
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+  }
+  const res = await fetch('/api/payments/upload-receipt', {
+    method: 'POST',
+    headers,
+    body: form,
+    credentials: 'include',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || `Receipt upload failed (${res.status})`);
+  }
+  return data as { url: string; previewUrl: string; fileName: string };
+}
+
+export async function fetchAuthorizedBlobUrl(url: string): Promise<{ objectUrl: string; mimeType: string }> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+    'x-guest-session': guestSessionId,
+  };
+  if (authToken) {
+    headers['Authorization'] = `Bearer ${authToken}`;
+  }
+  const res = await fetch(url, {
+    headers,
+    credentials: 'include',
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    const errPayload = await res.json().catch(() => ({}));
+    throw new Error((errPayload as { error?: string }).error || `Unable to load resource (${res.status})`);
+  }
+  const blob = await res.blob();
+  return { objectUrl: URL.createObjectURL(blob), mimeType: blob.type || 'application/octet-stream' };
+}
+
+export function formatBDT(amount: number): string {
+  const num = Math.round(Number(amount) || 0);
+  return `৳${num.toLocaleString('en-US')}`;
+}
+
+export function getEffectivePrice(sellingPrice: number, discountPercent = 0): number {
+  if (!discountPercent || discountPercent <= 0) return sellingPrice;
+  return Math.max(1, Math.round(sellingPrice * (1 - discountPercent / 100)));
+}
+
+export const BD_DIVISIONS = [
+  'Dhaka',
+  'Chattogram',
+  'Sylhet',
+  'Rajshahi',
+  'Khulna',
+  'Gazipur',
+  'Rangpur',
+  'Barishal',
+  'Mymensingh',
+];
+
+export const BD_DISTRICTS_BY_DIVISION: Record<string, string[]> = {
+  Dhaka: [
+    'Dhaka',
+    'Faridpur',
+    'Gazipur',
+    'Gopalganj',
+    'Kishoreganj',
+    'Madaripur',
+    'Manikganj',
+    'Munshiganj',
+    'Narayanganj',
+    'Narsingdi',
+    'Rajbari',
+    'Shariatpur',
+    'Tangail',
+  ],
+  Chattogram: [
+    'Bandarban',
+    'Brahmanbaria',
+    'Chandpur',
+    'Chattogram',
+    'Cox\'s Bazar',
+    'Cumilla',
+    'Feni',
+    'Khagrachhari',
+    'Lakshmipur',
+    'Noakhali',
+    'Rangamati',
+  ],
+  Rajshahi: [
+    'Bogura',
+    'Chapainawabganj',
+    'Joypurhat',
+    'Naogaon',
+    'Natore',
+    'Pabna',
+    'Rajshahi',
+    'Sirajganj',
+  ],
+  Khulna: [
+    'Bagerhat',
+    'Chuadanga',
+    'Jashore',
+    'Jhenaidah',
+    'Khulna',
+    'Kushtia',
+    'Magura',
+    'Meherpur',
+    'Narail',
+    'Satkhira',
+  ],
+  Barishal: [
+    'Barguna',
+    'Barishal',
+    'Bhola',
+    'Jhalokathi',
+    'Patuakhali',
+    'Pirojpur',
+  ],
+  Sylhet: [
+    'Habiganj',
+    'Moulvibazar',
+    'Sunamganj',
+    'Sylhet',
+  ],
+  Rangpur: [
+    'Dinajpur',
+    'Gaibandha',
+    'Kurigram',
+    'Lalmonirhat',
+    'Nilphamari',
+    'Panchagarh',
+    'Rangpur',
+    'Thakurgaon',
+  ],
+  Mymensingh: [
+    'Jamalpur',
+    'Mymensingh',
+    'Netrokona',
+    'Sherpur',
+  ],
+  Gazipur: [
+    'Gazipur',
+    'Dhaka',
+    'Tangail',
+    'Narsingdi',
+    'Manikganj',
+  ],
+};
+
+export function getDistrictsForDivision(division: string): string[] {
+  const key = String(division || '').trim();
+  if (key && BD_DISTRICTS_BY_DIVISION[key]) {
+    return BD_DISTRICTS_BY_DIVISION[key];
+  }
+  return Array.from(
+    new Set(
+      Object.entries(BD_DISTRICTS_BY_DIVISION)
+        .filter(([div]) => div !== 'Gazipur')
+        .flatMap(([, list]) => list)
+    )
+  ).sort();
+}
+
+const PLACEHOLDER_ACCOUNT_RE = /configure|placeholder|example\.com|your[\s_-]?account|enter[\s_-]?number|01xxxxxxxxx|1234567890/i;
+
+export function normalizeBdPhoneInput(raw: string): string {
+  let digits = String(raw || '').trim().replace(/[\s()-]/g, '');
+  if (digits.startsWith('+880')) digits = `0${digits.slice(4)}`;
+  else if (digits.startsWith('880')) digits = `0${digits.slice(3)}`;
+  return digits;
+}
+
+export const MANUAL_MFS_CODES = new Set(['bkash', 'nagad', 'rocket']);
+
+export function isManualPaymentConfigured(
+  method?: {
+    code: string;
+    payment_type: string;
+    merchant_account?: string;
+    bank_details?: string;
+  } | null,
+  legacyBkashNumber?: string
+): boolean {
+  if (!method) return false;
+  if (method.payment_type === 'cod' || method.code === 'cod') return true;
+  if (method.payment_type !== 'manual') return true;
+
+  if (MANUAL_MFS_CODES.has(method.code)) {
+    const raw = String(method.merchant_account || (method.code === 'bkash' ? legacyBkashNumber : '') || '').trim();
+    if (!raw || PLACEHOLDER_ACCOUNT_RE.test(raw)) return false;
+    return /^01[3-9]\d{8}$/.test(normalizeBdPhoneInput(raw));
+  }
+
+  if (method.code === 'bank') {
+    if (method.bank_details && String(method.bank_details).trim()) {
+      try {
+        const parsed = JSON.parse(String(method.bank_details)) as Record<string, unknown>;
+        const acctNum = String(parsed.accountNumber || '').trim();
+        const bankName = String(parsed.bankName || '').trim();
+        if (acctNum && bankName && !PLACEHOLDER_ACCOUNT_RE.test(acctNum) && !PLACEHOLDER_ACCOUNT_RE.test(bankName)) {
+          return true;
+        }
+      } catch {
+        // Fall through to merchant_account check
+      }
+    }
+    const raw = String(method.merchant_account || '').trim();
+    return Boolean(raw && !PLACEHOLDER_ACCOUNT_RE.test(raw));
+  }
+
+  const raw = String(method.merchant_account || '').trim();
+  return Boolean(raw && !PLACEHOLDER_ACCOUNT_RE.test(raw));
+}
+
+export function escapeCsvCell(value: unknown): string {
+  const str = String(value ?? '');
+  const trimmed = str.replace(/^[\t\r\n ]+/, '');
+  const safe = /^[=+\-@]/.test(trimmed) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
