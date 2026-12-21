@@ -50,7 +50,7 @@ export function createServerlessApp(platformLabel = 'Serverless'): express.Expre
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -59,6 +59,40 @@ export function createServerlessApp(platformLabel = 'Serverless'): express.Expre
       'Content-Security-Policy',
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' blob: data:; connect-src 'self' ws: wss: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     );
+
+    const origin = String(req.headers.origin || '').trim();
+    if (origin) {
+      let allowedOrigin = false;
+      try {
+        const parsedOrigin = new URL(origin);
+        const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+          .split(',')[0]
+          .trim()
+          .toLowerCase();
+        const configuredAppUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+        if (host && parsedOrigin.host.toLowerCase() === host) {
+          allowedOrigin = true;
+        } else if (configuredAppUrl && origin.replace(/\/+$/, '').toLowerCase() === configuredAppUrl.toLowerCase()) {
+          allowedOrigin = true;
+        }
+      } catch {
+        allowedOrigin = false;
+      }
+      if (allowedOrigin) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, X-Requested-With, x-guest-session, Cache-Control'
+        );
+      }
+      if (req.method === 'OPTIONS') {
+        res.status(allowedOrigin ? 204 : 403).end();
+        return;
+      }
+    }
     next();
   });
 
@@ -111,7 +145,7 @@ export function createServerlessApp(platformLabel = 'Serverless'): express.Expre
 
   // Lazy DB schema & seed initialization for every non-health API request
   app.use(async (req, _res, next) => {
-    if (req.path === '/health' || req.path === '/api/health') {
+    if (req.method === 'OPTIONS' || req.path === '/health' || req.path === '/api/health') {
       next();
       return;
     }

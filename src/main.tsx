@@ -8,6 +8,7 @@ try {
   if (
     pathName === '/' ||
     pathName.startsWith('/catalog') ||
+    pathName.startsWith('/products') ||
     pathName.startsWith('/category') ||
     pathName.startsWith('/product') ||
     pathName.startsWith('/store')

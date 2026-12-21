@@ -47,13 +47,14 @@ function RouteFallback() {
 
 function parseLocationToView(): AppView {
   try {
-    const pathname = window.location.pathname || '/';
+    const rawPath = window.location.pathname || '/';
+    const pathname = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') || '/' : rawPath;
     const search = new URLSearchParams(window.location.search);
     if (pathname.startsWith('/category/')) {
       const cat = decodeURIComponent(pathname.replace('/category/', '').split('/')[0] || '');
       return { name: 'catalog', category: cat || undefined };
     }
-    if (pathname === '/catalog') {
+    if (pathname === '/catalog' || pathname === '/products') {
       return {
         name: 'catalog',
         category: search.get('category') || undefined,
@@ -75,6 +76,8 @@ function parseLocationToView(): AppView {
     if (pathname === '/about') return { name: 'about' };
     if (pathname === '/contact') return { name: 'contact' };
     if (pathname === '/checkout') return { name: 'checkout' };
+    if (pathname === '/track') return { name: 'account', tab: 'track' };
+    if (pathname === '/support') return { name: 'account', tab: 'support' };
     if (pathname === '/account') {
       const tab = search.get('tab') as
         | 'profile'
@@ -272,7 +275,7 @@ export default function App() {
       const msg = err instanceof Error ? err.message : '';
       setBackendNotice(
         /DATABASE_URL is (not configured|required)|Persistent PostgreSQL database/i.test(msg)
-          ? 'Preview Mode: Configure PostgreSQL (DATABASE_URL) or ensure writable SQLite storage to persist products, accounts, and orders.'
+          ? 'Database Not Configured: Set DATABASE_URL in Vercel or server environment variables to connect Supabase PostgreSQL.'
           : msg || 'Backend service is currently unavailable.'
       );
     }
