@@ -340,3 +340,20 @@ export function escapeCsvCell(value: unknown): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
+export function spaLinkHandler(callback: () => void) {
+  return (e: {
+    metaKey: boolean;
+    ctrlKey: boolean;
+    shiftKey: boolean;
+    altKey: boolean;
+    button: number;
+    defaultPrevented: boolean;
+    preventDefault: () => void;
+  }) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+      return;
+    }
+    e.preventDefault();
+    callback();
+  };
+}

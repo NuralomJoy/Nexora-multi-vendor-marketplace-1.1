@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AlertCircle,
   ArrowLeft,
@@ -127,7 +126,6 @@ export function NexoraAuth({
   onSuccess,
   accessNotice,
 }: NexoraAuthProps) {
-  const prefersReduced = useReducedMotion();
   const [mode, setMode] = useState<AuthExperienceMode>(initialMode);
   const [forgotOrigin, setForgotOrigin] = useState<'login' | 'seller-login' | 'admin'>('login');
 
@@ -555,11 +553,8 @@ export function NexoraAuth({
     'w-full min-h-[46px] bg-transparent pl-10 pr-3.5 text-sm text-[#111827] dark:text-slate-100 placeholder:text-[#6B7280] dark:placeholder:text-slate-400 focus:outline-none';
 
   const cardInner = (
-    <motion.div
-      initial={prefersReduced ? false : { opacity: 0, y: 14, scale: 0.985 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-      className="relative w-full max-w-[920px] rounded-[26px] sm:rounded-[30px] bg-white dark:bg-slate-900 shadow-[0_28px_72px_rgba(6,27,89,0.34)] border border-white/60 dark:border-slate-800 overflow-hidden flex flex-col md:flex-row"
+    <div
+      className="animate-nx-scale-in relative w-full max-w-[920px] rounded-[26px] sm:rounded-[30px] bg-white dark:bg-slate-900 shadow-[0_28px_72px_rgba(6,27,89,0.34)] border border-white/60 dark:border-slate-800 overflow-hidden flex flex-col md:flex-row"
       onClick={(e) => e.stopPropagation()}
     >
       {/* Close button for modal OR Back button for page */}
@@ -635,53 +630,36 @@ export function NexoraAuth({
               siteName={siteName}
             />
 
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={`welcome-${mode}`}
-                initial={prefersReduced ? false : { opacity: 0, x: -10 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={prefersReduced ? undefined : { opacity: 0, x: 8 }}
-                transition={{ duration: 0.22 }}
-                className="space-y-1.5 max-w-[260px] sm:max-w-[290px]"
-              >
-                <h2 className="font-display font-extrabold text-2xl sm:text-[29px] leading-tight tracking-tight text-white">
-                  {panelMeta.welcomeTitle}
-                </h2>
-                <p className="text-xs sm:text-sm text-blue-100/90 leading-relaxed">
-                  {panelMeta.welcomeSub}
-                </p>
-              </motion.div>
-            </AnimatePresence>
+            <div
+              key={`welcome-${mode}`}
+              className="animate-nx-fade-up space-y-1.5 max-w-[260px] sm:max-w-[290px]"
+            >
+              <h2 className="font-display font-extrabold text-2xl sm:text-[29px] leading-tight tracking-tight text-white">
+                {panelMeta.welcomeTitle}
+              </h2>
+              <p className="text-xs sm:text-sm text-blue-100/90 leading-relaxed">
+                {panelMeta.welcomeSub}
+              </p>
+            </div>
           </div>
 
           {/* Floating 3D Illustration */}
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={`art-${mode}`}
-              initial={prefersReduced ? false : { opacity: 0, scale: 0.92 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={prefersReduced ? undefined : { opacity: 0, scale: 0.94 }}
-              transition={{ duration: 0.26, ease: [0.16, 1, 0.3, 1] }}
-              className="md:pr-8"
-            >
-              <div className="hidden md:block">{panelMeta.illustration}</div>
-              <div className="md:hidden">{panelMeta.mobileIllustration}</div>
-            </motion.div>
-          </AnimatePresence>
+          <div
+            key={`art-${mode}`}
+            className="animate-nx-scale-in md:pr-8"
+          >
+            <div className="hidden md:block">{panelMeta.illustration}</div>
+            <div className="md:hidden">{panelMeta.mobileIllustration}</div>
+          </div>
         </div>
       </div>
 
       {/* RIGHT / BOTTOM WHITE FORM PANEL */}
       <div className="md:w-[54%] bg-white dark:bg-slate-900 px-5 py-6 sm:px-8 sm:py-8 lg:px-11 lg:py-10 flex flex-col justify-center">
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={`form-${mode}`}
-            initial={prefersReduced ? false : { opacity: 0, x: 12 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={prefersReduced ? undefined : { opacity: 0, x: -10 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            className="w-full max-w-[390px] mx-auto"
-          >
+        <div
+          key={`form-${mode}`}
+          className="animate-nx-fade-up w-full max-w-[390px] mx-auto"
+        >
             {/* Form Heading */}
             <div className="mb-5 sm:mb-6">
               <h1
@@ -694,50 +672,39 @@ export function NexoraAuth({
             </div>
 
             {/* Alerts */}
-            <AnimatePresence>
-              {successDone && (
-                <motion.div
-                  initial={prefersReduced ? false : { opacity: 0, y: -6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="mb-4 flex items-center gap-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300"
-                >
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>{isBn ? 'সফলভাবে সাইন ইন সম্পন্ন হয়েছে!' : 'Authenticated! Redirecting...'}</span>
-                </motion.div>
-              )}
-              {info && !successDone && (
-                <motion.div
-                  initial={prefersReduced ? false : { opacity: 0, y: -6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="mb-4 flex items-center gap-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-300"
-                >
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>{info}</span>
-                </motion.div>
-              )}
-              {accessNotice && !error && !info && !successDone && (
-                <motion.div
-                  initial={prefersReduced ? false : { opacity: 0, y: -6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="mb-4 flex items-start gap-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:text-amber-200"
-                >
-                  <Shield className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{accessNotice}</span>
-                </motion.div>
-              )}
-              {error && (
-                <motion.div
-                  role="alert"
-                  initial={prefersReduced ? false : { opacity: 0, y: -6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  className="mb-4 flex items-start gap-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-300"
-                >
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{error}</span>
-                </motion.div>
-              )}
-            </AnimatePresence>
+            {successDone && (
+              <div
+                className="animate-nx-fade-up mb-4 flex items-center gap-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{isBn ? 'সফলভাবে সাইন ইন সম্পন্ন হয়েছে!' : 'Authenticated! Redirecting...'}</span>
+              </div>
+            )}
+            {info && !successDone && (
+              <div
+                className="animate-nx-fade-up mb-4 flex items-center gap-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:text-emerald-300"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{info}</span>
+              </div>
+            )}
+            {accessNotice && !error && !info && !successDone && (
+              <div
+                className="animate-nx-fade-up mb-4 flex items-start gap-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:text-amber-200"
+              >
+                <Shield className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{accessNotice}</span>
+              </div>
+            )}
+            {error && (
+              <div
+                role="alert"
+                className="animate-nx-fade-up mb-4 flex items-start gap-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:text-rose-300"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{error}</span>
+              </div>
+            )}
 
             {regClosed && (
               <p className="mb-4 text-xs bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 rounded-xl p-3">
@@ -1096,12 +1063,10 @@ export function NexoraAuth({
                   )}
 
                   {/* Primary Submit Button */}
-                  <motion.button
+                  <button
                     type="submit"
                     disabled={loading || regClosed}
-                    whileHover={prefersReduced ? undefined : { y: -1 }}
-                    whileTap={prefersReduced ? undefined : { scale: 0.985 }}
-                    className={`w-full min-h-[48px] rounded-xl text-white text-sm font-bold flex items-center justify-center gap-2 transition-all disabled:opacity-55 cursor-pointer ${
+                    className={`w-full min-h-[48px] rounded-xl text-white text-sm font-bold flex items-center justify-center gap-2 transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.985] disabled:opacity-55 cursor-pointer ${
                       mode === 'admin'
                         ? 'bg-gradient-to-r from-[#061B59] via-[#0645D9] to-[#0875FF] shadow-[0_10px_24px_rgba(6,27,89,0.28)]'
                         : 'bg-gradient-to-r from-[#0645D9] to-[#0875FF] shadow-[0_10px_24px_rgba(6,69,217,0.28)]'
@@ -1135,7 +1100,7 @@ export function NexoraAuth({
                         ? isBn ? 'অ্যাডমিন অ্যাক্সেস নিন' : 'Claim Admin Access'
                         : isBn ? 'অ্যাডমিন হিসেবে লগইন' : 'Login as Admin'}
                     </span>
-                  </motion.button>
+                  </button>
 
                   {/* Continue with Google (rendered ONLY if Google OAuth is actually configured) */}
                   {mode === 'login' && googleOAuthEnabled && (
@@ -1290,27 +1255,22 @@ export function NexoraAuth({
                 </>
               )}
             </div>
-          </motion.div>
-        </AnimatePresence>
+        </div>
       </div>
-    </motion.div>
+    </div>
   );
 
   if (variant === 'page') {
     return (
       <div className="relative min-h-screen w-full overflow-x-clip bg-gradient-to-br from-[#04123D] via-[#061B59] to-[#0645D9] flex items-center justify-center px-3 py-6 sm:p-6 lg:p-10">
         {/* Ambient Glowing Background Circles */}
-        <motion.div
+        <div
           aria-hidden="true"
-          animate={prefersReduced ? undefined : { scale: [1, 1.08, 1], opacity: [0.35, 0.5, 0.35] }}
-          transition={{ duration: 9, repeat: Infinity, ease: 'easeInOut' }}
-          className="pointer-events-none fixed -top-28 -left-24 w-96 h-96 rounded-full bg-[#0875FF]/35 blur-3xl"
+          className="animate-pulse pointer-events-none fixed -top-28 -left-24 w-96 h-96 rounded-full bg-[#0875FF]/35 blur-3xl"
         />
-        <motion.div
+        <div
           aria-hidden="true"
-          animate={prefersReduced ? undefined : { scale: [1, 1.06, 1], opacity: [0.28, 0.44, 0.28] }}
-          transition={{ duration: 11, repeat: Infinity, ease: 'easeInOut' }}
-          className="pointer-events-none fixed -bottom-32 -right-24 w-[28rem] h-[28rem] rounded-full bg-[#38BDF8]/25 blur-3xl"
+          className="animate-pulse pointer-events-none fixed -bottom-32 -right-24 w-[28rem] h-[28rem] rounded-full bg-[#38BDF8]/25 blur-3xl"
         />
 
         <div className="relative z-10 w-full flex justify-center">{cardInner}</div>

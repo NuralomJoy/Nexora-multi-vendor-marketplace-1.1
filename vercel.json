@@ -5,10 +5,19 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "maxDuration": 30
+      "maxDuration": 30,
+      "includeFiles": "dist/index.html"
     }
   },
   "rewrites": [
+    {
+      "source": "/sitemap.xml",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/robots.txt",
+      "destination": "/api/index"
+    },
     {
       "source": "/api/(.*)",
       "destination": "/api/index"
@@ -22,8 +31,8 @@
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api(?:/|$)|uploads(?:/|$)).*)",
-      "destination": "/index.html"
+      "source": "/((?!api(?:/|$)|uploads(?:/|$)|assets(?:/|$)|src/assets(?:/|$)|sitemap\\.xml$|robots\\.txt$|favicon\\.ico$|.*\\.(?:js|css|mjs|png|jpe?g|webp|avif|gif|svg|ico|woff2?|ttf|json|map|txt|xml)$).*)",
+      "destination": "/api/index"
     }
   ],
   "headers": [

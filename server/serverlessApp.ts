@@ -2,6 +2,13 @@ import express from 'express';
 import { DatabaseNotConfiguredError, initSchema, sanitizeDatabaseErrorMessage } from './db.ts';
 import { createApiRouter } from './routes.ts';
 import { seedDatabaseIfEmpty } from './seed.ts';
+import {
+  buildRobotsTxt,
+  buildSitemapXml,
+  injectSeoIntoHtml,
+  readSpaHtmlTemplate,
+  resolvePageSeo,
+} from './seo.ts';
 import { readUploadedFile, StorageNotConfiguredError } from './storage.ts';
 
 let readyPromise: Promise<void> | null = null;
@@ -18,14 +25,6 @@ async function ensureDatabaseReady(): Promise<void> {
   }
   return readyPromise;
 }
-
-const resolvePublicOrigin = (req: express.Request): string => {
-  const configured = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
-  if (configured) return configured;
-  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost').split(',')[0].trim();
-  return `${proto}://${host}`;
-};
 
 const serveUpload =
   (folder: 'products' | 'assets' | 'profile-images'): express.RequestHandler =>
@@ -114,24 +113,10 @@ export function createServerlessApp(platformLabel = 'Serverless'): express.Expre
   );
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
-  app.get('/robots.txt', (req, res) => {
-    const origin = resolvePublicOrigin(req);
-    const body = [
-      'User-agent: *',
-      'Allow: /',
-      'Disallow: /api/',
-      'Disallow: /uploads/receipts/',
-      'Disallow: /admin',
-      'Disallow: /seller',
-      'Disallow: /checkout',
-      'Disallow: /account',
-      '',
-      `Sitemap: ${origin}/sitemap.xml`,
-      '',
-    ].join('\n');
+  app.get('/robots.txt', (_req, res) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=300');
-    res.status(200).send(body);
+    res.status(200).send(buildRobotsTxt());
   });
 
   // Serve persisted public product & site assets (receipts remain private via /api/payments/receipts/:filename)
@@ -145,9 +130,78 @@ export function createServerlessApp(platformLabel = 'Serverless'): express.Expre
   app.get('/api/uploads/profile-images/:filename', serveUpload('profile-images'));
   app.get('/api/uploads/:filename', serveUpload('assets'));
 
+  app.get('/sitemap.xml', async (_req, res) => {
+    try {
+      const xml = await buildSitemapXml({ ensureReady: ensureDatabaseReady });
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.status(200).send(xml);
+    } catch (err) {
+      console.error(`${platformLabel} sitemap error:`, sanitizeDatabaseErrorMessage(err));
+      const fallbackXml = await buildSitemapXml();
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=60');
+      res.status(200).send(fallbackXml);
+    }
+  });
+
+  // Server-side SEO metadata, JSON-LD, noscript content, and genuine 404 status for HTML document requests
+  app.use(async (req, res, next) => {
+    if (
+      req.method !== 'GET' ||
+      req.path.startsWith('/api') ||
+      req.path.startsWith('/uploads') ||
+      req.path === '/health' ||
+      req.path === '/sitemap.xml' ||
+      req.path === '/robots.txt' ||
+      req.path === '/favicon.ico' ||
+      /\.[a-z0-9]+$/i.test(req.path)
+    ) {
+      next();
+      return;
+    }
+    const accept = String(req.headers.accept || '');
+    const explicitHtml = accept.includes('text/html');
+    // Preserve JSON API mirror routes (e.g. GET /products) for non-HTML clients sending Accept: */*
+    const isApiMirrorPath =
+      req.path === '/products' ||
+      req.path === '/categories' ||
+      req.path === '/stores' ||
+      req.path === '/bootstrap' ||
+      req.path === '/cart' ||
+      req.path === '/wishlist' ||
+      req.path === '/orders' ||
+      req.path.startsWith('/auth/');
+    if ((isApiMirrorPath && !explicitHtml) || (accept && !explicitHtml && !accept.includes('*/*'))) {
+      next();
+      return;
+    }
+    try {
+      const template = readSpaHtmlTemplate();
+      const seo = await resolvePageSeo(req.originalUrl || req.url, { ensureReady: ensureDatabaseReady });
+      const html = injectSeoIntoHtml(template, seo);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader(
+        'Cache-Control',
+        seo.robots === 'index, follow'
+          ? 'public, max-age=60, s-maxage=300, stale-while-revalidate=600'
+          : 'no-cache, no-store, must-revalidate'
+      );
+      res.status(seo.status).send(html);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Lazy DB schema & seed initialization for every non-health API request
   app.use(async (req, _res, next) => {
-    if (req.method === 'OPTIONS' || req.path === '/health' || req.path === '/api/health') {
+    if (
+      req.method === 'OPTIONS' ||
+      req.path === '/health' ||
+      req.path === '/api/health' ||
+      req.path === '/sitemap.xml' ||
+      req.path === '/robots.txt'
+    ) {
       next();
       return;
     }
@@ -156,38 +210,6 @@ export function createServerlessApp(platformLabel = 'Serverless'): express.Expre
       next();
     } catch (err) {
       next(err);
-    }
-  });
-
-  app.get('/sitemap.xml', async (req, res) => {
-    try {
-      const { db } = await import('./db.ts');
-      const origin = resolvePublicOrigin(req);
-      const escapeXml = (s: string) =>
-        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-      const [cats, prods, stores] = await Promise.all([
-        db.all<{ slug: string }>('SELECT slug FROM categories WHERE is_visible = 1 LIMIT 200'),
-        db.all<{ slug: string }>('SELECT slug FROM products WHERE status = ? ORDER BY id DESC LIMIT 1000', 'approved'),
-        db.all<{ slug: string }>('SELECT slug FROM stores WHERE status = ? LIMIT 300', 'active'),
-      ]);
-      const urls = [
-        `${origin}/`,
-        `${origin}/catalog`,
-        `${origin}/compare`,
-        ...cats.map((c) => `${origin}/category/${encodeURIComponent(c.slug)}`),
-        ...prods.map((p) => `${origin}/product/${encodeURIComponent(p.slug)}`),
-        ...stores.map((s) => `${origin}/store/${encodeURIComponent(s.slug)}`),
-      ];
-      const xml =
-        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
-        urls.map((u) => `  <url><loc>${escapeXml(u)}</loc><changefreq>daily</changefreq></url>`).join('\n') +
-        `\n</urlset>\n`;
-      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=300');
-      res.status(200).send(xml);
-    } catch (err) {
-      console.error(`${platformLabel} sitemap error:`, sanitizeDatabaseErrorMessage(err));
-      res.status(500).send('');
     }
   });
 

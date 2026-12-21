@@ -2043,7 +2043,216 @@ async function main(): Promise<void> {
 
     pass('NEXORA 1.1 3-factor admin authentication, security self-service, session revocation, lockout & SQL hardening verified');
 
-    console.log(`\nALL ${passed} CHECKS ACROSS 14 INTEGRATION TEST SUITES PASSED CLEANLY.`);
+    console.log('15. Verifying Google Search Console Sitemap, Robots.txt, Canonical URLs & Vercel Config...');
+    const { buildRobotsTxt, buildSitemapXml, CANONICAL_PRODUCTION_URL, resolveCanonicalOrigin } = await import('../server/seo.ts');
+
+    const prevAppUrl = process.env.APP_URL;
+    try {
+      process.env.APP_URL = 'http://localhost:3000';
+      assert.equal(resolveCanonicalOrigin(), CANONICAL_PRODUCTION_URL, 'localhost APP_URL must never leak into canonical origin');
+      process.env.APP_URL = 'https://nexora-git-preview-abc.vercel.app';
+      assert.equal(resolveCanonicalOrigin(), CANONICAL_PRODUCTION_URL, 'Vercel preview APP_URL must never leak into canonical origin');
+      delete process.env.APP_URL;
+      assert.equal(resolveCanonicalOrigin(), CANONICAL_PRODUCTION_URL);
+    } finally {
+      if (prevAppUrl !== undefined) process.env.APP_URL = prevAppUrl;
+      else delete process.env.APP_URL;
+    }
+
+    const { createServerlessApp } = await import('../server/serverlessApp.ts');
+    const seoApp = createServerlessApp('VercelTest');
+    const seoServer = http.createServer(seoApp);
+    await new Promise<void>((resolve) => seoServer.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const seoPort = (seoServer.address() as { port: number }).port;
+      const seoOrigin = `http://127.0.0.1:${seoPort}`;
+
+      const sitemapRes = await fetch(`${seoOrigin}/sitemap.xml`);
+      assert.equal(sitemapRes.status, 200, '/sitemap.xml must return HTTP 200');
+      assert.ok((sitemapRes.headers.get('content-type') || '').includes('application/xml'));
+      const sitemapXml = await sitemapRes.text();
+      assert.ok(sitemapXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+      assert.ok(sitemapXml.includes('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'));
+      assert.ok(sitemapXml.includes('</urlset>'));
+
+      const locs = Array.from(sitemapXml.matchAll(/<loc>(.*?)<\/loc>/g)).map((m) => m[1]);
+      assert.ok(locs.length >= 8, `Expected public static + dynamic category/product/store URLs in sitemap, got ${locs.length}`);
+      assert.equal(new Set(locs).size, locs.length, 'Sitemap must not contain duplicate <loc> URLs');
+
+      for (const loc of locs) {
+        assert.ok(
+          loc.startsWith(`${CANONICAL_PRODUCTION_URL}/`),
+          `Every sitemap <loc> must be an absolute HTTPS canonical URL, got: ${loc}`
+        );
+        assert.ok(!/localhost|127\.0\.0\.1|\.run\.app|-git-/i.test(loc), `Disallowed preview/local URL in sitemap: ${loc}`);
+        assert.ok(
+          !/\/(admin|seller|checkout|cart|wishlist|account|login|register|forgot-password)\b/i.test(loc),
+          `Non-indexable private/auth URL must be excluded from sitemap: ${loc}`
+        );
+      }
+
+      assert.ok(locs.includes(`${CANONICAL_PRODUCTION_URL}/`), 'Homepage must be in sitemap');
+      assert.ok(locs.includes(`${CANONICAL_PRODUCTION_URL}/catalog`), 'Catalog page must be in sitemap');
+      assert.ok(locs.includes(`${CANONICAL_PRODUCTION_URL}/compare`), 'Compare page must be in sitemap');
+      assert.ok(locs.some((u) => u.startsWith(`${CANONICAL_PRODUCTION_URL}/category/`)), 'Visible categories must be in sitemap');
+      assert.ok(locs.some((u) => u.startsWith(`${CANONICAL_PRODUCTION_URL}/product/`)), 'Approved products must be in sitemap');
+      assert.ok(locs.some((u) => u.startsWith(`${CANONICAL_PRODUCTION_URL}/store/`)), 'Active stores must be in sitemap');
+
+      // Find a real seeded approved product/category/brand to verify dynamic SSR HTML & sitemap
+      const sampleProd = await db.get<{ name: string; slug: string; brand: string; category_slug: string }>(
+        `SELECT p.name, p.slug, p.brand, c.slug AS category_slug
+         FROM products p
+         JOIN categories c ON c.id = p.category_id
+         JOIN stores s ON s.id = p.store_id
+         WHERE p.status = 'approved' AND c.is_visible = 1 AND s.status = 'active' AND p.brand <> '' AND LOWER(p.brand) <> 'generic'
+         LIMIT 1`
+      );
+      assert.ok(sampleProd, 'Expected at least one seeded approved non-Generic product for SSR SEO tests');
+      assert.ok(
+        locs.includes(`${CANONICAL_PRODUCTION_URL}/brand/${encodeURIComponent(sampleProd.brand)}`),
+        'Approved non-Generic brand must appear in sitemap.xml'
+      );
+
+      // Verify SSR HTML for homepage
+      const homeRes = await fetch(`${seoOrigin}/`, { headers: { Accept: 'text/html' } });
+      assert.equal(homeRes.status, 200, 'Homepage SSR must return HTTP 200');
+      const homeHtml = await homeRes.text();
+      assert.ok(homeHtml.includes('<meta name="robots" content="index, follow" />'));
+      assert.ok(
+        homeHtml.includes('<meta name="google-site-verification" content="98b5tniFPFQAqwuPakgKydOEMr87i5Y1Nun7z7Z4OQI" />'),
+        'SSR homepage HTML must preserve exact google-site-verification meta tag'
+      );
+      assert.ok(homeHtml.includes(`<link rel="canonical" href="${CANONICAL_PRODUCTION_URL}/" />`));
+      assert.ok(homeHtml.includes('"@type":"Organization"') && homeHtml.includes('"@type":"WebSite"') && homeHtml.includes('"@type":"WebPage"'));
+      assert.ok(
+        homeHtml.includes('<noscript id="nexora-seo-noscript">') &&
+          homeHtml.includes(`/category/${encodeURIComponent(sampleProd.category_slug)}`) &&
+          homeHtml.includes('/catalog'),
+        'Homepage <noscript> must include real internal category/catalog links'
+      );
+
+      // Verify SSR HTML for product page + Product/Offer JSON-LD
+      const prodRes = await fetch(`${seoOrigin}/product/${encodeURIComponent(sampleProd.slug)}`, {
+        headers: { Accept: 'text/html' },
+      });
+      assert.equal(prodRes.status, 200);
+      const prodHtml = await prodRes.text();
+      assert.ok(prodHtml.includes('"@type":"Product"') && prodHtml.includes('"priceCurrency":"BDT"'));
+      assert.ok(prodHtml.includes('"itemCondition":"https://schema.org/NewCondition"'));
+      assert.ok(prodHtml.includes('"availability":"https://schema.org/'));
+      assert.ok(prodHtml.includes('<noscript id="nexora-seo-noscript">') && prodHtml.includes('৳'));
+
+      // Verify SSR HTML for category and brand pages + empty brand noindex
+      const catRes = await fetch(`${seoOrigin}/category/${encodeURIComponent(sampleProd.category_slug)}`, {
+        headers: { Accept: 'text/html' },
+      });
+      assert.equal(catRes.status, 200);
+      const catHtml = await catRes.text();
+      assert.ok(catHtml.includes('"@type":"BreadcrumbList"') && catHtml.includes('index, follow'));
+
+      const brandRes = await fetch(`${seoOrigin}/brand/${encodeURIComponent(sampleProd.brand)}`, {
+        headers: { Accept: 'text/html' },
+      });
+      assert.equal(brandRes.status, 200);
+      const brandHtml = await brandRes.text();
+      assert.ok(brandHtml.includes('"@type":"BreadcrumbList"') && brandHtml.includes('index, follow'));
+      assert.ok(brandHtml.includes(`/product/${encodeURIComponent(sampleProd.slug)}`));
+
+      const emptyBrandRes = await fetch(`${seoOrigin}/brand/nonexistent-brand-xyz`, {
+        headers: { Accept: 'text/html' },
+      });
+      assert.equal(emptyBrandRes.status, 200);
+      const emptyBrandHtml = await emptyBrandRes.text();
+      assert.ok(emptyBrandHtml.includes('<meta name="robots" content="noindex, follow" />'), 'Empty brand page must be noindex, follow');
+
+      // Verify search query catalog page is noindex, follow + XSS & $-token safe
+      const xssRes = await fetch(`${seoOrigin}/catalog?q=${encodeURIComponent('<script>alert(1)</script>$&')}`, {
+        headers: { Accept: 'text/html' },
+      });
+      assert.equal(xssRes.status, 200);
+      const xssHtml = await xssRes.text();
+      assert.ok(xssHtml.includes('<meta name="robots" content="noindex, follow" />'));
+      assert.ok(!xssHtml.includes('<script>alert(1)</script>'), 'Search query must never inject raw <script> tags into SSR HTML');
+      assert.ok(xssHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), 'Search query must be HTML-escaped in SSR HTML');
+      assert.ok(xssHtml.includes('\\u003cscript>alert(1)\\u003c/script>'), 'JSON-LD must escape < to \\u003c');
+      assert.ok(xssHtml.includes('$&amp;'), 'Dollar-ampersand must be preserved literally and not expanded by String.replace');
+
+      // Verify private routes return HTTP 200 with noindex, nofollow
+      for (const privRoute of ['/admin/dashboard', '/admin/login', '/seller', '/checkout', '/account', '/login']) {
+        const privRes = await fetch(`${seoOrigin}${privRoute}`, { headers: { Accept: 'text/html' } });
+        assert.equal(privRes.status, 200, `${privRoute} must return HTTP 200`);
+        const privHtml = await privRes.text();
+        assert.ok(
+          privHtml.includes('<meta name="robots" content="noindex, nofollow" />'),
+          `${privRoute} must include noindex, nofollow`
+        );
+      }
+
+      // Verify unknown routes and missing entities return genuine HTTP 404 + noindex, nofollow
+      for (const missingRoute of [
+        '/product/nonexistent-slug-xyz',
+        '/category/nonexistent-cat-xyz',
+        '/store/nonexistent-store-xyz',
+        '/unknown-page-404',
+      ]) {
+        const nfRes = await fetch(`${seoOrigin}${missingRoute}`, { headers: { Accept: 'text/html' } });
+        assert.equal(nfRes.status, 404, `${missingRoute} must return genuine HTTP 404`);
+        const nfHtml = await nfRes.text();
+        assert.ok(
+          nfHtml.includes('<meta name="robots" content="noindex, nofollow" />'),
+          `${missingRoute} must include noindex, nofollow`
+        );
+      }
+
+      // Verify JSON API mirror route /products still returns JSON when Accept is */*
+      const apiMirrorRes = await fetch(`${seoOrigin}/products`, { headers: { Accept: '*/*' } });
+      assert.ok(
+        (apiMirrorRes.headers.get('content-type') || '').includes('application/json'),
+        'GET /products with Accept: */* must continue returning JSON from apiRouter'
+      );
+
+      const robotsRes = await fetch(`${seoOrigin}/robots.txt`);
+      assert.equal(robotsRes.status, 200, '/robots.txt must return HTTP 200');
+      assert.ok((robotsRes.headers.get('content-type') || '').includes('text/plain'));
+      const robotsTxt = await robotsRes.text();
+      assert.ok(robotsTxt.includes(`Sitemap: ${CANONICAL_PRODUCTION_URL}/sitemap.xml`));
+      assert.ok(!robotsTxt.includes('Sitemap: /sitemap.xml'));
+      assert.equal(robotsTxt, buildRobotsTxt());
+      assert.ok((await buildSitemapXml()).includes('<loc>https://nexora-multi-vendor-marketplace-1-1.vercel.app/</loc>'));
+    } finally {
+      await new Promise<void>((resolve) => seoServer.close(() => resolve()));
+    }
+
+    assert.equal(fs.existsSync(path.join(ORIGINAL_CWD, 'public/sitemap.xml')), false, 'Static public/sitemap.xml must not shadow Vercel dynamic /sitemap.xml rewrite');
+    assert.equal(fs.existsSync(path.join(ORIGINAL_CWD, 'public/robots.txt')), false, 'Static public/robots.txt must not shadow Vercel dynamic /robots.txt rewrite');
+
+    const vercelConfig = JSON.parse(fs.readFileSync(path.join(ORIGINAL_CWD, 'vercel.json'), 'utf8')) as {
+      functions?: Record<string, { includeFiles?: string }>;
+      rewrites: Array<{ source: string; destination: string }>;
+    };
+    assert.equal(
+      vercelConfig.functions?.['api/index.ts']?.includeFiles,
+      'dist/index.html',
+      'vercel.json must bundle dist/index.html into api/index.ts for SSR SEO injection'
+    );
+    assert.ok(
+      vercelConfig.rewrites.some((r) => r.source === '/sitemap.xml' && r.destination === '/api/index'),
+      'vercel.json must rewrite /sitemap.xml to /api/index'
+    );
+    assert.ok(
+      vercelConfig.rewrites.some((r) => r.source === '/robots.txt' && r.destination === '/api/index'),
+      'vercel.json must rewrite /robots.txt to /api/index'
+    );
+
+    const indexHtml = fs.readFileSync(path.join(ORIGINAL_CWD, 'index.html'), 'utf8');
+    assert.ok(
+      indexHtml.includes('<meta name="google-site-verification" content="98b5tniFPFQAqwuPakgKydOEMr87i5Y1Nun7z7Z4OQI" />'),
+      'index.html must preserve exact Google Search Console verification meta tag'
+    );
+
+    pass('SSR SEO HTML injection, JSON-LD, brand routes, noindex/404, XSS escaping, sitemap.xml, robots.txt & Vercel config verified');
+
+    console.log(`\nALL ${passed} CHECKS ACROSS 15 INTEGRATION TEST SUITES PASSED CLEANLY.`);
   } finally {
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));

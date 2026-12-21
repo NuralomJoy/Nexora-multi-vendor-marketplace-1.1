@@ -937,7 +937,7 @@ export interface BootstrapData {
 
 export type AppView =
   | { name: 'home' }
-  | { name: 'catalog'; category?: string; query?: string; flag?: string; store?: string }
+  | { name: 'catalog'; category?: string; brand?: string; query?: string; flag?: string; store?: string }
   | { name: 'product'; slug: string }
   | { name: 'store'; slug: string }
   | { name: 'wishlist' }
@@ -949,4 +949,5 @@ export type AppView =
   | { name: 'seller' }
   | { name: 'admin' }
   | { name: 'compare' }
-  | { name: 'auth'; mode: AuthModalMode | 'forgot' };
+  | { name: 'auth'; mode: AuthModalMode | 'forgot' }
+  | { name: 'notfound' };

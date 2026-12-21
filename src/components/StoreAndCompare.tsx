@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, BadgeCheck, GitCompareArrows, Minus, Plus, ShoppingBag, Star, Store as StoreIcon, Truck, X } from 'lucide-react';
 import type { AppView, Product, Store } from '../types.ts';
-import { apiFetch, formatBDT, getEffectivePrice } from '../lib/api.ts';
+import { apiFetch, formatBDT, getEffectivePrice, spaLinkHandler } from '../lib/api.ts';
 import { type AppLanguage, getUiCopy } from '../lib/i18n.ts';
 import { realtimeClient } from '../lib/realtime.ts';
 import { ProductVisual } from './ProductVisual.tsx';
@@ -91,19 +91,19 @@ export const StorefrontView = React.memo(function StorefrontView({
           <div className="w-12 h-12 mx-auto rounded-2xl bg-[#EFF6FF] dark:bg-slate-800 text-[#1746A2] dark:text-blue-400 flex items-center justify-center">
             <StoreIcon className="w-6 h-6" />
           </div>
-          <h2 className="font-display font-bold text-xl text-[#0B1F3A] dark:text-white">
+          <h1 className="font-display font-bold text-xl text-[#0B1F3A] dark:text-white">
             {lang === 'bn' ? 'স্টোর পাওয়া যায়নি' : 'Storefront Not Found'}
-          </h2>
+          </h1>
           <p className="text-xs text-[#475467] dark:text-slate-400">
             {lang === 'bn' ? 'এই সেলার স্টোরটি বর্তমানে উপলব্ধ নেই।' : 'This seller storefront is currently unavailable.'}
           </p>
-          <button
-            type="button"
-            onClick={() => onNavigate({ name: 'catalog' })}
-            className="px-5 min-h-[40px] rounded-xl bg-[#1746A2] hover:bg-[#2563EB] text-white text-xs font-semibold cursor-pointer"
+          <a
+            href="/catalog"
+            onClick={spaLinkHandler(() => onNavigate({ name: 'catalog' }))}
+            className="px-5 min-h-[40px] rounded-xl bg-[#1746A2] hover:bg-[#2563EB] text-white text-xs font-semibold inline-flex items-center"
           >
             {ui.browseMarketplace}
-          </button>
+          </a>
         </div>
       </div>
     );
@@ -166,6 +166,7 @@ export const StorefrontView = React.memo(function StorefrontView({
               isWished={wishlistIds.has(p.id)}
               isCompared={compareIds.has(p.id)}
               onOpenProduct={handleOpenProduct}
+              onOpenBrand={(brand) => onNavigate({ name: 'catalog', brand })}
               onQuickView={onQuickView}
               onAddToCart={onAddToCart}
               onToggleWishlist={onToggleWishlist}
@@ -385,13 +386,13 @@ export function CompareView({
             </span>
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigate({ name: 'catalog' })}
-          className="text-xs font-semibold text-[#1746A2] dark:text-blue-400 hover:underline cursor-pointer"
+        <a
+          href="/catalog"
+          onClick={spaLinkHandler(() => onNavigate({ name: 'catalog' }))}
+          className="text-xs font-semibold text-[#1746A2] dark:text-blue-400 hover:underline"
         >
           {ui.browseMarketplace}
-        </button>
+        </a>
       </div>
 
       {items.length === 0 ? (

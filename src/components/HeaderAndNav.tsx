@@ -24,7 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AppView, AuthModalMode, Category, NavLinkConfig, Product, SiteSettings, User } from '../types.ts';
-import { apiFetch, formatBDT, getEffectivePrice } from '../lib/api.ts';
+import { apiFetch, formatBDT, getEffectivePrice, spaLinkHandler } from '../lib/api.ts';
 import { type AppLanguage, getUiCopy, localizeNavLabel } from '../lib/i18n.ts';
 import { CategoryIcon, ProductVisual } from './ProductVisual.tsx';
 
@@ -244,6 +244,17 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
     onNavigate({ name: 'catalog', query: q || undefined, category: selectedCat || undefined });
   };
 
+  const getNavHref = (link: NavLinkConfig): string => {
+    if (link.view === 'home') return '/';
+    if (link.view === 'catalog') return link.flag ? `/catalog?flag=${encodeURIComponent(link.flag)}` : '/catalog';
+    if (link.view === 'compare') return '/compare';
+    if (link.view === 'track') return '/track';
+    if (link.view === 'support') return '/support';
+    if (link.view === 'about') return '/about';
+    if (link.view === 'contact') return '/contact';
+    return '/';
+  };
+
   const navigateFromConfig = (link: NavLinkConfig) => {
     setMobileDrawerOpen(false);
     if (link.view === 'home') onNavigate({ name: 'home' });
@@ -293,37 +304,37 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
             </div>
 
             <div className="flex items-center gap-3 sm:gap-4 shrink-0 text-[11px] text-slate-200">
-              <button
-                type="button"
-                onClick={() => onNavigate({ name: 'account', tab: 'support' })}
-                className="hover:text-white transition-colors hidden sm:inline cursor-pointer"
+              <a
+                href="/support"
+                onClick={spaLinkHandler(() => onNavigate({ name: 'account', tab: 'support' }))}
+                className="hover:text-white transition-colors hidden sm:inline"
               >
                 {lang === 'bn' ? 'সহায়তা' : 'Help'}
-              </button>
+              </a>
               <span className="hidden sm:inline text-white/25" aria-hidden="true">|</span>
-              <button
-                type="button"
-                onClick={() => onNavigate({ name: 'account', tab: 'track' })}
-                className="hover:text-white transition-colors whitespace-nowrap cursor-pointer"
+              <a
+                href="/track"
+                onClick={spaLinkHandler(() => onNavigate({ name: 'account', tab: 'track' }))}
+                className="hover:text-white transition-colors whitespace-nowrap"
               >
                 {ui.trackOrder}
-              </button>
+              </a>
               <span className="hidden sm:inline text-white/25" aria-hidden="true">|</span>
-              <button
-                type="button"
-                onClick={() => onNavigate({ name: 'contact' })}
-                className="hover:text-white transition-colors hidden sm:inline cursor-pointer"
+              <a
+                href="/contact"
+                onClick={spaLinkHandler(() => onNavigate({ name: 'contact' }))}
+                className="hover:text-white transition-colors hidden sm:inline"
               >
                 {lang === 'bn' ? 'যোগাযোগ' : 'Contact'}
-              </button>
+              </a>
               <span className="hidden sm:inline text-white/25" aria-hidden="true">|</span>
-              <button
-                type="button"
-                onClick={() => {
+              <a
+                href={user?.role === 'admin' ? '/admin/dashboard' : '/admin/login'}
+                onClick={spaLinkHandler(() => {
                   if (user?.role === 'admin') onNavigate({ name: 'admin' });
                   else onOpenAuthModal('admin');
-                }}
-                className="inline-flex items-center gap-1 text-blue-200 hover:text-white font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                })}
+                className="inline-flex items-center gap-1 text-blue-200 hover:text-white font-semibold transition-colors whitespace-nowrap"
               >
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>
@@ -333,7 +344,7 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                       ? 'অ্যাডমিন লগইন'
                       : 'Admin Login'}
                 </span>
-              </button>
+              </a>
               <span className="inline-flex items-center gap-1.5 pl-1 border-l border-white/20">
                 <BangladeshFlag />
                 <span className="text-[10px] font-bold tracking-wider text-white hidden md:inline">BD</span>
@@ -374,10 +385,10 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => onNavigate({ name: 'home' })}
-              className="font-display font-extrabold text-lg sm:text-2xl tracking-tight text-[#071B42] dark:text-white whitespace-nowrap shrink-0 flex items-center gap-2 cursor-pointer"
+            <a
+              href="/"
+              onClick={spaLinkHandler(() => onNavigate({ name: 'home' }))}
+              className="font-display font-extrabold text-lg sm:text-2xl tracking-tight text-[#071B42] dark:text-white whitespace-nowrap shrink-0 flex items-center gap-2"
             >
               {settings?.site_logo_url && !logoError ? (
                 <img
@@ -393,7 +404,7 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                 <NexoraBrandMark size="sm" />
               )}
               <span>{siteName}</span>
-            </button>
+            </a>
           </div>
 
           {/* Search Bar + Live Suggestions */}
@@ -739,18 +750,18 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                             { label: localizeNavLabel('best', 'Best Sellers', lang), flag: 'best', icon: TrendingUp },
                             { label: localizeNavLabel('new', 'New Arrivals', lang), flag: 'new', icon: Sparkles },
                           ].map((col) => (
-                            <button
+                            <a
                               key={col.flag}
-                              type="button"
-                              onClick={() => {
+                              href={`/catalog?flag=${encodeURIComponent(col.flag)}`}
+                              onClick={spaLinkHandler(() => {
                                 setCatMenuOpen(false);
                                 onNavigate({ name: 'catalog', flag: col.flag });
-                              }}
-                              className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold text-[#17233C] dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800 hover:text-[#0755E9] flex items-center gap-2 transition-colors cursor-pointer"
+                              })}
+                              className="w-full px-2.5 py-2 rounded-xl text-left text-xs font-semibold text-[#17233C] dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800 hover:text-[#0755E9] flex items-center gap-2 transition-colors"
                             >
                               <col.icon className="w-3.5 h-3.5 text-[#0755E9] shrink-0" />
                               <span className="truncate">{col.label}</span>
-                            </button>
+                            </a>
                           ))}
 
                           {hasNestedChildren && (
@@ -759,15 +770,15 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                                 {ui.browseDepartments}
                               </p>
                               {parentCategories.map((pCat) => (
-                                <button
+                                <a
                                   key={pCat.id}
-                                  type="button"
+                                  href={`/category/${encodeURIComponent(pCat.slug)}`}
                                   onMouseEnter={() => setActiveParentId(pCat.id)}
-                                  onClick={() => {
+                                  onClick={spaLinkHandler(() => {
                                     setCatMenuOpen(false);
                                     onNavigate({ name: 'catalog', category: pCat.slug });
-                                  }}
-                                  className={`w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                  })}
+                                  className={`w-full px-2.5 py-2 rounded-xl text-left text-xs font-medium flex items-center justify-between gap-2 transition-colors ${
                                     activeMegaParent?.id === pCat.id
                                       ? 'bg-white dark:bg-slate-900 text-[#0755E9] dark:text-blue-400 font-semibold shadow-2xs'
                                       : 'text-[#17233C] dark:text-slate-200 hover:bg-white/80 dark:hover:bg-slate-800'
@@ -775,7 +786,7 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                                 >
                                   <span className="truncate">{pCat.name}</span>
                                   <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" />
-                                </button>
+                                </a>
                               ))}
                             </>
                           )}
@@ -786,21 +797,25 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                             <span className="font-display font-bold text-xs text-[#071B42] dark:text-white">
                               {hasNestedChildren && activeMegaParent ? activeMegaParent.name : ui.browseDepartments}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => {
+                            <a
+                              href={
+                                hasNestedChildren && activeMegaParent
+                                  ? `/category/${encodeURIComponent(activeMegaParent.slug)}`
+                                  : '/catalog'
+                              }
+                              onClick={spaLinkHandler(() => {
                                 setCatMenuOpen(false);
                                 onNavigate(
                                   hasNestedChildren && activeMegaParent
                                     ? { name: 'catalog', category: activeMegaParent.slug }
                                     : { name: 'catalog' }
                                 );
-                              }}
-                              className="text-xs font-semibold text-[#0755E9] dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                              })}
+                              className="text-xs font-semibold text-[#0755E9] dark:text-blue-400 hover:underline inline-flex items-center gap-1"
                             >
                               <span>{ui.viewAll}</span>
                               <ArrowRight className="w-3 h-3" />
-                            </button>
+                            </a>
                           </div>
 
                           <div className="grid grid-cols-2 gap-1.5">
@@ -808,14 +823,14 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                               ? childrenByParent.get(activeMegaParent.id)!
                               : categories
                             ).map((cat) => (
-                              <button
+                              <a
                                 key={cat.id}
-                                type="button"
-                                onClick={() => {
+                                href={`/category/${encodeURIComponent(cat.slug)}`}
+                                onClick={spaLinkHandler(() => {
                                   setCatMenuOpen(false);
                                   onNavigate({ name: 'catalog', category: cat.slug });
-                                }}
-                                className="px-2.5 py-2 rounded-xl text-left hover:bg-[#EAF2FF] dark:hover:bg-slate-800 flex items-center justify-between gap-2 text-xs text-[#17233C] dark:text-slate-200 hover:text-[#0755E9] dark:hover:text-blue-400 transition-colors cursor-pointer"
+                                })}
+                                className="px-2.5 py-2 rounded-xl text-left hover:bg-[#EAF2FF] dark:hover:bg-slate-800 flex items-center justify-between gap-2 text-xs text-[#17233C] dark:text-slate-200 hover:text-[#0755E9] dark:hover:text-blue-400 transition-colors"
                               >
                                 <span className="flex items-center gap-2 min-w-0">
                                   <span className="w-6 h-6 rounded-lg bg-[#EAF2FF] dark:bg-slate-800 text-[#0755E9] dark:text-blue-400 flex items-center justify-center shrink-0">
@@ -824,7 +839,7 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                                   <span className="truncate font-medium">{cat.name}</span>
                                 </span>
                                 <span className="text-[11px] text-[#64748B] tabular-nums shrink-0">{cat.product_count}</span>
-                              </button>
+                              </a>
                             ))}
                           </div>
                         </div>
@@ -837,11 +852,11 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                     {navLinks.map((link) => {
                       const active = isLinkActive(link);
                       return (
-                        <button
+                        <a
                           key={link.id}
-                          type="button"
-                          onClick={() => navigateFromConfig(link)}
-                          className={`relative py-3 whitespace-nowrap shrink-0 hover:text-[#0755E9] dark:hover:text-blue-400 transition-colors cursor-pointer ${
+                          href={getNavHref(link)}
+                          onClick={spaLinkHandler(() => navigateFromConfig(link))}
+                          className={`relative py-3 whitespace-nowrap shrink-0 hover:text-[#0755E9] dark:hover:text-blue-400 transition-colors ${
                             active
                               ? 'text-[#0755E9] dark:text-blue-400 font-semibold'
                               : 'text-[#17233C] dark:text-slate-200'
@@ -855,7 +870,7 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                               aria-hidden="true"
                             />
                           )}
-                        </button>
+                        </a>
                       );
                     })}
                   </div>
@@ -864,13 +879,13 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                 {/* Right Merchant / Utility Shortcuts */}
                 <div className="flex items-center gap-4 text-xs text-[#64748B] dark:text-slate-300 shrink-0">
                   {firstStoreSlug && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigate({ name: 'store', slug: firstStoreSlug })}
-                      className="hover:text-[#0755E9] dark:hover:text-blue-400 font-medium whitespace-nowrap cursor-pointer hidden xl:inline"
+                    <a
+                      href={`/store/${encodeURIComponent(firstStoreSlug)}`}
+                      onClick={spaLinkHandler(() => onNavigate({ name: 'store', slug: firstStoreSlug }))}
+                      className="hover:text-[#0755E9] dark:hover:text-blue-400 font-medium whitespace-nowrap hidden xl:inline"
                     >
                       {ui.stores}
-                    </button>
+                    </a>
                   )}
                   {headerCfg.show_seller_cta !== false && sellerRegEnabled && user?.role !== 'seller' && (
                     <button
@@ -899,16 +914,16 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
             >
               <div className="w-full px-3 h-10 flex items-center gap-4 overflow-x-auto no-scrollbar text-xs font-medium text-[#64748B] dark:text-slate-300">
                 {navLinks.map((link) => (
-                  <button
+                  <a
                     key={link.id}
-                    type="button"
-                    onClick={() => navigateFromConfig(link)}
-                    className={`whitespace-nowrap shrink-0 cursor-pointer py-1 ${
+                    href={getNavHref(link)}
+                    onClick={spaLinkHandler(() => navigateFromConfig(link))}
+                    className={`whitespace-nowrap shrink-0 py-1 ${
                       isLinkActive(link) ? 'text-[#0755E9] dark:text-blue-400 font-semibold' : ''
                     }`}
                   >
                     {getLinkDisplayLabel(link)}
-                  </button>
+                  </a>
                 ))}
                 {headerCfg.show_seller_cta !== false && sellerRegEnabled && (
                   <button
@@ -989,14 +1004,14 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   {navLinks.map((link) => (
-                    <button
+                    <a
                       key={link.id}
-                      type="button"
-                      onClick={() => navigateFromConfig(link)}
-                      className="px-3 min-h-[42px] rounded-xl bg-[#F7F9FD] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#17233C] dark:text-slate-100 text-left truncate cursor-pointer"
+                      href={getNavHref(link)}
+                      onClick={spaLinkHandler(() => navigateFromConfig(link))}
+                      className="px-3 min-h-[42px] rounded-xl bg-[#F7F9FD] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#17233C] dark:text-slate-100 flex items-center truncate"
                     >
                       {getLinkDisplayLabel(link)}
-                    </button>
+                    </a>
                   ))}
                 </div>
               </div>
@@ -1007,21 +1022,21 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                 </p>
                 <div className="space-y-1">
                   {categories.map((cat) => (
-                    <button
+                    <a
                       key={cat.id}
-                      type="button"
-                      onClick={() => {
+                      href={`/category/${encodeURIComponent(cat.slug)}`}
+                      onClick={spaLinkHandler(() => {
                         setMobileDrawerOpen(false);
                         onNavigate({ name: 'catalog', category: cat.slug });
-                      }}
-                      className="w-full px-3 min-h-[42px] rounded-xl hover:bg-[#EAF2FF] dark:hover:bg-slate-800 flex items-center justify-between gap-2 text-xs text-[#17233C] dark:text-slate-200 cursor-pointer"
+                      })}
+                      className="w-full px-3 min-h-[42px] rounded-xl hover:bg-[#EAF2FF] dark:hover:bg-slate-800 flex items-center justify-between gap-2 text-xs text-[#17233C] dark:text-slate-200"
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
                         <CategoryIcon name={cat.icon_name || 'Package'} className="w-4 h-4 text-[#0755E9] dark:text-blue-400 shrink-0" />
                         <span className="truncate font-medium">{cat.name}</span>
                       </span>
                       <span className="text-[11px] text-[#64748B] tabular-nums">{cat.product_count}</span>
-                    </button>
+                    </a>
                   ))}
                 </div>
               </div>
@@ -1079,9 +1094,9 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-[#E4E7EC] dark:border-slate-800 grid grid-cols-5 h-14"
       >
-        <button
-          type="button"
-          onClick={() => onNavigate({ name: 'home' })}
+        <a
+          href="/"
+          onClick={spaLinkHandler(() => onNavigate({ name: 'home' }))}
           className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium min-h-[44px] border-t-2 transition-colors ${
             currentView.name === 'home'
               ? 'border-[#0755E9] text-[#0755E9] dark:text-blue-400'
@@ -1090,10 +1105,10 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
         >
           <Home className="w-4 h-4" aria-hidden="true" />
           <span>{ui.home}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate({ name: 'catalog' })}
+        </a>
+        <a
+          href="/catalog"
+          onClick={spaLinkHandler(() => onNavigate({ name: 'catalog' }))}
           className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium min-h-[44px] border-t-2 transition-colors ${
             currentView.name === 'catalog'
               ? 'border-[#0755E9] text-[#0755E9] dark:text-blue-400'
@@ -1102,10 +1117,10 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
         >
           <Grid2x2 className="w-4 h-4" aria-hidden="true" />
           <span>{ui.categories}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate({ name: 'wishlist' })}
+        </a>
+        <a
+          href="/wishlist"
+          onClick={spaLinkHandler(() => onNavigate({ name: 'wishlist' }))}
           className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium min-h-[44px] border-t-2 transition-colors relative ${
             currentView.name === 'wishlist' || (currentView.name === 'account' && currentView.tab === 'wishlist')
               ? 'border-[#0755E9] text-[#0755E9] dark:text-blue-400'
@@ -1114,10 +1129,10 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
         >
           <Heart className="w-4 h-4" aria-hidden="true" />
           <span>{ui.wishlist}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate({ name: 'cart' })}
+        </a>
+        <a
+          href="/cart"
+          onClick={spaLinkHandler(() => onNavigate({ name: 'cart' }))}
           className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium min-h-[44px] border-t-2 transition-colors relative ${
             currentView.name === 'cart'
               ? 'border-[#0755E9] text-[#0755E9] dark:text-blue-400'
@@ -1126,7 +1141,7 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
         >
           <ShoppingCart className="w-4 h-4" aria-hidden="true" />
           <span>{ui.cart} ({cartCount})</span>
-        </button>
+        </a>
         <button
           type="button"
           onClick={() => (user ? onNavigate({ name: 'account', tab: 'profile' }) : onOpenAuthModal('login'))}

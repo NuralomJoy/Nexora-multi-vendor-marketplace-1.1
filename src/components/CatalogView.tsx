@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AppView, Category, Product } from '../types.ts';
-import { apiFetch, formatBDT } from '../lib/api.ts';
+import { apiFetch, formatBDT, spaLinkHandler } from '../lib/api.ts';
 import { type AppLanguage, getUiCopy, localizeSectionTitle } from '../lib/i18n.ts';
 import { realtimeClient } from '../lib/realtime.ts';
 import { ProductCard } from './ProductCard.tsx';
@@ -24,6 +24,7 @@ import nexoraTechPromo from '../assets/images/nexora_tech_promo_1797777071859.jp
 interface CatalogViewProps {
   categories: Category[];
   initialCategory?: string;
+  initialBrand?: string;
   initialQuery?: string;
   initialFlag?: string;
   initialStore?: string;
@@ -53,6 +54,7 @@ interface SellerFacet {
 export function CatalogView({
   categories,
   initialCategory = '',
+  initialBrand = '',
   initialQuery = '',
   initialFlag = '',
   initialStore = '',
@@ -71,7 +73,7 @@ export function CatalogView({
   const [subcategory, setSubcategory] = useState('');
   const [query, setQuery] = useState(initialQuery);
   const [flag, setFlag] = useState(initialFlag);
-  const [selectedBrands, setSelectedBrands] = useState<string[]>([]);
+  const [selectedBrands, setSelectedBrands] = useState<string[]>(() => (initialBrand ? [initialBrand] : []));
   const [sellerSlug, setSellerSlug] = useState(initialStore);
   const [minPrice, setMinPrice] = useState('');
   const [maxPrice, setMaxPrice] = useState('');
@@ -100,7 +102,7 @@ export function CatalogView({
     setSubcategory('');
     setQuery(initialQuery);
     setFlag(initialFlag);
-    setSelectedBrands([]);
+    setSelectedBrands(initialBrand ? [initialBrand] : []);
     setSellerSlug(initialStore);
     setMinPrice('');
     setMaxPrice('');
@@ -111,7 +113,7 @@ export function CatalogView({
     setCondition('');
     setSort('recommended');
     setPage(1);
-  }, [initialCategory, initialQuery, initialFlag, initialStore]);
+  }, [initialCategory, initialBrand, initialQuery, initialFlag, initialStore]);
 
   const buildCatalogQuery = useCallback(() => {
     const params = new URLSearchParams();
@@ -297,6 +299,13 @@ export function CatalogView({
     (slug: string) => onNavigate({ name: 'product', slug }),
     [onNavigate]
   );
+
+  const handleOpenBrand = useCallback(
+    (brand: string) => onNavigate({ name: 'catalog', brand }),
+    [onNavigate]
+  );
+
+  const singleBrand = selectedBrands.length === 1 ? selectedBrands[0] : '';
 
   const visibleSideCategories = showAllSideCats ? categories : categories.slice(0, 10);
 
@@ -577,6 +586,10 @@ export function CatalogView({
 
   const headingTitle = activeCategory
     ? activeCategory.name
+    : singleBrand && !query && !flag
+    ? lang === 'bn'
+      ? `${singleBrand} পণ্যসমূহ`
+      : `${singleBrand} Products in Bangladesh`
     : flag
     ? localizeSectionTitle(flag === 'flash' ? 'flash_sale' : flag === 'best' ? 'best_sellers' : flag, flag.toUpperCase(), lang)
     : query
@@ -585,7 +598,11 @@ export function CatalogView({
 
   const headingSubtitle =
     activeCategory?.description ||
-    (lang === 'bn'
+    (singleBrand && !query && !flag
+      ? lang === 'bn'
+        ? `বাংলাদেশে যাচাইকৃত সেলারদের কাছ থেকে ${singleBrand} ব্র্যান্ডের পণ্য কিনুন স্বচ্ছ BDT মূল্যে।`
+        : `Shop authentic ${singleBrand} products from verified sellers across Bangladesh at transparent BDT prices.`
+      : lang === 'bn'
       ? 'সেরা মানের পণ্য ও যাচাইকৃত বিক্রেতাদের থেকে সাশ্রয়ী ৳ মূল্যে কিনুন।'
       : 'Discover quality products from verified Bangladesh merchants at transparent BDT prices.');
 
@@ -614,26 +631,38 @@ export function CatalogView({
                 <span>{ui.back}</span>
               </button>
             )}
-            <button type="button" onClick={() => onNavigate({ name: 'home' })} className="hover:text-[#0755E9] cursor-pointer">
+            <a
+              href="/"
+              onClick={spaLinkHandler(() => onNavigate({ name: 'home' }))}
+              className="hover:text-[#0755E9]"
+            >
               {ui.home}
-            </button>
+            </a>
             <ChevronRight className="w-3.5 h-3.5 opacity-60" />
-            <button
-              type="button"
-              onClick={() => {
+            <a
+              href="/catalog"
+              onClick={spaLinkHandler(() => {
                 setCategorySlug('');
                 setSubcategory('');
+                setSelectedBrands([]);
                 setFlag('');
                 setPage(1);
-              }}
-              className="hover:text-[#0755E9] cursor-pointer"
+                onNavigate({ name: 'catalog' });
+              })}
+              className="hover:text-[#0755E9]"
             >
               {ui.categories}
-            </button>
+            </a>
             {activeCategory && (
               <>
                 <ChevronRight className="w-3.5 h-3.5 opacity-60" />
                 <span className="font-semibold text-[#17233C] dark:text-white">{activeCategory.name}</span>
+              </>
+            )}
+            {singleBrand && !activeCategory && (
+              <>
+                <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+                <span className="font-semibold text-[#17233C] dark:text-white">{singleBrand}</span>
               </>
             )}
             {subcategory && (
@@ -856,6 +885,7 @@ export function CatalogView({
                   isWished={wishlistIds.has(p.id)}
                   isCompared={compareIds.has(p.id)}
                   onOpenProduct={handleOpenProduct}
+                  onOpenBrand={handleOpenBrand}
                   onQuickView={onQuickView}
                   onAddToCart={onAddToCart}
                   onToggleWishlist={onToggleWishlist}

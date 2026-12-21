@@ -1,5 +1,4 @@
 import React from 'react';
-import { motion, useReducedMotion } from 'framer-motion';
 
 interface BrandLockupProps {
   subtitle?: string;
@@ -124,18 +123,14 @@ export function NexoraAuthBrandLockup({
 }
 
 export function CustomerLoginIllustration({ compact = false }: { compact?: boolean }) {
-  const reduced = useReducedMotion();
-
   return (
     <div className={`relative mx-auto select-none ${compact ? 'w-36 h-28' : 'w-60 h-48 sm:w-64 sm:h-52'}`}>
       {/* Ambient soft floor glow */}
       <div className="absolute bottom-2 left-1/2 -translate-x-1/2 w-40 h-5 rounded-full bg-[#061B59]/45 blur-md" aria-hidden="true" />
 
       {/* Floating heart message bubble */}
-      <motion.div
-        animate={reduced ? undefined : { y: [0, -7, 0], rotate: [-2, 2, -2] }}
-        transition={{ duration: 3.6, repeat: Infinity, ease: 'easeInOut' }}
-        className={`absolute ${compact ? 'right-1 top-1 w-10 h-10' : 'right-4 top-2 w-14 h-14'} z-20`}
+      <div
+        className={`animate-nx-float-alt absolute ${compact ? 'right-1 top-1 w-10 h-10' : 'right-4 top-2 w-14 h-14'} z-20`}
       >
         <svg viewBox="0 0 64 64" className="w-full h-full drop-shadow-[0_12px_20px_rgba(6,27,89,0.45)]" aria-hidden="true">
           <defs>
@@ -155,27 +150,21 @@ export function CustomerLoginIllustration({ compact = false }: { compact?: boole
             fill="#FFFFFF"
           />
         </svg>
-      </motion.div>
+      </div>
 
       {/* Floating spark pill */}
-      <motion.div
-        animate={reduced ? undefined : { y: [0, 5, 0], x: [0, -3, 0] }}
-        transition={{ duration: 4.2, repeat: Infinity, ease: 'easeInOut' }}
-        className={`absolute ${compact ? 'left-1 top-3 w-7 h-7' : 'left-3 top-6 w-10 h-10'} z-10`}
+      <div
+        className={`animate-nx-float absolute ${compact ? 'left-1 top-3 w-7 h-7' : 'left-3 top-6 w-10 h-10'} z-10`}
       >
         <svg viewBox="0 0 40 40" className="w-full h-full drop-shadow-md" aria-hidden="true">
           <rect x="6" y="10" width="28" height="22" rx="6" fill="#93C5FD" fillOpacity="0.28" stroke="#DBEAFE" strokeOpacity="0.65" strokeWidth="1.5" />
           <path d="M14 10V8C14 5.8 16.2 4 19 4H21C23.8 4 26 5.8 26 8V10" fill="none" stroke="#DBEAFE" strokeWidth="2" />
           <circle cx="20" cy="21" r="3.5" fill="#FFFFFF" fillOpacity="0.9" />
         </svg>
-      </motion.div>
+      </div>
 
       {/* Main 3D Shopping Cart + Bags */}
-      <motion.div
-        animate={reduced ? undefined : { y: [0, -6, 0], rotate: [-0.6, 0.6, -0.6] }}
-        transition={{ duration: 4.6, repeat: Infinity, ease: 'easeInOut' }}
-        className="relative w-full h-full flex items-center justify-center"
-      >
+      <div className="animate-nx-float relative w-full h-full flex items-center justify-center">
         <svg viewBox="0 0 240 200" className="w-full h-full drop-shadow-[0_18px_28px_rgba(6,27,89,0.5)]" aria-hidden="true">
           <defs>
             <linearGradient id="cartBag1" x1="0" y1="0" x2="1" y2="1">
@@ -236,23 +225,17 @@ export function CustomerLoginIllustration({ compact = false }: { compact?: boole
           <circle cx="164" cy="156" r="14" fill="#061B59" stroke="#FFFFFF" strokeWidth="4.5" />
           <circle cx="164" cy="156" r="4.5" fill="#93C5FD" />
         </svg>
-      </motion.div>
+      </div>
     </div>
   );
 }
 
 export function CustomerRegisterIllustration({ compact = false }: { compact?: boolean }) {
-  const reduced = useReducedMotion();
-
   return (
     <div className={`relative mx-auto select-none ${compact ? 'w-32 h-28' : 'w-56 h-48 sm:w-60 sm:h-52'}`}>
       <div className="absolute bottom-2 left-1/2 -translate-x-1/2 w-36 h-5 rounded-full bg-[#061B59]/45 blur-md" aria-hidden="true" />
 
-      <motion.div
-        animate={reduced ? undefined : { y: [0, -8, 0], rotate: [-1.2, 1.2, -1.2] }}
-        transition={{ duration: 4.1, repeat: Infinity, ease: 'easeInOut' }}
-        className="w-full h-full flex items-center justify-center"
-      >
+      <div className="animate-nx-float-alt w-full h-full flex items-center justify-center">
         <svg viewBox="0 0 220 200" className="w-full h-full drop-shadow-[0_18px_28px_rgba(6,27,89,0.5)]" aria-hidden="true">
           <defs>
             <linearGradient id="giftLeft" x1="0" y1="0" x2="1" y2="1">
@@ -270,16 +253,12 @@ export function CustomerRegisterIllustration({ compact = false }: { compact?: bo
           </defs>
 
           {/* Celebratory burst strokes matching reference */}
-          <motion.g
-            animate={reduced ? undefined : { opacity: [0.65, 1, 0.65], scale: [0.96, 1.04, 0.96] }}
-            transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
-            style={{ transformOrigin: '110px 44px' }}
-          >
+          <g className="animate-pulse">
             <line x1="42" y1="54" x2="58" y2="62" stroke="#FFFFFF" strokeWidth="4.5" strokeLinecap="round" />
             <line x1="36" y1="74" x2="54" y2="75" stroke="#BAE6FD" strokeWidth="4" strokeLinecap="round" />
             <line x1="178" y1="54" x2="162" y2="62" stroke="#FFFFFF" strokeWidth="4.5" strokeLinecap="round" />
             <line x1="184" y1="74" x2="166" y2="75" stroke="#BAE6FD" strokeWidth="4" strokeLinecap="round" />
-          </motion.g>
+          </g>
 
           {/* Gift Box Base */}
           <polygon points="48,92 110,118 110,174 48,146" fill="url(#giftLeft)" />
@@ -305,23 +284,17 @@ export function CustomerRegisterIllustration({ compact = false }: { compact?: bo
           <path d="M110 66C125 45 147 43 148 57C149 68 128 71 110 66Z" fill="#0875FF" stroke="#BFDBFE" strokeWidth="1.5" />
           <circle cx="110" cy="66" r="8.5" fill="#60A5FA" stroke="#FFFFFF" strokeWidth="2" />
         </svg>
-      </motion.div>
+      </div>
     </div>
   );
 }
 
 export function SellerGrowthIllustration({ compact = false }: { compact?: boolean }) {
-  const reduced = useReducedMotion();
-
   return (
     <div className={`relative mx-auto select-none ${compact ? 'w-32 h-24' : 'w-56 h-44 sm:w-60 sm:h-48'}`}>
       <div className="absolute bottom-2 left-1/2 -translate-x-1/2 w-40 h-5 rounded-full bg-[#061B59]/45 blur-md" aria-hidden="true" />
 
-      <motion.div
-        animate={reduced ? undefined : { y: [0, -6, 0] }}
-        transition={{ duration: 4.3, repeat: Infinity, ease: 'easeInOut' }}
-        className="w-full h-full flex items-center justify-center"
-      >
+      <div className="animate-nx-float w-full h-full flex items-center justify-center">
         <svg viewBox="0 0 220 180" className="w-full h-full drop-shadow-[0_18px_28px_rgba(6,27,89,0.45)]" aria-hidden="true">
           <defs>
             <linearGradient id="barGrad" x1="0" y1="0" x2="0" y2="1">
@@ -342,10 +315,7 @@ export function SellerGrowthIllustration({ compact = false }: { compact?: boolea
           <rect x="152" y="54" width="26" height="104" rx="6" fill="url(#barGrad)" stroke="#FFFFFF" strokeWidth="1.6" />
 
           {/* Smooth Ascending Arrow */}
-          <motion.g
-            animate={reduced ? undefined : { y: [0, -4, 0], x: [0, 2, 0] }}
-            transition={{ duration: 3.2, repeat: Infinity, ease: 'easeInOut' }}
-          >
+          <g>
             <path
               d="M36 102L78 82L108 90L166 30"
               fill="none"
@@ -355,25 +325,19 @@ export function SellerGrowthIllustration({ compact = false }: { compact?: boolea
               strokeLinejoin="round"
             />
             <polygon points="150,24 176,20 172,46" fill="#FFFFFF" />
-          </motion.g>
+          </g>
         </svg>
-      </motion.div>
+      </div>
     </div>
   );
 }
 
 export function AdminSecurityIllustration({ compact = false }: { compact?: boolean }) {
-  const reduced = useReducedMotion();
-
   return (
     <div className={`relative mx-auto select-none ${compact ? 'w-36 h-26' : 'w-60 h-44 sm:w-64 sm:h-48'}`}>
       <div className="absolute bottom-1 left-1/2 -translate-x-1/2 w-44 h-5 rounded-full bg-[#061B59]/55 blur-md" aria-hidden="true" />
 
-      <motion.div
-        animate={reduced ? undefined : { y: [0, -6, 0] }}
-        transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
-        className="w-full h-full flex items-center justify-center"
-      >
+      <div className="animate-nx-float w-full h-full flex items-center justify-center">
         <svg viewBox="0 0 240 185" className="w-full h-full drop-shadow-[0_20px_30px_rgba(6,27,89,0.5)]" aria-hidden="true">
           <defs>
             <linearGradient id="laptopScreen" x1="0" y1="0" x2="1" y2="1">
@@ -387,24 +351,22 @@ export function AdminSecurityIllustration({ compact = false }: { compact?: boole
           </defs>
 
           {/* Subtle rotating gears behind laptop */}
-          <motion.g
-            animate={reduced ? undefined : { rotate: 360 }}
-            transition={{ duration: 24, repeat: Infinity, ease: 'linear' }}
-            style={{ transformOrigin: '60px 66px' }}
+          <g
+            className="animate-nx-spin-slow"
+            style={{ transformOrigin: '60px 66px', transformBox: 'view-box' }}
             opacity="0.35"
           >
             <circle cx="60" cy="66" r="18" fill="none" stroke="#93C5FD" strokeWidth="6" strokeDasharray="7 5" />
             <circle cx="60" cy="66" r="7" fill="#60A5FA" />
-          </motion.g>
-          <motion.g
-            animate={reduced ? undefined : { rotate: -360 }}
-            transition={{ duration: 18, repeat: Infinity, ease: 'linear' }}
-            style={{ transformOrigin: '188px 86px' }}
+          </g>
+          <g
+            className="animate-nx-spin-reverse-slow"
+            style={{ transformOrigin: '188px 86px', transformBox: 'view-box' }}
             opacity="0.32"
           >
             <circle cx="188" cy="86" r="14" fill="none" stroke="#93C5FD" strokeWidth="5" strokeDasharray="6 4" />
             <circle cx="188" cy="86" r="5.5" fill="#60A5FA" />
-          </motion.g>
+          </g>
 
           {/* Laptop Screen Lid */}
           <polygon points="64,34 176,20 184,114 72,128" rx="10" fill="#CBD5E1" stroke="#FFFFFF" strokeWidth="2.5" />
@@ -429,7 +391,7 @@ export function AdminSecurityIllustration({ compact = false }: { compact?: boole
           <polygon points="95,134 174,123 185,137 104,148" fill="#CBD5E1" />
           <polygon points="134,149 162,144 167,151 139,156" fill="#94A3B8" />
         </svg>
-      </motion.div>
+      </div>
     </div>
   );
 }

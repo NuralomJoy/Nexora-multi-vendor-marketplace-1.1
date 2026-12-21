@@ -1,7 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GitCompareArrows, Info, Wrench, X } from 'lucide-react';
 import type { AppView, AuthModalMode, BootstrapData, CartItem, Product, User } from './types.ts';
-import { apiFetch, getAuthToken, getEffectivePrice, setAuthToken } from './lib/api.ts';
+import { apiFetch, getAuthToken, getEffectivePrice, setAuthToken, spaLinkHandler } from './lib/api.ts';
 import { type AppLanguage, getUiCopy, resolveLanguage } from './lib/i18n.ts';
 import { realtimeClient } from './lib/realtime.ts';
 import { HeaderAndNav } from './components/HeaderAndNav.tsx';
@@ -45,19 +45,70 @@ function RouteFallback() {
   );
 }
 
+function NotFoundView({
+  lang,
+  onNavigate,
+}: {
+  lang: AppLanguage;
+  onNavigate: (view: AppView) => void;
+}) {
+  const isBn = lang === 'bn';
+  return (
+    <div className="max-w-[1320px] mx-auto px-4 lg:px-6 py-16 sm:py-24">
+      <div className="max-w-lg mx-auto bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-3xl p-8 sm:p-10 text-center space-y-4 shadow-sm">
+        <p className="font-mono text-xs font-bold tracking-widest uppercase text-[#0755E9] dark:text-blue-400">
+          HTTP 404
+        </p>
+        <h1 className="font-display font-extrabold text-2xl sm:text-3xl text-[#071B42] dark:text-white tracking-tight">
+          {isBn ? 'পেজটি পাওয়া যায়নি (404)' : 'Page Not Found (404)'}
+        </h1>
+        <p className="text-sm text-[#475467] dark:text-slate-400 leading-relaxed">
+          {isBn
+            ? 'আপনি যে ঠিকানাটি খুঁজছেন তা সরানো হয়েছে বা বর্তমানে অনুপলব্ধ।'
+            : 'The page you requested does not exist or may have been moved.'}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <a
+            href="/"
+            onClick={spaLinkHandler(() => onNavigate({ name: 'home' }))}
+            className="px-6 min-h-[42px] rounded-xl bg-[#0755E9] hover:bg-[#0645C4] text-white text-xs sm:text-sm font-semibold inline-flex items-center transition-colors"
+          >
+            {isBn ? 'হোমপেজে ফিরুন' : 'Back to Home'}
+          </a>
+          <a
+            href="/catalog"
+            onClick={spaLinkHandler(() => onNavigate({ name: 'catalog' }))}
+            className="px-6 min-h-[42px] rounded-xl border border-[#DCE5F5] dark:border-slate-700 bg-[#F7F9FD] dark:bg-slate-800 hover:border-[#0755E9] text-[#17233C] dark:text-slate-100 text-xs sm:text-sm font-semibold inline-flex items-center transition-colors"
+          >
+            {isBn ? 'পণ্য ব্রাউজ করুন' : 'Browse Catalog'}
+          </a>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function parseLocationToView(): AppView {
   try {
     const rawPath = window.location.pathname || '/';
     const pathname = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') || '/' : rawPath;
     const search = new URLSearchParams(window.location.search);
+    if (pathname === '/' || pathname === '/index.html') return { name: 'home' };
     if (pathname.startsWith('/category/')) {
       const cat = decodeURIComponent(pathname.replace('/category/', '').split('/')[0] || '');
-      return { name: 'catalog', category: cat || undefined };
+      if (cat) return { name: 'catalog', category: cat };
+      return { name: 'notfound' };
+    }
+    if (pathname.startsWith('/brand/')) {
+      const brand = decodeURIComponent(pathname.replace('/brand/', '').split('/')[0] || '').trim();
+      if (brand) return { name: 'catalog', brand };
+      return { name: 'notfound' };
     }
     if (pathname === '/catalog' || pathname === '/products') {
       return {
         name: 'catalog',
         category: search.get('category') || undefined,
+        brand: search.get('brand') || undefined,
         query: search.get('q') || undefined,
         flag: (search.get('flag') as 'flash' | 'trending' | 'best' | 'new' | 'special' | null) || undefined,
         store: search.get('store') || undefined,
@@ -66,10 +117,12 @@ function parseLocationToView(): AppView {
     if (pathname.startsWith('/product/')) {
       const slug = decodeURIComponent(pathname.replace('/product/', '').split('/')[0] || '');
       if (slug) return { name: 'product', slug };
+      return { name: 'notfound' };
     }
     if (pathname.startsWith('/store/')) {
       const slug = decodeURIComponent(pathname.replace('/store/', '').split('/')[0] || '');
       if (slug) return { name: 'store', slug };
+      return { name: 'notfound' };
     }
     if (pathname === '/wishlist') return { name: 'wishlist' };
     if (pathname === '/cart') return { name: 'cart' };
@@ -101,10 +154,10 @@ function parseLocationToView(): AppView {
     if (pathname === '/seller-apply' || pathname === '/apply-seller') return { name: 'auth', mode: 'register-seller' };
     if (pathname === '/admin-login' || pathname === '/admin/login') return { name: 'auth', mode: 'admin' };
     if (pathname === '/forgot-password') return { name: 'auth', mode: 'forgot' };
+    return { name: 'notfound' };
   } catch {
-    // fallback home
+    return { name: 'home' };
   }
-  return { name: 'home' };
 }
 
 function viewToPath(v: AppView): string {
@@ -112,11 +165,15 @@ function viewToPath(v: AppView): string {
     case 'home':
       return '/';
     case 'catalog': {
-      if (v.category && !v.query && !v.flag && !v.store) {
+      if (v.category && !v.brand && !v.query && !v.flag && !v.store) {
         return `/category/${encodeURIComponent(v.category)}`;
+      }
+      if (v.brand && !v.category && !v.query && !v.flag && !v.store) {
+        return `/brand/${encodeURIComponent(v.brand)}`;
       }
       const sp = new URLSearchParams();
       if (v.category) sp.set('category', v.category);
+      if (v.brand) sp.set('brand', v.brand);
       if (v.query) sp.set('q', v.query);
       if (v.flag) sp.set('flag', v.flag);
       if (v.store) sp.set('store', v.store);
@@ -145,6 +202,8 @@ function viewToPath(v: AppView): string {
       return '/admin/dashboard';
     case 'compare':
       return '/compare';
+    case 'notfound':
+      return typeof window !== 'undefined' ? window.location.pathname || '/404' : '/404';
     case 'auth':
       switch (v.mode) {
         case 'register-customer':
@@ -551,52 +610,43 @@ export default function App() {
 
     const siteName = settings?.site_name || 'NEXORA';
     const siteTagline = settings?.site_tagline || 'Shop Smart. Sell More. Grow Together.';
-    let title = `${siteName} – Bangladesh Multi-Vendor Marketplace`;
+    let title = `${siteName} – Online Shopping & Multi-Vendor Marketplace Bangladesh`;
     let desc =
       settings?.site_description ||
       'NEXORA is a multi-vendor marketplace in Bangladesh with verified domestic sellers, BDT pricing, Cash on Delivery, and bKash payments.';
 
-    const isNoIndex =
+    const isNoIndexNoFollow =
       view.name === 'admin' ||
       view.name === 'seller' ||
       view.name === 'checkout' ||
       view.name === 'cart' ||
       view.name === 'wishlist' ||
       view.name === 'account' ||
-      view.name === 'auth';
+      view.name === 'auth' ||
+      view.name === 'notfound';
 
-    const siteOrigin = typeof window !== 'undefined' ? window.location.origin : '';
-    let ldJson: Record<string, unknown> = {
-      '@context': 'https://schema.org',
-      '@graph': [
-        {
-          '@type': 'Organization',
-          name: siteName,
-          url: siteOrigin || '/',
-          description: siteTagline,
-          contactPoint: settings?.support_phone
-            ? {
-                '@type': 'ContactPoint',
-                telephone: settings.support_phone,
-                contactType: 'customer service',
-                areaServed: 'BD',
-              }
-            : undefined,
-        },
-        {
-          '@type': 'WebSite',
-          name: siteName,
-          description: siteTagline,
-          url: siteOrigin || '/',
-          potentialAction: {
-            '@type': 'SearchAction',
-            target: `${siteOrigin}/catalog?q={search_term_string}`,
-            'query-input': 'required name=search_term_string',
-          },
-        },
-      ],
-    };
+    const isSearchResultsPage = view.name === 'catalog' && Boolean(view.query && view.query.trim());
+    const robotsDirective = isNoIndexNoFollow
+      ? 'noindex, nofollow'
+      : isSearchResultsPage
+      ? 'noindex, follow'
+      : 'index, follow';
 
+    const canonicalProdOrigin = 'https://nexora-multi-vendor-marketplace-1-1.vercel.app';
+    const siteOrigin = (() => {
+      if (typeof window === 'undefined') return canonicalProdOrigin;
+      const host = window.location.hostname.toLowerCase();
+      if (
+        window.location.protocol !== 'https:' ||
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host.endsWith('.run.app') ||
+        host.includes('-git-')
+      ) {
+        return canonicalProdOrigin;
+      }
+      return window.location.origin;
+    })();
     const orgSchema = {
       '@type': 'Organization',
       name: siteName,
@@ -610,6 +660,32 @@ export default function App() {
             areaServed: 'BD',
           }
         : undefined,
+    };
+
+    const canonicalUrl = `${siteOrigin}${viewToPath(view)}`;
+    let ldJson: Record<string, unknown> = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        orgSchema,
+        {
+          '@type': 'WebSite',
+          name: siteName,
+          description: siteTagline,
+          url: siteOrigin || '/',
+          potentialAction: {
+            '@type': 'SearchAction',
+            target: `${siteOrigin}/catalog?q={search_term_string}`,
+            'query-input': 'required name=search_term_string',
+          },
+        },
+        {
+          '@type': 'WebPage',
+          name: title,
+          description: desc,
+          url: canonicalUrl,
+          inLanguage: activeLang === 'bn' ? 'bn-BD' : 'en-BD',
+        },
+      ],
     };
 
     if (view.name === 'catalog') {
@@ -627,6 +703,23 @@ export default function App() {
                 { '@type': 'ListItem', position: 1, name: 'Home', item: `${siteOrigin}/` },
                 { '@type': 'ListItem', position: 2, name: 'Catalog', item: `${siteOrigin}/catalog` },
                 { '@type': 'ListItem', position: 3, name: cat.name, item: `${siteOrigin}/category/${encodeURIComponent(cat.slug)}` },
+              ],
+            },
+          ],
+        };
+      } else if (view.brand && !view.query && !view.flag) {
+        title = `${view.brand} Products in Bangladesh | ${siteName}`;
+        desc = `Shop authentic ${view.brand} products from verified sellers across Bangladesh with transparent BDT pricing on ${siteName}.`;
+        ldJson = {
+          '@context': 'https://schema.org',
+          '@graph': [
+            orgSchema,
+            {
+              '@type': 'BreadcrumbList',
+              itemListElement: [
+                { '@type': 'ListItem', position: 1, name: 'Home', item: `${siteOrigin}/` },
+                { '@type': 'ListItem', position: 2, name: 'Catalog', item: `${siteOrigin}/catalog` },
+                { '@type': 'ListItem', position: 3, name: view.brand, item: `${siteOrigin}/brand/${encodeURIComponent(view.brand)}` },
               ],
             },
           ],
@@ -652,7 +745,7 @@ export default function App() {
         title = `${matched.name} — ${matched.brand} | ${siteName}`;
         desc = matched.description || desc;
         const effective = getEffectivePrice(matched.selling_price, matched.discount_percent);
-        const productUrl = `${window.location.origin}/product/${encodeURIComponent(matched.slug)}`;
+        const productUrl = `${siteOrigin}/product/${encodeURIComponent(matched.slug)}`;
         const productSchema: Record<string, unknown> = {
           '@type': 'Product',
           name: matched.name,
@@ -666,12 +759,16 @@ export default function App() {
             priceCurrency: 'BDT',
             price: effective,
             availability: matched.stock_qty > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+            itemCondition:
+              matched.condition === 'refurbished'
+                ? 'https://schema.org/RefurbishedCondition'
+                : 'https://schema.org/NewCondition',
             url: productUrl,
           },
         };
         if (matched.image_url) {
           productSchema.image = [
-            matched.image_url.startsWith('http') ? matched.image_url : `${window.location.origin}${matched.image_url}`,
+            matched.image_url.startsWith('http') ? matched.image_url : `${siteOrigin}${matched.image_url}`,
           ];
         }
         if (matched.review_count > 0 && matched.rating_avg > 0) {
@@ -722,7 +819,7 @@ export default function App() {
             addressRegion: matchedStore.division,
             addressCountry: 'BD',
           },
-          url: `${window.location.origin}/store/${encodeURIComponent(matchedStore.slug)}`,
+          url: `${siteOrigin}/store/${encodeURIComponent(matchedStore.slug)}`,
         };
       }
     } else if (view.name === 'seller') {
@@ -743,6 +840,9 @@ export default function App() {
       title = `Customer Account | ${siteName}`;
     } else if (view.name === 'compare') {
       title = `Compare Products | ${siteName}`;
+    } else if (view.name === 'notfound') {
+      title = `Page Not Found (404) | ${siteName}`;
+      desc = `The requested page could not be found on ${siteName}.`;
     } else if (view.name === 'auth') {
       switch (view.mode) {
         case 'register-customer':
@@ -767,7 +867,6 @@ export default function App() {
     }
 
     const cleanDesc = desc.replace(/\s+/g, ' ').trim().slice(0, 160);
-    const canonicalUrl = `${window.location.origin}${viewToPath(view)}`;
 
     document.title = title;
     document.documentElement.lang = activeLang === 'bn' ? 'bn' : 'en';
@@ -782,7 +881,7 @@ export default function App() {
     };
 
     setMeta('meta[name="description"]', 'name', 'description', cleanDesc);
-    setMeta('meta[name="robots"]', 'name', 'robots', isNoIndex ? 'noindex, nofollow' : 'index, follow');
+    setMeta('meta[name="robots"]', 'name', 'robots', robotsDirective);
     setMeta('meta[property="og:title"]', 'property', 'og:title', title);
     setMeta('meta[property="og:description"]', 'property', 'og:description', cleanDesc);
     setMeta('meta[property="og:url"]', 'property', 'og:url', canonicalUrl);
@@ -1235,6 +1334,7 @@ export default function App() {
             campaigns={bootstrap.campaigns}
             stores={bootstrap.stores}
             products={homeProducts}
+            stats={bootstrap.stats}
             recentReviews={bootstrap.recentReviews}
             recentlyViewed={recentlyViewed}
             settings={bootstrap.settings}
@@ -1255,6 +1355,7 @@ export default function App() {
               <CatalogView
                 categories={bootstrap.categories}
                 initialCategory={view.category}
+                initialBrand={view.brand}
                 initialQuery={view.query}
                 initialFlag={view.flag}
                 initialStore={view.store}
@@ -1377,6 +1478,8 @@ export default function App() {
                 onToggleWishlist={handleToggleWishlist}
                 onToggleCompare={handleToggleCompare}
               />
+            ) : view.name === 'notfound' ? (
+              <NotFoundView lang={activeLang} onNavigate={navigate} />
             ) : (
               <CompareView
                 items={compareItems}
@@ -1436,19 +1539,19 @@ export default function App() {
             </h2>
             <ul className="space-y-2 text-xs text-slate-300">
               <li>
-                <button type="button" onClick={() => navigate({ name: 'account', tab: 'track' })} className="hover:text-white cursor-pointer">
+                <a href="/track" onClick={spaLinkHandler(() => navigate({ name: 'account', tab: 'track' }))} className="hover:text-white">
                   {ui.trackOrder}
-                </button>
+                </a>
               </li>
               <li>
-                <button type="button" onClick={() => navigate({ name: 'account', tab: 'support' })} className="hover:text-white cursor-pointer">
+                <a href="/support" onClick={spaLinkHandler(() => navigate({ name: 'account', tab: 'support' }))} className="hover:text-white">
                   {ui.footerSupportFaq}
-                </button>
+                </a>
               </li>
               <li>
-                <button type="button" onClick={() => navigate({ name: 'contact' })} className="hover:text-white cursor-pointer">
+                <a href="/contact" onClick={spaLinkHandler(() => navigate({ name: 'contact' }))} className="hover:text-white">
                   {activeLang === 'bn' ? 'যোগাযোগ করুন' : 'Contact Support'}
-                </button>
+                </a>
               </li>
               {liveSettings?.support_phone && (
                 <li className="text-slate-300 pt-1">Hotline: {liveSettings.support_phone}</li>
@@ -1466,34 +1569,34 @@ export default function App() {
             </h2>
             <ul className="space-y-2 text-xs text-slate-300">
               <li>
-                <button type="button" onClick={() => navigate({ name: 'catalog' })} className="hover:text-white cursor-pointer">
+                <a href="/catalog" onClick={spaLinkHandler(() => navigate({ name: 'catalog' }))} className="hover:text-white">
                   {ui.footerBrowseCats(bootstrap?.categories?.length || 36)}
-                </button>
+                </a>
               </li>
               <li>
-                <button type="button" onClick={() => navigate({ name: 'catalog', flag: 'flash' })} className="hover:text-white cursor-pointer">
+                <a href="/catalog?flag=flash" onClick={spaLinkHandler(() => navigate({ name: 'catalog', flag: 'flash' }))} className="hover:text-white">
                   {activeLang === 'bn' ? 'ফ্ল্যাশ সেল' : 'Flash Sale'}
-                </button>
+                </a>
               </li>
               <li>
-                <button type="button" onClick={() => navigate({ name: 'catalog', flag: 'best' })} className="hover:text-white cursor-pointer">
+                <a href="/catalog?flag=best" onClick={spaLinkHandler(() => navigate({ name: 'catalog', flag: 'best' }))} className="hover:text-white">
                   {activeLang === 'bn' ? 'বেস্ট সেলার' : 'Best Sellers'}
-                </button>
+                </a>
               </li>
               <li>
-                <button type="button" onClick={() => navigate({ name: 'wishlist' })} className="hover:text-white cursor-pointer">
+                <a href="/wishlist" onClick={spaLinkHandler(() => navigate({ name: 'wishlist' }))} className="hover:text-white">
                   {activeLang === 'bn' ? 'আমার উইশলিস্ট' : 'My Wishlist'}
-                </button>
+                </a>
               </li>
               <li>
-                <button type="button" onClick={() => navigate({ name: 'cart' })} className="hover:text-white cursor-pointer">
+                <a href="/cart" onClick={spaLinkHandler(() => navigate({ name: 'cart' }))} className="hover:text-white">
                   {activeLang === 'bn' ? 'শপিং কার্ট' : 'Shopping Cart'}
-                </button>
+                </a>
               </li>
               <li>
-                <button type="button" onClick={() => navigate({ name: 'about' })} className="hover:text-white cursor-pointer">
+                <a href="/about" onClick={spaLinkHandler(() => navigate({ name: 'about' }))} className="hover:text-white">
                   {activeLang === 'bn' ? 'আমাদের সম্পর্কে' : 'About Us'}
-                </button>
+                </a>
               </li>
             </ul>
           </div>
@@ -1506,29 +1609,29 @@ export default function App() {
             <ul className="space-y-2 text-xs text-slate-300">
               {liveSettings?.seller_registration_enabled !== false && (
                 <li>
-                  <button type="button" onClick={() => handleOpenAuthModal('register-seller')} className="hover:text-white cursor-pointer">
+                  <a href="/seller-apply" onClick={spaLinkHandler(() => handleOpenAuthModal('register-seller'))} className="hover:text-white">
                     {ui.becomeSeller}
-                  </button>
+                  </a>
                 </li>
               )}
               <li>
-                <button type="button" onClick={() => handleOpenAuthModal('seller-login')} className="hover:text-white cursor-pointer">
+                <a href="/seller-login" onClick={spaLinkHandler(() => handleOpenAuthModal('seller-login'))} className="hover:text-white">
                   {ui.sellerLogin}
-                </button>
+                </a>
               </li>
               <li>
-                <button type="button" onClick={() => navigate({ name: 'compare' })} className="hover:text-white cursor-pointer">
+                <a href="/compare" onClick={spaLinkHandler(() => navigate({ name: 'compare' }))} className="hover:text-white">
                   {ui.footerCompare}
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => (user?.role === 'admin' ? navigate({ name: 'admin' }) : handleOpenAuthModal('admin'))}
-                  className="hover:text-white cursor-pointer"
+                <a
+                  href={user?.role === 'admin' ? '/admin/dashboard' : '/admin/login'}
+                  onClick={spaLinkHandler(() => (user?.role === 'admin' ? navigate({ name: 'admin' }) : handleOpenAuthModal('admin')))}
+                  className="hover:text-white"
                 >
                   {ui.adminConsole}
-                </button>
+                </a>
               </li>
             </ul>
           </div>

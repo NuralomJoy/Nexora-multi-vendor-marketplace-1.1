@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Eye, GitCompareArrows, Heart, ShoppingCart, Star } from 'lucide-react';
 import type { Product } from '../types.ts';
-import { formatBDT, getEffectivePrice } from '../lib/api.ts';
+import { formatBDT, getEffectivePrice, spaLinkHandler } from '../lib/api.ts';
 import { type AppLanguage, getUiCopy } from '../lib/i18n.ts';
 import { ProductVisual } from './ProductVisual.tsx';
 
@@ -11,6 +11,7 @@ interface ProductCardProps {
   isWished: boolean;
   isCompared: boolean;
   onOpenProduct: (slug: string) => void;
+  onOpenBrand?: (brand: string) => void;
   onQuickView: (product: Product) => void;
   onAddToCart: (product: Product) => void;
   onToggleWishlist: (productId: number) => void;
@@ -23,6 +24,7 @@ export const ProductCard = React.memo(function ProductCard({
   isWished,
   isCompared,
   onOpenProduct,
+  onOpenBrand,
   onQuickView,
   onAddToCart,
   onToggleWishlist,
@@ -33,13 +35,15 @@ export const ProductCard = React.memo(function ProductCard({
 
   const effectivePrice = getEffectivePrice(product.selling_price, product.discount_percent);
   const outOfStock = product.stock_qty <= 0;
-  const ratingDisplay = product.rating_avg > 0 ? product.rating_avg.toFixed(1) : '4.8';
+  const hasRealRating = product.review_count > 0 && product.rating_avg > 0;
+  const ratingDisplay = hasRealRating ? product.rating_avg.toFixed(1) : '';
   const reviewDisplay =
     product.review_count >= 1000
       ? `${(product.review_count / 1000).toFixed(1)}k`
-      : product.review_count > 0
-      ? String(product.review_count)
-      : '0';
+      : String(product.review_count);
+  const productHref = `/product/${encodeURIComponent(product.slug)}`;
+  const brandHref = product.brand ? `/brand/${encodeURIComponent(product.brand)}` : '';
+  const isRealBrand = Boolean(product.brand && product.brand.trim().toLowerCase() !== 'generic');
 
   const handleAdd = () => {
     if (outOfStock) return;
@@ -52,10 +56,10 @@ export const ProductCard = React.memo(function ProductCard({
     <article className="group bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-3 flex flex-col justify-between gap-3 hover:border-[#0755E9]/40 dark:hover:border-blue-500/40 hover:-translate-y-0.5 hover:shadow-[0_12px_28px_-14px_rgba(7,27,66,0.18)] transition-[transform,border-color,box-shadow] duration-200 h-full">
       {/* Clean Studio Product Visual Stage */}
       <div className="relative aspect-[4/3] bg-[#F7F9FD] dark:bg-slate-800/80 rounded-xl overflow-hidden p-2.5">
-        <button
-          type="button"
-          onClick={() => onOpenProduct(product.slug)}
-          className="w-full h-full block rounded-lg overflow-hidden bg-white dark:bg-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0755E9] cursor-pointer"
+        <a
+          href={productHref}
+          onClick={spaLinkHandler(() => onOpenProduct(product.slug))}
+          className="w-full h-full block rounded-lg overflow-hidden bg-white dark:bg-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0755E9]"
           aria-label={product.name}
         >
           <ProductVisual
@@ -70,7 +74,7 @@ export const ProductCard = React.memo(function ProductCard({
             className="w-full h-full group-hover:scale-[1.04] transition-transform duration-200"
             iconSize="w-9 h-9"
           />
-        </button>
+        </a>
 
         {/* Top-Left Discount / Stock Status */}
         {outOfStock ? (
@@ -126,17 +130,27 @@ export const ProductCard = React.memo(function ProductCard({
       <div className="flex flex-col flex-1 justify-between gap-2 px-0.5">
         <div className="space-y-1">
           {product.brand && (
-            <p className="text-[11px] font-medium text-[#64748B] dark:text-slate-400 truncate">
-              {product.brand}
-            </p>
+            isRealBrand ? (
+              <a
+                href={brandHref}
+                onClick={onOpenBrand ? spaLinkHandler(() => onOpenBrand(product.brand)) : undefined}
+                className="text-[11px] font-medium text-[#64748B] dark:text-slate-400 hover:text-[#0755E9] dark:hover:text-blue-400 truncate block transition-colors"
+              >
+                {product.brand}
+              </a>
+            ) : (
+              <p className="text-[11px] font-medium text-[#64748B] dark:text-slate-400 truncate">
+                {product.brand}
+              </p>
+            )
           )}
-          <button
-            type="button"
-            onClick={() => onOpenProduct(product.slug)}
-            className="text-left w-full font-display font-semibold text-[13px] sm:text-sm leading-snug text-[#17233C] dark:text-slate-100 hover:text-[#0755E9] dark:hover:text-blue-400 line-clamp-2 min-h-[2.45rem] transition-colors cursor-pointer"
+          <a
+            href={productHref}
+            onClick={spaLinkHandler(() => onOpenProduct(product.slug))}
+            className="block text-left w-full font-display font-semibold text-[13px] sm:text-sm leading-snug text-[#17233C] dark:text-slate-100 hover:text-[#0755E9] dark:hover:text-blue-400 line-clamp-2 min-h-[2.45rem] transition-colors"
           >
             {product.name}
-          </button>
+          </a>
         </div>
 
         <div className="flex items-end justify-between gap-2 pt-1">
@@ -153,9 +167,17 @@ export const ProductCard = React.memo(function ProductCard({
             </div>
 
             <div className="flex items-center gap-1 text-[11px] text-[#64748B] dark:text-slate-400">
-              <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" aria-hidden="true" />
-              <span className="font-semibold text-[#17233C] dark:text-slate-200 tabular-nums">{ratingDisplay}</span>
-              {product.review_count > 0 && <span className="tabular-nums">({reviewDisplay})</span>}
+              {hasRealRating ? (
+                <>
+                  <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" aria-hidden="true" />
+                  <span className="font-semibold text-[#17233C] dark:text-slate-200 tabular-nums">{ratingDisplay}</span>
+                  <span className="tabular-nums">({reviewDisplay})</span>
+                </>
+              ) : (
+                <span className="text-[11px] text-[#64748B] dark:text-slate-400">
+                  {lang === 'bn' ? 'নতুন পণ্য' : 'New listing'}
+                </span>
+              )}
             </div>
           </div>
 

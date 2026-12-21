@@ -28,7 +28,7 @@ import type {
   SiteSettings,
   Store,
 } from '../types.ts';
-import { apiFetch, formatBDT, getEffectivePrice } from '../lib/api.ts';
+import { apiFetch, formatBDT, getEffectivePrice, spaLinkHandler } from '../lib/api.ts';
 import { type AppLanguage, getUiCopy, localizeSectionTitle } from '../lib/i18n.ts';
 import { CategoryIcon, ProductVisual } from './ProductVisual.tsx';
 import { ProductCard } from './ProductCard.tsx';
@@ -42,6 +42,7 @@ interface HomeViewProps {
   campaigns?: Campaign[];
   stores: Store[];
   products: Product[];
+  stats?: { total_products: number; verified_count: number; awaiting_count: number };
   recentReviews: Review[];
   recentlyViewed: Product[];
   settings: SiteSettings;
@@ -151,21 +152,21 @@ const HeroSection = React.memo(function HeroSection({
             </p>
 
             <div className="flex flex-wrap items-center gap-3.5 mt-7">
-              <button
-                type="button"
-                onClick={() => onNavigate({ name: 'catalog' })}
-                className="px-7 min-h-[46px] rounded-full bg-[#0866FF] hover:bg-[#0752D0] text-white text-sm font-semibold shadow-lg shadow-[#0866FF]/40 transition-all whitespace-nowrap cursor-pointer inline-flex items-center gap-2"
+              <a
+                href="/catalog"
+                onClick={spaLinkHandler(() => onNavigate({ name: 'catalog' }))}
+                className="px-7 min-h-[46px] rounded-full bg-[#0866FF] hover:bg-[#0752D0] text-white text-sm font-semibold shadow-lg shadow-[#0866FF]/40 transition-all whitespace-nowrap inline-flex items-center gap-2"
               >
                 <span>{isBn ? 'আরও অনুসন্ধান করুন' : primaryHeroLabel}</span>
                 <ArrowRight className="w-4 h-4" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate({ name: 'contact' })}
-                className="px-6 min-h-[46px] rounded-full bg-[#0A1635]/80 hover:bg-[#0A1635] border border-white/20 text-white text-sm font-semibold transition-all whitespace-nowrap cursor-pointer backdrop-blur-md"
+              </a>
+              <a
+                href="/contact"
+                onClick={spaLinkHandler(() => onNavigate({ name: 'contact' }))}
+                className="px-6 min-h-[46px] rounded-full bg-[#0A1635]/80 hover:bg-[#0A1635] border border-white/20 text-white text-sm font-semibold transition-all whitespace-nowrap backdrop-blur-md inline-flex items-center"
               >
                 {isBn ? 'যোগাযোগ করুন' : secondaryHeroLabel}
-              </button>
+              </a>
             </div>
           </div>
 
@@ -194,11 +195,11 @@ const HeroSection = React.memo(function HeroSection({
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => onNavigate({ name: 'product', slug: dealProduct.slug })}
+              <a
+                href={`/product/${encodeURIComponent(dealProduct.slug)}`}
+                onClick={spaLinkHandler(() => onNavigate({ name: 'product', slug: dealProduct.slug }))}
                 aria-label={`View ${dealProduct.name}`}
-                className="w-full bg-white/5 rounded-2xl overflow-hidden aspect-[4/3] mb-3.5 p-3 block cursor-pointer"
+                className="w-full bg-white/5 rounded-2xl overflow-hidden aspect-[4/3] mb-3.5 p-3 block"
               >
                 <ProductVisual
                   imageUrl={dealProduct.image_url}
@@ -211,15 +212,15 @@ const HeroSection = React.memo(function HeroSection({
                   sizes="(max-width: 1024px) 92vw, 380px"
                   className="w-full h-full"
                 />
-              </button>
+              </a>
 
-              <button
-                type="button"
-                onClick={() => onNavigate({ name: 'product', slug: dealProduct.slug })}
-                className="font-display font-bold text-sm sm:text-base text-white text-left hover:text-[#00C8FF] line-clamp-2 transition-colors cursor-pointer"
+              <a
+                href={`/product/${encodeURIComponent(dealProduct.slug)}`}
+                onClick={spaLinkHandler(() => onNavigate({ name: 'product', slug: dealProduct.slug }))}
+                className="font-display font-bold text-sm sm:text-base text-white text-left hover:text-[#00C8FF] line-clamp-2 transition-colors block"
               >
                 {dealProduct.name}
-              </button>
+              </a>
               <div className="mt-2 flex items-baseline gap-2.5">
                 <span className="font-display font-extrabold text-xl text-[#00C8FF] tabular-nums">
                   {formatBDT(getEffectivePrice(dealProduct.selling_price, dealProduct.discount_percent))}
@@ -292,6 +293,7 @@ export const HomeView = React.memo(function HomeView({
   campaigns = [],
   stores,
   products,
+  stats,
   recentReviews,
   recentlyViewed,
   settings,
@@ -389,23 +391,23 @@ export const HomeView = React.memo(function HomeView({
                 {isBn ? 'আমাদের শীর্ষ ক্যাটাগরিগুলো ব্রাউজ করুন' : 'Explore our top categories'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate({ name: 'catalog' })}
-              className="text-xs sm:text-sm font-semibold text-[#0755E9] dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+            <a
+              href="/catalog"
+              onClick={spaLinkHandler(() => onNavigate({ name: 'catalog' }))}
+              className="text-xs sm:text-sm font-semibold text-[#0755E9] dark:text-blue-400 hover:underline inline-flex items-center gap-1"
             >
               <span>{ui.viewAll}</span>
               <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            </a>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-9 gap-3.5">
             {featuredCats.map((cat, idx) => (
-              <button
+              <a
                 key={cat.id}
-                type="button"
-                onClick={() => onNavigate({ name: 'catalog', category: cat.slug })}
-                className="group p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 hover:border-[#0755E9] dark:hover:border-blue-500 text-center flex flex-col items-center justify-center gap-3 transition-all duration-300 hover:shadow-lg hover:-translate-y-1 cursor-pointer"
+                href={`/category/${encodeURIComponent(cat.slug)}`}
+                onClick={spaLinkHandler(() => onNavigate({ name: 'catalog', category: cat.slug }))}
+                className="group p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 hover:border-[#0755E9] dark:hover:border-blue-500 text-center flex flex-col items-center justify-center gap-3 transition-all duration-300 hover:shadow-lg hover:-translate-y-1"
               >
                 <div
                   className={`w-14 h-14 rounded-2xl ${
@@ -422,7 +424,7 @@ export const HomeView = React.memo(function HomeView({
                     {cat.product_count} {isBn ? 'পণ্য' : 'items'}
                   </p>
                 </div>
-              </button>
+              </a>
             ))}
           </div>
         </section>
@@ -441,14 +443,14 @@ export const HomeView = React.memo(function HomeView({
                 {isBn ? 'বর্তমান সপ্তাহের সবচেয়ে জনপ্রিয় ও ট্রেন্ডিং পণ্য' : 'Most popular products right now'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate({ name: 'catalog', flag: 'trending' })}
-              className="text-xs sm:text-sm font-semibold text-[#0755E9] dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+            <a
+              href="/catalog?flag=trending"
+              onClick={spaLinkHandler(() => onNavigate({ name: 'catalog', flag: 'trending' }))}
+              className="text-xs sm:text-sm font-semibold text-[#0755E9] dark:text-blue-400 hover:underline inline-flex items-center gap-1"
             >
               <span>{ui.viewAll}</span>
               <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            </a>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
@@ -460,6 +462,7 @@ export const HomeView = React.memo(function HomeView({
                 isWished={wishlistIds.has(p.id)}
                 isCompared={compareIds.has(p.id)}
                 onOpenProduct={(slug) => onNavigate({ name: 'product', slug })}
+                onOpenBrand={(brand) => onNavigate({ name: 'catalog', brand })}
                 onQuickView={onQuickView}
                 onAddToCart={onAddToCart}
                 onToggleWishlist={onToggleWishlist}
@@ -483,14 +486,14 @@ export const HomeView = React.memo(function HomeView({
                 {isBn ? 'গ্রাহকদের পছন্দের সেরা বিক্রীত পণ্যসমূহ' : 'Top rated items chosen by buyers'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate({ name: 'catalog', flag: 'best' })}
-              className="text-xs sm:text-sm font-semibold text-[#0755E9] dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+            <a
+              href="/catalog?flag=best"
+              onClick={spaLinkHandler(() => onNavigate({ name: 'catalog', flag: 'best' }))}
+              className="text-xs sm:text-sm font-semibold text-[#0755E9] dark:text-blue-400 hover:underline inline-flex items-center gap-1"
             >
               <span>{ui.viewAll}</span>
               <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            </a>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
@@ -502,6 +505,7 @@ export const HomeView = React.memo(function HomeView({
                 isWished={wishlistIds.has(p.id)}
                 isCompared={compareIds.has(p.id)}
                 onOpenProduct={(slug) => onNavigate({ name: 'product', slug })}
+                onOpenBrand={(brand) => onNavigate({ name: 'catalog', brand })}
                 onQuickView={onQuickView}
                 onAddToCart={onAddToCart}
                 onToggleWishlist={onToggleWishlist}
@@ -608,9 +612,11 @@ export const HomeView = React.memo(function HomeView({
             <div className="w-full lg:w-96 rounded-2xl overflow-hidden shadow-2xl border border-white/10 shrink-0">
               <img
                 src={nexoraSellerStudio}
-                alt="NEXORA Seller Studio"
+                alt="NEXORA Seller Studio dashboard preview"
                 width={500}
                 height={320}
+                loading="lazy"
+                decoding="async"
                 className="w-full h-auto object-cover hover:scale-105 transition-transform duration-500"
               />
             </div>
@@ -618,14 +624,26 @@ export const HomeView = React.memo(function HomeView({
         </section>
       )}
 
-      {/* Statistics Section */}
+      {/* Marketplace Live Metrics Section (verified live counts only) */}
       <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
         <div className="rounded-3xl bg-[#050D25] border border-white/10 p-8 sm:p-10 grid grid-cols-2 lg:grid-cols-4 gap-6 text-center text-white shadow-xl">
           {[
-            { label: isBn ? 'মোট পণ্য' : 'Total Products', value: `${(products.length || 0).toLocaleString()}+` },
-            { label: isBn ? 'নিবন্ধিত গ্রাহক' : 'Registered Customers', value: '500K+' },
-            { label: isBn ? 'সক্রিয় সেলার' : 'Active Sellers', value: `${stores.length || 50}+` },
-            { label: isBn ? 'সফল অর্ডার' : 'Successful Orders', value: '1M+' },
+            {
+              label: isBn ? 'অনুমোদিত পণ্য' : 'Approved Products',
+              value: (stats?.total_products ?? products.length).toLocaleString('en-US'),
+            },
+            {
+              label: isBn ? 'পণ্য ক্যাটাগরি' : 'Product Categories',
+              value: categories.length.toLocaleString('en-US'),
+            },
+            {
+              label: isBn ? 'সক্রিয় সেলার স্টোর' : 'Active Seller Stores',
+              value: stores.length.toLocaleString('en-US'),
+            },
+            {
+              label: isBn ? 'ডেলিভারি জেলা' : 'Districts Covered',
+              value: '64',
+            },
           ].map((stat) => (
             <div key={stat.label} className="p-4 rounded-2xl bg-white/5 border border-white/5">
               <p className="font-display font-extrabold text-3xl sm:text-4xl text-[#00C8FF] tabular-nums">{stat.value}</p>

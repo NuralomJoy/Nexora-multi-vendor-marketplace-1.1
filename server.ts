@@ -6,6 +6,7 @@ import fs from 'fs';
 import dotenv from 'dotenv';
 import { initSchema, isSchemaReady, getLastDatabaseError, sanitizeDatabaseErrorMessage } from './server/db.ts';
 import { seedDatabaseIfEmpty } from './server/seed.ts';
+import { buildRobotsTxt, buildSitemapXml, injectSeoIntoHtml, readSpaHtmlTemplate, resolvePageSeo } from './server/seo.ts';
 import { createApiRouter } from './server/routes.ts';
 import { initRealtimeServer } from './server/realtime.ts';
 import { allowSqliteInProduction, getEnvValidationReport } from './server/env.ts';
@@ -185,59 +186,24 @@ async function startServer() {
     res.status(404).json({ error: 'Uploaded file not found.' });
   });
 
-  app.get('/sitemap.xml', async (req, res) => {
+  app.get('/sitemap.xml', async (_req, res) => {
     try {
-      const { db } = await import('./server/db.ts');
-      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
-      const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
-      const origin = process.env.APP_URL?.trim()?.replace(/\/+$/, '') || `${proto}://${host}`;
-      const escapeXml = (s: string) =>
-        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-      const [cats, prods, stores] = await Promise.all([
-        db.all<{ slug: string }>('SELECT slug FROM categories WHERE is_visible = 1 LIMIT 200'),
-        db.all<{ slug: string }>('SELECT slug FROM products WHERE status = ? ORDER BY id DESC LIMIT 1000', 'approved'),
-        db.all<{ slug: string }>('SELECT slug FROM stores WHERE status = ? LIMIT 300', 'active'),
-      ]);
-      const urls = [
-        `${origin}/`,
-        `${origin}/catalog`,
-        `${origin}/compare`,
-        ...cats.map((c) => `${origin}/category/${encodeURIComponent(c.slug)}`),
-        ...prods.map((p) => `${origin}/product/${encodeURIComponent(p.slug)}`),
-        ...stores.map((s) => `${origin}/store/${encodeURIComponent(s.slug)}`),
-      ];
-      const xml =
-        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
-        urls.map((u) => `  <url><loc>${escapeXml(u)}</loc><changefreq>daily</changefreq></url>`).join('\n') +
-        `\n</urlset>\n`;
+      const xml = await buildSitemapXml({ ensureReady: ensureDatabaseAndSeed });
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       res.setHeader('Cache-Control', 'public, max-age=300');
-      res.send(xml);
+      res.status(200).send(xml);
     } catch {
-      res.status(500).send('');
+      const fallbackXml = await buildSitemapXml();
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=60');
+      res.status(200).send(fallbackXml);
     }
   });
 
-  app.get('/robots.txt', (req, res) => {
-    const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
-    const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
-    const origin = process.env.APP_URL?.trim()?.replace(/\/+$/, '') || `${proto}://${host}`;
-    const body = [
-      'User-agent: *',
-      'Allow: /',
-      'Disallow: /api/',
-      'Disallow: /uploads/receipts/',
-      'Disallow: /admin',
-      'Disallow: /seller',
-      'Disallow: /checkout',
-      'Disallow: /account',
-      '',
-      `Sitemap: ${origin}/sitemap.xml`,
-      '',
-    ].join('\n');
+  app.get('/robots.txt', (_req, res) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=300');
-    res.status(200).send(body);
+    res.status(200).send(buildRobotsTxt());
   });
 
   app.use('/api', async (req, res, next) => {
@@ -282,9 +248,34 @@ async function startServer() {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: 'spa',
+      appType: 'custom',
     });
     app.use(vite.middlewares);
+    app.get('*', async (req, res, next) => {
+      if (
+        req.path.startsWith('/api') ||
+        req.path.startsWith('/uploads') ||
+        req.path.startsWith('/ws') ||
+        req.path === '/sitemap.xml' ||
+        req.path === '/robots.txt' ||
+        /\.[a-z0-9]+$/i.test(req.path)
+      ) {
+        next();
+        return;
+      }
+      try {
+        const rawTemplate = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
+        const seo = await resolvePageSeo(req.originalUrl, { ensureReady: ensureDatabaseAndSeed });
+        const html = injectSeoIntoHtml(transformed, seo);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.status(seo.status).send(html);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        next(err);
+      }
+    });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(
@@ -296,6 +287,7 @@ async function startServer() {
     );
     app.use(
       express.static(distDir, {
+        index: false,
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('index.html')) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -303,9 +295,17 @@ async function startServer() {
         },
       })
     );
-    app.get('*', (_req, res) => {
-      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.get('*', async (req, res, next) => {
+      try {
+        const template = readSpaHtmlTemplate();
+        const seo = await resolvePageSeo(req.originalUrl, { ensureReady: ensureDatabaseAndSeed });
+        const html = injectSeoIntoHtml(template, seo);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.status(seo.status).send(html);
+      } catch (err) {
+        next(err);
+      }
     });
   }
 

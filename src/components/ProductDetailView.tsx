@@ -20,7 +20,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import type { AppView, DeliveryZone, Product, Review, SiteSettings, User } from '../types.ts';
-import { apiFetch, formatBDT, getEffectivePrice } from '../lib/api.ts';
+import { apiFetch, formatBDT, getEffectivePrice, spaLinkHandler } from '../lib/api.ts';
 import { type AppLanguage, getUiCopy } from '../lib/i18n.ts';
 import { realtimeClient } from '../lib/realtime.ts';
 import { ProductVisual } from './ProductVisual.tsx';
@@ -226,9 +226,9 @@ export function ProductDetailView({
           <div className="w-12 h-12 mx-auto rounded-2xl bg-[#EFF6FF] dark:bg-slate-800 text-[#1746A2] dark:text-blue-400 flex items-center justify-center">
             <AlertCircle className="w-6 h-6" />
           </div>
-          <h2 className="font-display font-bold text-xl text-[#0B1F3A] dark:text-white">
+          <h1 className="font-display font-bold text-xl text-[#0B1F3A] dark:text-white">
             {lang === 'bn' ? 'পণ্যটি পাওয়া যায়নি' : 'Product Not Found'}
-          </h2>
+          </h1>
           <p className="text-xs text-[#475467] dark:text-slate-400">
             {loadError || (lang === 'bn' ? 'এই পণ্যটি বর্তমানে অনুপলব্ধ অথবা সরিয়ে ফেলা হয়েছে।' : 'This listing is currently unavailable or has been removed.')}
           </p>
@@ -241,13 +241,13 @@ export function ProductDetailView({
               <RefreshCw className="w-3.5 h-3.5" />
               <span>{lang === 'bn' ? 'আবার চেষ্টা করুন' : 'Retry'}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => onNavigate({ name: 'catalog' })}
-              className="px-5 min-h-[40px] rounded-xl bg-[#1746A2] hover:bg-[#2563EB] text-white text-xs font-semibold cursor-pointer"
+            <a
+              href="/catalog"
+              onClick={spaLinkHandler(() => onNavigate({ name: 'catalog' }))}
+              className="px-5 min-h-[40px] rounded-xl bg-[#1746A2] hover:bg-[#2563EB] text-white text-xs font-semibold inline-flex items-center"
             >
               {ui.browseMarketplace}
-            </button>
+            </a>
           </div>
         </div>
       </div>
@@ -314,17 +314,17 @@ export function ProductDetailView({
           </button>
         )}
         <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-[#667085] dark:text-slate-400 flex-wrap">
-          <button type="button" onClick={() => onNavigate({ name: 'home' })} className="hover:text-[#1746A2] dark:hover:text-blue-400 cursor-pointer">
+          <a href="/" onClick={spaLinkHandler(() => onNavigate({ name: 'home' }))} className="hover:text-[#1746A2] dark:hover:text-blue-400">
             {ui.home}
-          </button>
+          </a>
           <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-          <button
-            type="button"
-            onClick={() => onNavigate({ name: 'catalog', category: product.category_slug })}
-            className="hover:text-[#1746A2] dark:hover:text-blue-400 cursor-pointer"
+          <a
+            href={product.category_slug ? `/category/${encodeURIComponent(product.category_slug)}` : '/catalog'}
+            onClick={spaLinkHandler(() => onNavigate({ name: 'catalog', category: product.category_slug }))}
+            className="hover:text-[#1746A2] dark:hover:text-blue-400"
           >
-            {product.category_name}
-          </button>
+            {product.category_name || 'Catalog'}
+          </a>
           <ChevronRight className="w-3.5 h-3.5 shrink-0" />
           <span className="font-medium text-[#101828] dark:text-slate-100 truncate max-w-[220px] sm:max-w-xs">{product.name}</span>
         </nav>
@@ -599,7 +599,17 @@ export function ProductDetailView({
         <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-5 sm:p-6 md:p-7 space-y-5">
           <div>
             <div className="flex items-center justify-between gap-2 text-xs text-[#667085] dark:text-slate-400 mb-1.5">
-              <span className="font-semibold text-[#1746A2] dark:text-blue-400 uppercase tracking-wide">{product.brand}</span>
+              {product.brand && product.brand.trim().toLowerCase() !== 'generic' ? (
+                <a
+                  href={`/brand/${encodeURIComponent(product.brand)}`}
+                  onClick={spaLinkHandler(() => onNavigate({ name: 'catalog', brand: product.brand }))}
+                  className="font-semibold text-[#1746A2] dark:text-blue-400 uppercase tracking-wide hover:underline"
+                >
+                  {product.brand}
+                </a>
+              ) : (
+                <span className="font-semibold text-[#1746A2] dark:text-blue-400 uppercase tracking-wide">{product.brand}</span>
+              )}
               <span>{product.subcategory || product.category_name}</span>
             </div>
 
@@ -828,13 +838,15 @@ export function ProductDetailView({
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => product.store_slug && onNavigate({ name: 'store', slug: product.store_slug })}
-              className="px-3.5 min-h-[38px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 hover:border-[#1746A2] text-xs font-semibold text-[#1746A2] dark:text-blue-400 whitespace-nowrap cursor-pointer"
-            >
-              {ui.visitStore}
-            </button>
+            {product.store_slug ? (
+              <a
+                href={`/store/${encodeURIComponent(product.store_slug)}`}
+                onClick={spaLinkHandler(() => onNavigate({ name: 'store', slug: product.store_slug! }))}
+                className="px-3.5 min-h-[38px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 hover:border-[#1746A2] text-xs font-semibold text-[#1746A2] dark:text-blue-400 whitespace-nowrap inline-flex items-center"
+              >
+                {ui.visitStore}
+              </a>
+            ) : null}
           </div>
         </div>
       </div>
@@ -885,7 +897,19 @@ export function ProductDetailView({
               <div className="border border-[#E4E7EC] dark:border-slate-800 rounded-xl divide-y divide-[#E4E7EC] dark:divide-slate-800">
                 <div className="grid grid-cols-3 px-4 py-2.5 text-xs">
                   <span className="font-semibold text-[#667085] dark:text-slate-400">{ui.brand}</span>
-                  <span className="col-span-2 text-[#101828] dark:text-slate-100 font-medium">{product.brand}</span>
+                  <span className="col-span-2 text-[#101828] dark:text-slate-100 font-medium">
+                    {product.brand && product.brand.trim().toLowerCase() !== 'generic' ? (
+                      <a
+                        href={`/brand/${encodeURIComponent(product.brand)}`}
+                        onClick={spaLinkHandler(() => onNavigate({ name: 'catalog', brand: product.brand }))}
+                        className="text-[#1746A2] dark:text-blue-400 hover:underline"
+                      >
+                        {product.brand}
+                      </a>
+                    ) : (
+                      product.brand
+                    )}
+                  </span>
                 </div>
                 <div className="grid grid-cols-3 px-4 py-2.5 text-xs">
                   <span className="font-semibold text-[#667085] dark:text-slate-400">{ui.department}</span>
@@ -1017,6 +1041,7 @@ export function ProductDetailView({
                 isWished={wishlistIds.has(p.id)}
                 isCompared={compareIds.has(p.id)}
                 onOpenProduct={(s) => onNavigate({ name: 'product', slug: s })}
+                onOpenBrand={(b) => onNavigate({ name: 'catalog', brand: b })}
                 onQuickView={onQuickView}
                 onAddToCart={(item) => onAddToCart(item, 1, 'Standard')}
                 onToggleWishlist={onToggleWishlist}
@@ -1040,6 +1065,7 @@ export function ProductDetailView({
                 isWished={wishlistIds.has(p.id)}
                 isCompared={compareIds.has(p.id)}
                 onOpenProduct={(s) => onNavigate({ name: 'product', slug: s })}
+                onOpenBrand={(b) => onNavigate({ name: 'catalog', brand: b })}
                 onQuickView={onQuickView}
                 onAddToCart={(item) => onAddToCart(item, 1, 'Standard')}
                 onToggleWishlist={onToggleWishlist}
@@ -1068,6 +1094,7 @@ export function ProductDetailView({
                   isWished={wishlistIds.has(p.id)}
                   isCompared={compareIds.has(p.id)}
                   onOpenProduct={(s) => onNavigate({ name: 'product', slug: s })}
+                  onOpenBrand={(b) => onNavigate({ name: 'catalog', brand: b })}
                   onQuickView={onQuickView}
                   onAddToCart={(item) => onAddToCart(item, 1, 'Standard')}
                   onToggleWishlist={onToggleWishlist}
@@ -1094,6 +1121,7 @@ export function ProductDetailView({
                   isWished={wishlistIds.has(p.id)}
                   isCompared={compareIds.has(p.id)}
                   onOpenProduct={(s) => onNavigate({ name: 'product', slug: s })}
+                  onOpenBrand={(b) => onNavigate({ name: 'catalog', brand: b })}
                   onQuickView={onQuickView}
                   onAddToCart={(item) => onAddToCart(item, 1, 'Standard')}
                   onToggleWishlist={onToggleWishlist}
