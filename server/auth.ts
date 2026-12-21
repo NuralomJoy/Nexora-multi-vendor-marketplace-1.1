@@ -113,10 +113,16 @@ export interface AuthUser {
   id: number;
   name: string;
   email: string;
+  username?: string;
   phone: string;
   role: 'customer' | 'seller' | 'admin';
   division: string;
   district: string;
+  gender?: string;
+  date_of_birth?: string;
+  address?: string;
+  avatar_url?: string;
+  updated_at?: string;
   storeId?: number | null;
   storeStatus?: 'active' | 'pending' | 'suspended' | null;
   admin_label?: string;
@@ -291,7 +297,28 @@ export async function loadUserById(userId: number, expectedTokenVersion?: number
       is_suspended?: number;
     }
   >(
-    'SELECT id, name, email, phone, role, division, district, token_version, admin_label, admin_permissions, loyalty_points, referral_code, is_suspended FROM users WHERE id = ?',
+    `SELECT u.id,
+            COALESCE(NULLIF(pr.full_name, ''), u.name) as name,
+            COALESCE(NULLIF(pr.email, ''), u.email) as email,
+            COALESCE(u.username, '') as username,
+            COALESCE(NULLIF(pr.phone, ''), u.phone) as phone,
+            u.role,
+            u.division,
+            u.district,
+            COALESCE(pr.gender, '') as gender,
+            COALESCE(pr.date_of_birth, '') as date_of_birth,
+            COALESCE(pr.address, '') as address,
+            COALESCE(pr.avatar_url, '') as avatar_url,
+            COALESCE(pr.updated_at, u.created_at) as updated_at,
+            u.token_version,
+            u.admin_label,
+            u.admin_permissions,
+            u.loyalty_points,
+            u.referral_code,
+            u.is_suspended
+     FROM users u
+     LEFT JOIN profiles pr ON pr.user_id = u.id
+     WHERE u.id = ?`,
     userId
   );
   if (!row) return null;
@@ -316,6 +343,12 @@ export async function loadUserById(userId: number, expectedTokenVersion?: number
     userFields.role === 'admin' ? parseAdminPermissions(rawPerms, userFields.admin_label) : undefined;
   return {
     ...userFields,
+    username: userFields.username || '',
+    gender: userFields.gender || '',
+    date_of_birth: userFields.date_of_birth || '',
+    address: userFields.address || '',
+    avatar_url: userFields.avatar_url || '',
+    updated_at: userFields.updated_at || '',
     loyalty_points: Number(userFields.loyalty_points || 0),
     referral_code: userFields.referral_code || '',
     admin_permissions: adminPermissions,

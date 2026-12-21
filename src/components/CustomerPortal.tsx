@@ -16,6 +16,7 @@ import {
   Heart,
   HelpCircle,
   ImagePlus,
+  Loader2,
   LogOut,
   Mail,
   MapPin,
@@ -57,7 +58,9 @@ import {
   formatBDT,
   getDistrictsForDivision,
   isManualPaymentConfigured,
+  removeProfileAvatar,
   uploadPaymentReceipt,
+  uploadProfileAvatar,
 } from '../lib/api.ts';
 import { type AppLanguage, getUiCopy, isValidBangladeshPhoneInput, localizeStatus } from '../lib/i18n.ts';
 import { realtimeClient } from '../lib/realtime.ts';
@@ -154,9 +157,21 @@ export function CustomerAccountView({
 
   const [editingProfile, setEditingProfile] = useState(false);
   const [pName, setPName] = useState(user?.name || '');
+  const [pEmail, setPEmail] = useState(user?.email || '');
   const [pPhone, setPPhone] = useState(user?.phone || '');
+  const [pGender, setPGender] = useState(user?.gender || '');
+  const [pDob, setPDob] = useState(user?.date_of_birth || '');
+  const [pAddress, setPAddress] = useState(user?.address || '');
   const [pDivision, setPDivision] = useState(user?.division || 'Dhaka');
+  const [pDistrict, setPDistrict] = useState(user?.district || 'Dhaka');
   const [profileSaved, setProfileSaved] = useState(false);
+  const [avatarPreviewUrl, setAvatarPreviewUrl] = useState('');
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [avatarProgress, setAvatarProgress] = useState(0);
+  const [avatarError, setAvatarError] = useState('');
+  const [avatarImgErr, setAvatarImgErr] = useState(false);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
 
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
 
@@ -287,6 +302,18 @@ export function CustomerAccountView({
   };
 
   useEffect(() => {
+    setAvatarImgErr(false);
+  }, [user?.avatar_url]);
+
+  useEffect(() => {
+    return () => {
+      if (avatarPreviewUrl) {
+        URL.revokeObjectURL(avatarPreviewUrl);
+      }
+    };
+  }, [avatarPreviewUrl]);
+
+  useEffect(() => {
     loadActiveCoupons();
     if (!user) {
       setMyTickets([]);
@@ -294,9 +321,14 @@ export function CustomerAccountView({
       setLoyaltyData(null);
       return;
     }
-    setPName(user.name);
-    setPPhone(user.phone);
-    setPDivision(user.division);
+    setPName(user.name || '');
+    setPEmail(user.email || '');
+    setPPhone(user.phone || '');
+    setPGender(user.gender || '');
+    setPDob(user.date_of_birth || '');
+    setPAddress(user.address || '');
+    setPDivision(user.division || 'Dhaka');
+    setPDistrict(user.district || user.division || 'Dhaka');
     setAddrPhone(user.phone || '');
     setAddrDivision(user.division || 'Dhaka');
     setAddrDistrict(user.district || user.division || 'Dhaka');
@@ -364,13 +396,88 @@ export function CustomerAccountView({
     };
   }, []);
 
+  const handleAvatarFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setAvatarError('');
+    setAccountErr('');
+    const fileNameLower = file.name.toLowerCase();
+    const mimeOk = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(file.type.toLowerCase());
+    const extOk = /\.(jpg|jpeg|png|webp)$/i.test(fileNameLower);
+    if (!mimeOk && !extOk) {
+      setAvatarError(isBn ? 'শুধুমাত্র JPG, JPEG, PNG বা WEBP ছবি অনুমোদিত।' : 'Please choose a JPG, JPEG, PNG, or WEBP image.');
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setAvatarError(isBn ? 'প্রোফাইল ছবির আকার ৪ MB বা তার কম হতে হবে।' : 'Profile picture must be 4 MB or smaller.');
+      return;
+    }
+
+    const preview = URL.createObjectURL(file);
+    setAvatarPreviewUrl(preview);
+    setAvatarUploading(true);
+    setAvatarProgress(8);
+    try {
+      const res = await uploadProfileAvatar(file, (pct) => setAvatarProgress(pct));
+      setAvatarImgErr(false);
+      onUserUpdated(res.user);
+      setOrders((prev) => prev.map((ord) => ({ ...ord, customer_avatar_url: res.avatarUrl })));
+      setProfileSaved(true);
+      setTimeout(() => setProfileSaved(false), 3000);
+    } catch (err) {
+      setAvatarError(
+        err instanceof Error
+          ? err.message
+          : isBn
+          ? 'প্রোফাইল ছবি আপলোড করা যায়নি।'
+          : 'Unable to upload profile picture.'
+      );
+    } finally {
+      setAvatarUploading(false);
+      setAvatarProgress(0);
+      setAvatarPreviewUrl('');
+      URL.revokeObjectURL(preview);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    setAvatarError('');
+    setAccountErr('');
+    setAvatarUploading(true);
+    setAvatarProgress(35);
+    try {
+      const res = await removeProfileAvatar();
+      onUserUpdated(res.user);
+      setOrders((prev) => prev.map((ord) => ({ ...ord, customer_avatar_url: '' })));
+      setProfileSaved(true);
+      setTimeout(() => setProfileSaved(false), 3000);
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : isBn ? 'ছবি মুছে ফেলা যায়নি।' : 'Unable to remove profile picture.');
+    } finally {
+      setAvatarUploading(false);
+      setAvatarProgress(0);
+    }
+  };
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setAccountErr('');
     try {
       const res = await apiFetch<{ user: User }>('/auth/profile', {
         method: 'PUT',
-        body: JSON.stringify({ name: pName, phone: pPhone, division: pDivision, district: pDivision }),
+        body: JSON.stringify({
+          full_name: pName.trim(),
+          name: pName.trim(),
+          email: pEmail.trim(),
+          phone: pPhone.trim(),
+          gender: pGender,
+          date_of_birth: pDob,
+          address: pAddress.trim(),
+          division: pDivision,
+          district: pDistrict || pDivision,
+        }),
       });
       onUserUpdated(res.user);
       setProfileSaved(true);
@@ -726,11 +833,32 @@ export function CustomerAccountView({
         >
           {user && (
             <div className="text-center pb-4 mb-3 border-b border-[#E4E7EC] dark:border-slate-800">
-              <div className="w-20 h-20 mx-auto rounded-full bg-gradient-to-br from-[#EAF2FF] to-[#CFE0FF] dark:from-slate-800 dark:to-slate-700 border-2 border-[#0755E9]/20 flex items-center justify-center text-[#0755E9] dark:text-blue-300 font-display font-extrabold text-2xl relative shadow-2xs">
-                {userInitial}
-                <span className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-white dark:bg-slate-900 border border-[#DCE5F5] dark:border-slate-700 flex items-center justify-center text-[#0755E9] shadow-2xs">
-                  <Camera className="w-3 h-3" />
+              <div className="w-20 h-20 mx-auto rounded-full bg-gradient-to-br from-[#EAF2FF] to-[#CFE0FF] dark:from-slate-800 dark:to-slate-700 border-2 border-[#0755E9]/25 flex items-center justify-center text-[#0755E9] dark:text-blue-300 font-display font-extrabold text-2xl relative shadow-2xs">
+                <span className="w-full h-full rounded-full overflow-hidden flex items-center justify-center">
+                  {(avatarPreviewUrl || user.avatar_url) && !avatarImgErr ? (
+                    <img
+                      src={avatarPreviewUrl || user.avatar_url}
+                      alt={user.name}
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarImgErr(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    userInitial
+                  )}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('profile');
+                    setEditingProfile(true);
+                  }}
+                  aria-label="Change profile picture"
+                  title={isBn ? 'প্রোফাইল ছবি পরিবর্তন করুন' : 'Change profile picture'}
+                  className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-white dark:bg-slate-900 border border-[#DCE5F5] dark:border-slate-700 flex items-center justify-center text-[#0755E9] hover:bg-[#EAF2FF] shadow-2xs cursor-pointer"
+                >
+                  <Camera className="w-3 h-3" />
+                </button>
               </div>
               <p className="font-display font-bold text-base text-[#071B42] dark:text-white truncate mt-3">{user.name}</p>
               <p className="text-xs text-[#0755E9] dark:text-blue-400 truncate mt-0.5">{user.email}</p>
@@ -896,25 +1024,183 @@ export function CustomerAccountView({
                     {editingProfile ? (
                       <form
                         onSubmit={handleSaveProfile}
-                        className="p-5 rounded-2xl bg-[#F7F9FD] dark:bg-slate-800/70 border border-[#DCE5F5] dark:border-slate-700 space-y-4 max-w-2xl"
+                        className="p-5 sm:p-6 rounded-2xl bg-[#F7F9FD] dark:bg-slate-800/70 border border-[#DCE5F5] dark:border-slate-700 space-y-5 max-w-3xl"
                       >
-                        <h2 className="font-display font-bold text-base text-[#071B42] dark:text-white">
-                          {ui.profileSettings}
-                        </h2>
-                        <div>
-                          <label className="block text-xs font-semibold text-[#17233C] dark:text-slate-200 mb-1">
-                            {ui.fullName.replace(' *', '')}
-                          </label>
-                          <input value={pName} onChange={(e) => setPName(e.target.value)} className={inputCls} />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h2 className="font-display font-bold text-base text-[#071B42] dark:text-white">
+                            {ui.profileSettings}
+                          </h2>
+                          <span className="text-[11px] font-medium text-[#64748B] dark:text-slate-400">
+                            {isBn ? 'তথ্য সরাসরি সেভ হয়' : 'Synced securely across your NEXORA account'}
+                          </span>
                         </div>
+
+                        {/* Profile Picture Uploader (Android Gallery & Camera + Live Preview + Progress) */}
+                        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#DCE5F5] dark:border-slate-700 flex flex-col sm:flex-row sm:items-center gap-4">
+                          <div className="relative w-20 h-20 rounded-full bg-[#EAF2FF] dark:bg-slate-800 border-2 border-[#0755E9]/25 flex items-center justify-center text-[#0755E9] dark:text-blue-300 font-display font-extrabold text-2xl shrink-0 overflow-hidden mx-auto sm:mx-0">
+                            {(avatarPreviewUrl || user.avatar_url) && !avatarImgErr ? (
+                              <img
+                                src={avatarPreviewUrl || user.avatar_url}
+                                alt={user.name}
+                                referrerPolicy="no-referrer"
+                                onError={() => setAvatarImgErr(true)}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              userInitial
+                            )}
+                            {avatarUploading && (
+                              <div className="absolute inset-0 bg-[#061B59]/55 flex items-center justify-center text-white">
+                                <Loader2 className="w-5 h-5 animate-spin" />
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex-1 min-w-0 space-y-2.5 text-center sm:text-left">
+                            <div>
+                              <p className="text-xs font-bold text-[#071B42] dark:text-white">
+                                {isBn ? 'প্রোফাইল ছবি' : 'Profile Picture'}
+                              </p>
+                              <p className="text-[11px] text-[#64748B] dark:text-slate-400">
+                                {isBn
+                                  ? 'JPG, PNG বা WEBP (সর্বোচ্চ ৪ MB) — গ্যালারি বা ক্যামেরা থেকে আপলোড করুন।'
+                                  : 'JPG, JPEG, PNG or WEBP up to 4 MB. Works on mobile gallery & camera.'}
+                              </p>
+                            </div>
+
+                            {/* Hidden native pickers for Android Gallery & Front Camera */}
+                            <input
+                              ref={galleryInputRef}
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              onChange={handleAvatarFileSelected}
+                              className="sr-only"
+                            />
+                            <input
+                              ref={cameraInputRef}
+                              type="file"
+                              accept="image/*"
+                              capture="user"
+                              onChange={handleAvatarFileSelected}
+                              className="sr-only"
+                            />
+
+                            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                              <button
+                                type="button"
+                                disabled={avatarUploading}
+                                onClick={() => galleryInputRef.current?.click()}
+                                className="inline-flex items-center gap-1.5 px-3.5 min-h-[36px] rounded-xl bg-[#0755E9] hover:bg-[#0645C4] disabled:opacity-55 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                <ImagePlus className="w-3.5 h-3.5" />
+                                <span>
+                                  {user.avatar_url
+                                    ? isBn ? 'ছবি পরিবর্তন করুন' : 'Change Photo'
+                                    : isBn ? 'গ্যালারি থেকে বাছাই করুন' : 'Choose from Gallery'}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={avatarUploading}
+                                onClick={() => cameraInputRef.current?.click()}
+                                className="inline-flex items-center gap-1.5 px-3.5 min-h-[36px] rounded-xl border border-[#DCE5F5] dark:border-slate-700 bg-[#F7F9FD] dark:bg-slate-800 hover:border-[#0755E9] disabled:opacity-55 text-[#0755E9] dark:text-blue-400 text-xs font-semibold cursor-pointer"
+                              >
+                                <Camera className="w-3.5 h-3.5" />
+                                <span>{isBn ? 'ক্যামেরা দিয়ে তুলুন' : 'Take Photo'}</span>
+                              </button>
+
+                              {user.avatar_url && (
+                                <button
+                                  type="button"
+                                  disabled={avatarUploading}
+                                  onClick={handleRemoveAvatar}
+                                  className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-xl border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-55 text-xs font-semibold cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>{isBn ? 'মুছে ফেলুন' : 'Remove'}</span>
+                                </button>
+                              )}
+                            </div>
+
+                            {avatarUploading && (
+                              <div className="space-y-1">
+                                <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                                  <div
+                                    className="h-full bg-[#0755E9] transition-all duration-150"
+                                    style={{ width: `${Math.max(8, avatarProgress)}%` }}
+                                  />
+                                </div>
+                                <p className="text-[11px] font-semibold text-[#0755E9] dark:text-blue-400 tabular-nums">
+                                  {isBn ? `আপলোড হচ্ছে... ${avatarProgress}%` : `Uploading... ${avatarProgress}%`}
+                                </p>
+                              </div>
+                            )}
+
+                            {avatarError && (
+                              <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">{avatarError}</p>
+                            )}
+                          </div>
+                        </div>
+
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          <div>
+                            <label className="block text-xs font-semibold text-[#17233C] dark:text-slate-200 mb-1">
+                              {ui.fullName.replace(' *', '')} *
+                            </label>
+                            <input
+                              required
+                              minLength={2}
+                              value={pName}
+                              onChange={(e) => setPName(e.target.value)}
+                              className={inputCls}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-[#17233C] dark:text-slate-200 mb-1">
+                              {isBn ? 'ইমেইল ঠিকানা *' : 'Email Address *'}
+                            </label>
+                            <input
+                              type="email"
+                              required
+                              value={pEmail}
+                              onChange={(e) => setPEmail(e.target.value)}
+                              className={inputCls}
+                            />
+                          </div>
                           <div>
                             <label className="block text-xs font-semibold text-[#17233C] dark:text-slate-200 mb-1">
                               {ui.bdPhone.replace(' *', '')}
                             </label>
                             <input
+                              type="tel"
                               value={pPhone}
                               onChange={(e) => setPPhone(e.target.value)}
+                              placeholder="017XXXXXXXX"
+                              className={`${inputCls} tabular-nums`}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-[#17233C] dark:text-slate-200 mb-1">
+                              {isBn ? 'লিঙ্গ (Gender)' : 'Gender'}
+                            </label>
+                            <select value={pGender} onChange={(e) => setPGender(e.target.value)} className={inputCls}>
+                              <option value="">{isBn ? 'নির্বাচন করুন' : 'Select gender'}</option>
+                              <option value="male">{isBn ? 'পুরুষ' : 'Male'}</option>
+                              <option value="female">{isBn ? 'নারী' : 'Female'}</option>
+                              <option value="other">{isBn ? 'অন্যান্য' : 'Other'}</option>
+                              <option value="prefer_not_to_say">{isBn ? 'প্রকাশ করতে ইচ্ছুক নই' : 'Prefer not to say'}</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-[#17233C] dark:text-slate-200 mb-1">
+                              {isBn ? 'জন্ম তারিখ' : 'Date of Birth'}
+                            </label>
+                            <input
+                              type="date"
+                              max={new Date().toISOString().slice(0, 10)}
+                              value={pDob}
+                              onChange={(e) => setPDob(e.target.value)}
                               className={`${inputCls} tabular-nums`}
                             />
                           </div>
@@ -922,7 +1208,18 @@ export function CustomerAccountView({
                             <label className="block text-xs font-semibold text-[#17233C] dark:text-slate-200 mb-1">
                               {ui.division.replace(' *', '')}
                             </label>
-                            <select value={pDivision} onChange={(e) => setPDivision(e.target.value)} className={inputCls}>
+                            <select
+                              value={pDivision}
+                              onChange={(e) => {
+                                const nextDiv = e.target.value;
+                                setPDivision(nextDiv);
+                                const districts = getDistrictsForDivision(nextDiv);
+                                if (!districts.includes(pDistrict)) {
+                                  setPDistrict(districts[0] || nextDiv);
+                                }
+                              }}
+                              className={inputCls}
+                            >
                               {BD_DIVISIONS.map((d) => (
                                 <option key={d} value={d}>
                                   {d}
@@ -930,7 +1227,31 @@ export function CustomerAccountView({
                               ))}
                             </select>
                           </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-[#17233C] dark:text-slate-200 mb-1">
+                              {isBn ? 'জেলা' : 'District'}
+                            </label>
+                            <select value={pDistrict} onChange={(e) => setPDistrict(e.target.value)} className={inputCls}>
+                              {getDistrictsForDivision(pDivision).map((dist) => (
+                                <option key={dist} value={dist}>
+                                  {dist}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-xs font-semibold text-[#17233C] dark:text-slate-200 mb-1">
+                              {isBn ? 'ঠিকানা' : 'Address'}
+                            </label>
+                            <input
+                              value={pAddress}
+                              onChange={(e) => setPAddress(e.target.value)}
+                              placeholder={isBn ? 'বাসা নং, রোড, এলাকা...' : 'House, Road, Area...'}
+                              className={inputCls}
+                            />
+                          </div>
                         </div>
+
                         <div className="flex flex-wrap items-center gap-2 pt-1">
                           <button
                             type="submit"
@@ -949,10 +1270,30 @@ export function CustomerAccountView({
                       </form>
                     ) : (
                       <div className="rounded-2xl bg-[#F7F9FD] dark:bg-slate-800/60 border border-[#E4E7EC] dark:border-slate-700 p-5 flex flex-col sm:flex-row items-start sm:items-center gap-5">
-                        <div className="w-24 h-24 rounded-full bg-[#EAF2FF] dark:bg-slate-800 border-2 border-[#DCE5F5] dark:border-slate-700 flex items-center justify-center text-[#0755E9] dark:text-blue-300 font-display font-extrabold text-3xl shrink-0">
-                          {userInitial}
+                        <div className="relative w-24 h-24 rounded-full bg-[#EAF2FF] dark:bg-slate-800 border-2 border-[#DCE5F5] dark:border-slate-700 flex items-center justify-center text-[#0755E9] dark:text-blue-300 font-display font-extrabold text-3xl shrink-0">
+                          <span className="w-full h-full rounded-full overflow-hidden flex items-center justify-center">
+                            {user.avatar_url && !avatarImgErr ? (
+                              <img
+                                src={user.avatar_url}
+                                alt={user.name}
+                                referrerPolicy="no-referrer"
+                                onError={() => setAvatarImgErr(true)}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              userInitial
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setEditingProfile(true)}
+                            aria-label="Edit profile picture"
+                            className="absolute bottom-0 right-0 w-7 h-7 rounded-full bg-[#0755E9] text-white border-2 border-white dark:border-slate-900 flex items-center justify-center shadow-xs hover:bg-[#0645C4] cursor-pointer"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                          </button>
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-10 gap-y-3 flex-1 min-w-0">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-3 flex-1 min-w-0">
                           <div>
                             <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-slate-400">
                               {isBn ? 'নাম' : 'Name'}
@@ -975,12 +1316,36 @@ export function CustomerAccountView({
                           </div>
                           <div>
                             <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-slate-400">
+                              {isBn ? 'লিঙ্গ' : 'Gender'}
+                            </p>
+                            <p className="font-semibold text-sm text-[#17233C] dark:text-slate-100 capitalize">
+                              {user.gender ? user.gender.replace(/_/g, ' ') : isBn ? 'উল্লেখ নেই' : 'Not set'}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-slate-400">
+                              {isBn ? 'জন্ম তারিখ' : 'Date of Birth'}
+                            </p>
+                            <p className="font-semibold text-sm text-[#17233C] dark:text-slate-100 tabular-nums">
+                              {user.date_of_birth || (isBn ? 'উল্লেখ নেই' : 'Not set')}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-slate-400">
                               {isBn ? 'লোকেশন' : 'Location'}
                             </p>
                             <p className="font-semibold text-sm text-[#17233C] dark:text-slate-100">
                               {user.district || user.division || 'Dhaka'}, Bangladesh
                             </p>
                           </div>
+                          {user.address && (
+                            <div className="sm:col-span-2 lg:col-span-3">
+                              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B] dark:text-slate-400">
+                                {isBn ? 'ঠিকানা' : 'Address'}
+                              </p>
+                              <p className="font-semibold text-sm text-[#17233C] dark:text-slate-100">{user.address}</p>
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -1270,9 +1635,23 @@ export function CustomerAccountView({
                     return (
                       <div key={ord.id} className="border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-4 space-y-3 bg-white dark:bg-slate-900">
                         <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#E4E7EC] dark:border-slate-800">
-                          <div>
-                            <span className="font-mono font-bold text-sm text-[#0755E9] dark:text-blue-400">{ord.order_number}</span>
-                            <span className="text-xs text-[#64748B] dark:text-slate-400 ml-2">{ord.created_at.slice(0, 10)}</span>
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {(ord.customer_avatar_url || user?.avatar_url) && !avatarImgErr ? (
+                              <img
+                                src={ord.customer_avatar_url || user?.avatar_url}
+                                alt={ord.customer_name}
+                                referrerPolicy="no-referrer"
+                                className="w-7 h-7 rounded-full object-cover border border-[#DCE5F5] dark:border-slate-700 shrink-0"
+                              />
+                            ) : (
+                              <span className="w-7 h-7 rounded-full bg-[#EAF2FF] dark:bg-slate-800 text-[#0755E9] dark:text-blue-400 font-bold text-[11px] flex items-center justify-center shrink-0">
+                                {(ord.customer_name || user?.name || 'U').trim().charAt(0).toUpperCase()}
+                              </span>
+                            )}
+                            <div className="min-w-0">
+                              <span className="font-mono font-bold text-sm text-[#0755E9] dark:text-blue-400">{ord.order_number}</span>
+                              <span className="text-xs text-[#64748B] dark:text-slate-400 ml-2">{ord.created_at.slice(0, 10)}</span>
+                            </div>
                           </div>
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             <span className={`px-2.5 py-0.5 rounded-full border font-semibold capitalize ${getStatusPillClass(ord.order_status)}`}>
@@ -1751,8 +2130,22 @@ export function CustomerAccountView({
                 {trackError && <p className="text-xs text-red-600 dark:text-red-400">{trackError}</p>}
                 {trackedOrder && (
                   <div className="p-5 rounded-2xl bg-[#F7F9FD] dark:bg-slate-800 border border-[#DCE5F5] dark:border-slate-700 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono font-bold text-base text-[#0755E9] dark:text-blue-400">{trackedOrder.order_number}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {(trackedOrder.customer_avatar_url || user?.avatar_url) && !avatarImgErr ? (
+                          <img
+                            src={trackedOrder.customer_avatar_url || user?.avatar_url}
+                            alt={trackedOrder.customer_name}
+                            referrerPolicy="no-referrer"
+                            className="w-7 h-7 rounded-full object-cover border border-[#DCE5F5] dark:border-slate-700 shrink-0"
+                          />
+                        ) : (
+                          <span className="w-7 h-7 rounded-full bg-[#EAF2FF] dark:bg-slate-800 text-[#0755E9] dark:text-blue-400 font-bold text-[11px] flex items-center justify-center shrink-0">
+                            {(trackedOrder.customer_name || user?.name || 'U').trim().charAt(0).toUpperCase()}
+                          </span>
+                        )}
+                        <span className="font-mono font-bold text-base text-[#0755E9] dark:text-blue-400">{trackedOrder.order_number}</span>
+                      </div>
                       <span className="font-bold text-sm text-[#17233C] dark:text-white tabular-nums">{formatBDT(trackedOrder.total_amount)}</span>
                     </div>
                     {(trackedOrder.courier_name || trackedOrder.tracking_number || trackedOrder.shipment_status || trackedOrder.steadfast_tracking_code) && (
@@ -2309,19 +2702,33 @@ export function CustomerAccountView({
                 </div>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-[#F7F9FD] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 space-y-1">
-                <p className="font-semibold text-[#071B42] dark:text-white">
-                  {detailOrder.customer_name} · {detailOrder.phone}
-                </p>
-                <p className="text-[#64748B] dark:text-slate-300">
-                  {detailOrder.full_address}, {detailOrder.upazila}, {detailOrder.district}, {detailOrder.division}
-                </p>
-                {detailOrder.courier_name && (
-                  <p className="text-[#0755E9] dark:text-blue-400 font-medium pt-1">
-                    {detailOrder.courier_name}
-                    {detailOrder.tracking_number ? ` · Tracking #${detailOrder.tracking_number}` : ''}
-                  </p>
+              <div className="p-3.5 rounded-xl bg-[#F7F9FD] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 flex items-start gap-3">
+                {(detailOrder.customer_avatar_url || user?.avatar_url) && !avatarImgErr ? (
+                  <img
+                    src={detailOrder.customer_avatar_url || user?.avatar_url}
+                    alt={detailOrder.customer_name}
+                    referrerPolicy="no-referrer"
+                    className="w-10 h-10 rounded-full object-cover border border-[#DCE5F5] dark:border-slate-700 shrink-0"
+                  />
+                ) : (
+                  <span className="w-10 h-10 rounded-full bg-[#EAF2FF] dark:bg-slate-900 text-[#0755E9] dark:text-blue-400 font-bold text-sm flex items-center justify-center shrink-0">
+                    {(detailOrder.customer_name || user?.name || 'U').trim().charAt(0).toUpperCase()}
+                  </span>
                 )}
+                <div className="space-y-1 min-w-0">
+                  <p className="font-semibold text-[#071B42] dark:text-white">
+                    {detailOrder.customer_name} · {detailOrder.phone}
+                  </p>
+                  <p className="text-[#64748B] dark:text-slate-300">
+                    {detailOrder.full_address}, {detailOrder.upazila}, {detailOrder.district}, {detailOrder.division}
+                  </p>
+                  {detailOrder.courier_name && (
+                    <p className="text-[#0755E9] dark:text-blue-400 font-medium pt-1">
+                      {detailOrder.courier_name}
+                      {detailOrder.tracking_number ? ` · Tracking #${detailOrder.tracking_number}` : ''}
+                    </p>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-2">

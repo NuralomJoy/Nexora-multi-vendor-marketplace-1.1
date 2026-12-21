@@ -1,3 +1,4 @@
+import type { User } from '../types.ts';
 import { realtimeClient } from './realtime.ts';
 
 let authToken: string | null = null;
@@ -40,7 +41,12 @@ export async function apiFetch<T = unknown>(path: string, options: ApiFetchOptio
     headers['Authorization'] = `Bearer ${authToken}`;
   }
 
-  const res = await fetch(`/api${path}`, {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const fullPath = normalizedPath.startsWith('/api/') || normalizedPath === '/api'
+    ? normalizedPath
+    : `/api${normalizedPath}`;
+
+  const res = await fetch(fullPath, {
     cache: cacheMode,
     ...fetchOptions,
     headers,
@@ -48,7 +54,9 @@ export async function apiFetch<T = unknown>(path: string, options: ApiFetchOptio
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+    throw new Error(
+      (data as { error?: string }).error || `Request failed (${res.status}) for ${fullPath}`
+    );
   }
   return data as T;
 }
@@ -74,6 +82,57 @@ export async function uploadPaymentReceipt(file: File): Promise<{ url: string; p
     throw new Error((data as { error?: string }).error || `Receipt upload failed (${res.status})`);
   }
   return data as { url: string; previewUrl: string; fileName: string };
+}
+
+export function uploadProfileAvatar(
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<{ ok: boolean; avatarUrl: string; user: User }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/profile/avatar', true);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+    xhr.setRequestHeader('x-guest-session', guestSessionId);
+    if (authToken) {
+      xhr.setRequestHeader('Authorization', `Bearer ${authToken}`);
+    }
+
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && evt.total > 0) {
+        onProgress?.(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Network error while uploading profile picture.'));
+    };
+
+    xhr.onload = () => {
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
+      } catch {
+        payload = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && payload.user) {
+        onProgress?.(100);
+        resolve(payload as { ok: boolean; avatarUrl: string; user: User });
+      } else {
+        reject(new Error(String(payload.error || `Profile photo upload failed (${xhr.status})`)));
+      }
+    };
+
+    const form = new FormData();
+    form.append('avatar', file);
+    xhr.send(form);
+  });
+}
+
+export async function removeProfileAvatar(): Promise<{ ok: boolean; avatarUrl: string; user: User }> {
+  return apiFetch<{ ok: boolean; avatarUrl: string; user: User }>('/profile/avatar', {
+    method: 'DELETE',
+  });
 }
 
 export async function fetchAuthorizedBlobUrl(url: string): Promise<{ objectUrl: string; mimeType: string }> {

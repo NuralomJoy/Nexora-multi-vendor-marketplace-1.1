@@ -37,10 +37,16 @@ export interface User {
   id: number;
   name: string;
   email: string;
+  username?: string;
   phone: string;
   role: UserRole;
   division: string;
   district: string;
+  gender?: string;
+  date_of_birth?: string;
+  address?: string;
+  avatar_url?: string;
+  updated_at?: string;
   storeId?: number | null;
   storeStatus?: 'active' | 'pending' | 'suspended' | null;
   admin_label?: string;
@@ -300,6 +306,7 @@ export interface Order {
   order_number: string;
   customer_id: number | null;
   customer_name: string;
+  customer_avatar_url?: string;
   phone: string;
   division: string;
   district: string;

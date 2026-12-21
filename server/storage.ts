@@ -55,7 +55,39 @@ function encodeStoragePath(relativeKey: string): string {
     .join('/');
 }
 
-export type UploadFolder = 'products' | 'assets' | 'receipts';
+export type UploadFolder = 'products' | 'assets' | 'receipts' | 'profile-images';
+
+function resolveSupabaseBucket(folder: UploadFolder, defaultBucket: string): string {
+  if (folder === 'profile-images') {
+    return String(process.env.SUPABASE_PROFILE_BUCKET || '').trim() || 'profile-images';
+  }
+  return defaultBucket;
+}
+
+function buildSupabaseObjectKey(folder: UploadFolder, safeName: string): string {
+  if (folder === 'profile-images') return safeName;
+  if (folder === 'products') return `products/${safeName}`;
+  if (folder === 'receipts') return `receipts/${safeName}`;
+  return safeName;
+}
+
+async function ensureSupabaseBucket(url: string, serviceRoleKey: string, bucket: string): Promise<void> {
+  await fetch(`${url}/storage/v1/bucket`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${serviceRoleKey}`,
+      apikey: serviceRoleKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      id: bucket,
+      name: bucket,
+      public: false,
+      file_size_limit: 5 * 1024 * 1024,
+      allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp'],
+    }),
+  }).catch(() => {});
+}
 
 function sanitizeKeySegment(seg: string): string | null {
   const clean = seg.trim();
@@ -208,12 +240,15 @@ function resolveLocalDirectory(folder: UploadFolder): string {
     return path.resolve(process.cwd(), 'data', 'private', 'receipts');
   }
   const baseUploadsDir = path.resolve(process.cwd(), 'data', 'uploads');
-  return folder === 'products' ? path.join(baseUploadsDir, 'products') : baseUploadsDir;
+  if (folder === 'products') return path.join(baseUploadsDir, 'products');
+  if (folder === 'profile-images') return path.join(baseUploadsDir, 'profile-images');
+  return baseUploadsDir;
 }
 
 function buildRelativeStorageKey(folder: UploadFolder, safeName: string): string {
   if (folder === 'products') return `products/${safeName}`;
   if (folder === 'receipts') return `receipts/${safeName}`;
+  if (folder === 'profile-images') return `profile-images/${safeName}`;
   return safeName;
 }
 
@@ -235,20 +270,28 @@ export async function saveUploadedFile(input: SaveUploadInput): Promise<string> 
   if (backend === 'supabase-storage') {
     const cfg = getConfiguredSupabaseStorage();
     if (!cfg) throw new StorageNotConfiguredError();
-    const encodedKey = encodeStoragePath(relativeKey);
-    const endpoint = `${cfg.url}/storage/v1/object/${encodeURIComponent(cfg.bucket)}/${encodedKey}`;
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${cfg.serviceRoleKey}`,
-        apikey: cfg.serviceRoleKey,
-        'Content-Type': input.mimeType,
-        'x-upsert': 'true',
-      },
-      body: new Uint8Array(input.buffer),
-    });
+    const bucket = resolveSupabaseBucket(input.folder, cfg.bucket);
+    const objectKey = buildSupabaseObjectKey(input.folder, safeName);
+    const encodedKey = encodeStoragePath(objectKey);
+    const endpoint = `${cfg.url}/storage/v1/object/${encodeURIComponent(bucket)}/${encodedKey}`;
+    const doUpload = () =>
+      fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfg.serviceRoleKey}`,
+          apikey: cfg.serviceRoleKey,
+          'Content-Type': input.mimeType,
+          'x-upsert': 'true',
+        },
+        body: new Uint8Array(input.buffer),
+      });
+    let res = await doUpload();
+    if (!res.ok && (res.status === 400 || res.status === 404)) {
+      await ensureSupabaseBucket(cfg.url, cfg.serviceRoleKey, bucket);
+      res = await doUpload();
+    }
     if (!res.ok) {
-      throw new Error(`Supabase Storage upload failed (HTTP ${res.status}). Confirm bucket "${cfg.bucket}" exists.`);
+      throw new Error(`Supabase Storage upload failed (HTTP ${res.status}). Confirm bucket "${bucket}" exists.`);
     }
     return input.folder === 'receipts' ? `/api/payments/receipts/${safeName}` : `/uploads/${relativeKey}`;
   }
@@ -292,8 +335,10 @@ export async function readUploadedFile(folder: UploadFolder, fileName: string): 
   if (backend === 'supabase-storage') {
     const cfg = getConfiguredSupabaseStorage();
     if (!cfg) return null;
-    const encodedKey = encodeStoragePath(relativeKey);
-    const endpoint = `${cfg.url}/storage/v1/object/${encodeURIComponent(cfg.bucket)}/${encodedKey}`;
+    const bucket = resolveSupabaseBucket(folder, cfg.bucket);
+    const objectKey = buildSupabaseObjectKey(folder, safeName);
+    const encodedKey = encodeStoragePath(objectKey);
+    const endpoint = `${cfg.url}/storage/v1/object/${encodeURIComponent(bucket)}/${encodedKey}`;
     const res = await fetch(endpoint, {
       method: 'GET',
       headers: {
@@ -346,17 +391,30 @@ export async function deleteUploadedFile(publicUrl: string): Promise<void> {
   const backend = getStorageBackendName();
 
   let relativeKey = '';
+  let targetFolder: UploadFolder = 'assets';
+  let targetFileName = '';
   let isPrivateReceipt = false;
   if (cleanUrl.startsWith('/api/payments/receipts/')) {
     const rawName = cleanUrl.slice('/api/payments/receipts/'.length).split('?')[0];
     const safe = sanitizeKeySegment(rawName);
     if (!safe) return;
     relativeKey = `receipts/${safe}`;
+    targetFolder = 'receipts';
+    targetFileName = safe;
     isPrivateReceipt = true;
+  } else if (cleanUrl.startsWith('/uploads/profile-images/')) {
+    const rawName = cleanUrl.slice('/uploads/profile-images/'.length).split('?')[0];
+    const safe = sanitizeKeySegment(rawName);
+    if (!safe) return;
+    relativeKey = `profile-images/${safe}`;
+    targetFolder = 'profile-images';
+    targetFileName = safe;
   } else if (cleanUrl.startsWith('/uploads/')) {
-    relativeKey = cleanUrl.slice('/uploads/'.length);
+    relativeKey = cleanUrl.slice('/uploads/'.length).split('?')[0];
     const parts = relativeKey.split('/');
     if (parts.some((p) => !sanitizeKeySegment(p))) return;
+    targetFolder = parts[0] === 'products' ? 'products' : 'assets';
+    targetFileName = parts[parts.length - 1];
   } else {
     return;
   }
@@ -365,8 +423,10 @@ export async function deleteUploadedFile(publicUrl: string): Promise<void> {
     const cfg = getConfiguredSupabaseStorage();
     if (!cfg) return;
     try {
-      const encodedKey = encodeStoragePath(relativeKey);
-      const endpoint = `${cfg.url}/storage/v1/object/${encodeURIComponent(cfg.bucket)}/${encodedKey}`;
+      const bucket = resolveSupabaseBucket(targetFolder, cfg.bucket);
+      const objectKey = buildSupabaseObjectKey(targetFolder, targetFileName);
+      const encodedKey = encodeStoragePath(objectKey);
+      const endpoint = `${cfg.url}/storage/v1/object/${encodeURIComponent(bucket)}/${encodedKey}`;
       await fetch(endpoint, {
         method: 'DELETE',
         headers: {

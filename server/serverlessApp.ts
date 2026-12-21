@@ -28,7 +28,7 @@ const resolvePublicOrigin = (req: express.Request): string => {
 };
 
 const serveUpload =
-  (folder: 'products' | 'assets'): express.RequestHandler =>
+  (folder: 'products' | 'assets' | 'profile-images'): express.RequestHandler =>
   async (req, res, next) => {
     try {
       const filename = String(req.params.filename || '').trim();
@@ -54,7 +54,7 @@ export function createServerlessApp(platformLabel = 'Serverless'): express.Expre
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
     res.setHeader(
       'Content-Security-Policy',
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' blob: data:; connect-src 'self' ws: wss: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
@@ -139,8 +139,10 @@ export function createServerlessApp(platformLabel = 'Serverless'): express.Expre
     res.status(403).json({ error: 'Receipt images require authenticated access.' });
   });
   app.get('/uploads/products/:filename', serveUpload('products'));
+  app.get('/uploads/profile-images/:filename', serveUpload('profile-images'));
   app.get('/uploads/:filename', serveUpload('assets'));
   app.get('/api/uploads/products/:filename', serveUpload('products'));
+  app.get('/api/uploads/profile-images/:filename', serveUpload('profile-images'));
   app.get('/api/uploads/:filename', serveUpload('assets'));
 
   // Lazy DB schema & seed initialization for every non-health API request

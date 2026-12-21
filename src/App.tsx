@@ -1093,6 +1093,14 @@ export default function App() {
             googleOAuthEnabled={googleOAuthEnabled}
             settings={liveSettings}
             lang={activeLang}
+            accessNotice={
+              user && user.role !== 'admin'
+                ? activeLang === 'bn'
+                  ? 'অ্যাডমিন ড্যাশবোর্ডে প্রবেশের জন্য অনুমোদিত অ্যাডমিনিস্ট্রেটর অ্যাকাউন্ট দিয়ে সাইন ইন করুন।'
+                  : 'Access restricted: sign in with an authorized Administrator account to access the Admin Dashboard.'
+                : undefined
+            }
+            onNavigateMode={(nextMode) => navigate({ name: 'auth', mode: nextMode })}
             onBackToStore={() => navigate({ name: 'home' })}
             onSuccess={handleAuthSuccess}
           />
@@ -1124,6 +1132,14 @@ export default function App() {
             googleOAuthEnabled={googleOAuthEnabled}
             settings={liveSettings}
             lang={activeLang}
+            accessNotice={
+              user && user.role !== 'seller'
+                ? activeLang === 'bn'
+                  ? 'সেলার ড্যাশবোর্ডে প্রবেশের জন্য সেলার অ্যাকাউন্ট দিয়ে সাইন ইন করুন।'
+                  : 'Seller account required: sign in with a Seller account to open Seller Center.'
+                : undefined
+            }
+            onNavigateMode={(nextMode) => navigate({ name: 'auth', mode: nextMode })}
             onBackToStore={() => navigate({ name: 'home' })}
             onSuccess={handleAuthSuccess}
           />

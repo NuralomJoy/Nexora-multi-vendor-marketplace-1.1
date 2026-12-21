@@ -46,6 +46,7 @@ DECLARE
     'payment_transactions',
     'payouts',
     'products',
+    'profiles',
     'rate_limits',
     'referrals',
     'return_requests',

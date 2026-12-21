@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import express from 'express';
 import multer from 'multer';
 import { checkDatabaseHealth, db, DatabaseNotConfiguredError, type DbExecutor, exportDatabaseBackupSnapshot, isServerlessRuntime, restoreDatabaseBackupSnapshot, sanitizeDatabaseErrorMessage } from './db.ts';
-import { getAppConfig, getEnvValidationReport, isProductionRuntime } from './env.ts';
+import { getAppConfig, getConfiguredDatabaseUrlSource, getEnvValidationReport, isProductionRuntime } from './env.ts';
 import {
   ADMIN_PERMISSION_KEYS,
   ADMIN_ROLE_PRESETS,
@@ -213,6 +213,14 @@ const productImageUpload = multer({
   limits: {
     fileSize: 4 * 1024 * 1024,
     files: 10,
+  },
+});
+
+const profileAvatarUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 4 * 1024 * 1024,
+    files: 1,
   },
 });
 
@@ -490,6 +498,7 @@ export function createApiRouter() {
       runtime: isServerlessRuntime() ? 'serverless' : 'node',
       realtime: isServerlessRuntime() ? 'polling' : 'ws',
       database: dbHealth.dialect,
+      databaseEnvSource: getConfiguredDatabaseUrlSource() || 'none',
       dbLatencyMs: dbHealth.latencyMs,
       migrationVersion: dbHealth.migrationVersion,
       dbError: dbHealth.ok ? undefined : dbHealth.error,
@@ -553,9 +562,10 @@ export function createApiRouter() {
         throw new HttpError(409, 'Email is already registered.');
       }
       const result = await tx.run(
-        'INSERT INTO users (name, email, phone, password_hash, role, division, district) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO users (name, email, username, phone, password_hash, role, division, district) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         name.trim(),
         cleanEmail,
+        'admin',
         '',
         pwHash,
         'admin',
@@ -563,6 +573,13 @@ export function createApiRouter() {
         'Dhaka'
       );
       userId = Number(result.lastInsertRowid);
+      await tx.run(
+        'INSERT INTO profiles (user_id, full_name, email, phone) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING',
+        userId,
+        name.trim(),
+        cleanEmail,
+        ''
+      );
     });
     const user = (await loadUserById(userId))!;
     const adminHours = await getAdminSessionHours();
@@ -595,8 +612,26 @@ export function createApiRouter() {
       | undefined;
     if (!admin) {
       const pwHash = hashPassword(crypto.randomBytes(24).toString('hex'));
-      const r = (await db.run('INSERT INTO users (name, email, phone, password_hash, role, division, district) VALUES (?, ?, ?, ?, ?, ?, ?)', 'NEXORA Administrator', 'admin@nexora.com.bd', '', pwHash, 'admin', 'Dhaka', 'Dhaka'));
+      const usernameTaken = await db.get("SELECT id FROM users WHERE LOWER(username) = 'admin' LIMIT 1");
+      const r = await db.run(
+        'INSERT INTO users (name, email, username, phone, password_hash, role, division, district) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        'NEXORA Administrator',
+        'admin@nexora.com.bd',
+        usernameTaken ? '' : 'admin',
+        '',
+        pwHash,
+        'admin',
+        'Dhaka',
+        'Dhaka'
+      );
       admin = { id: Number(r.lastInsertRowid), token_version: 1 };
+      await db.run(
+        'INSERT INTO profiles (user_id, full_name, email, phone) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING',
+        admin.id,
+        'NEXORA Administrator',
+        'admin@nexora.com.bd',
+        ''
+      );
     }
     const user = (await loadUserById(admin.id))!;
     const adminHours = await getAdminSessionHours();
@@ -620,6 +655,11 @@ export function createApiRouter() {
       district?: string;
       referralCode?: string;
     };
+
+    if (String(role || '').trim().toLowerCase() === 'admin') {
+      res.status(403).json({ error: 'Administrator accounts cannot be publicly registered.' });
+      return;
+    }
 
     const settings = await getAllSettingsMap();
     const targetRole = role === 'seller' ? 'seller' : 'customer';
@@ -695,6 +735,13 @@ export function createApiRouter() {
         createdUserId = Number(resUser.lastInsertRowid);
         const ownRefCode = buildReferralCode(createdUserId);
         await tx.run('UPDATE users SET referral_code = ? WHERE id = ?', ownRefCode, createdUserId);
+        await tx.run(
+          'INSERT INTO profiles (user_id, full_name, email, phone) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING',
+          createdUserId,
+          cleanName,
+          cleanEmail,
+          cleanPhone
+        );
 
         if (referrerUser && targetRole === 'customer' && settings.loyalty_enabled !== false) {
           const bonusPts = Math.max(10, Number(settings.referral_bonus_points ?? 50));
@@ -749,11 +796,12 @@ export function createApiRouter() {
   }));
 
   router.post('/auth/login', authLimiter, asyncHandler(async (req, res) => {
-    const { email, identifier, password, rememberMe } = req.body as {
+    const { email, identifier, password, rememberMe, portal } = req.body as {
       email?: string;
       identifier?: string;
       password?: string;
       rememberMe?: boolean;
+      portal?: 'customer' | 'seller' | 'admin';
     };
     const rawIdentifier = String(email || identifier || '').trim();
     if (!rawIdentifier || !password || password.length > 128) {
@@ -775,32 +823,47 @@ export function createApiRouter() {
     )) as LoginUserRow | undefined;
 
     if (!row && !cleanIdentifier.includes('@')) {
-      // Allow unique store slug lookup for Seller Username sign-in
-      const slugMatch = (await db.get(
-        `SELECT u.id, u.password_hash, u.role, u.token_version, u.is_suspended
-         FROM users u
-         JOIN stores s ON s.owner_user_id = u.id
-         WHERE LOWER(s.slug) = ?
-         LIMIT 1`,
+      const usernameMatch = (await db.get(
+        "SELECT id, password_hash, role, token_version, is_suspended FROM users WHERE LOWER(username) = ? AND username <> '' LIMIT 1",
         cleanIdentifier
       )) as LoginUserRow | undefined;
-      if (slugMatch) {
-        row = slugMatch;
-      } else if (isValidBangladeshPhone(rawIdentifier)) {
-        const cleanPhone = normalizeBangladeshPhone(rawIdentifier);
-        const phoneMatches = (await db.all(
-          'SELECT id, password_hash, role, token_version, is_suspended FROM users WHERE phone = ? LIMIT 2',
-          cleanPhone
+      if (usernameMatch) {
+        row = usernameMatch;
+      } else if (cleanIdentifier === 'admin') {
+        const adminMatches = (await db.all(
+          "SELECT id, password_hash, role, token_version, is_suspended FROM users WHERE role = 'admin' LIMIT 2"
         )) as LoginUserRow[];
-        if (phoneMatches.length === 1) {
-          row = phoneMatches[0];
+        if (adminMatches.length === 1) {
+          row = adminMatches[0];
+        }
+      } else {
+        // Allow unique store slug lookup for Seller Username sign-in
+        const slugMatch = (await db.get(
+          `SELECT u.id, u.password_hash, u.role, u.token_version, u.is_suspended
+           FROM users u
+           JOIN stores s ON s.owner_user_id = u.id
+           WHERE LOWER(s.slug) = ?
+           LIMIT 1`,
+          cleanIdentifier
+        )) as LoginUserRow | undefined;
+        if (slugMatch) {
+          row = slugMatch;
+        } else if (isValidBangladeshPhone(rawIdentifier)) {
+          const cleanPhone = normalizeBangladeshPhone(rawIdentifier);
+          const phoneMatches = (await db.all(
+            'SELECT id, password_hash, role, token_version, is_suspended FROM users WHERE phone = ? LIMIT 2',
+            cleanPhone
+          )) as LoginUserRow[];
+          if (phoneMatches.length === 1) {
+            row = phoneMatches[0];
+          }
         }
       }
     }
 
     if (!row || !verifyPassword(password, row.password_hash)) {
-      if (row?.role === 'admin') {
-        await logActivity(row.id, cleanIdentifier, 'admin', 'ADMIN_LOGIN_FAILED', 'user', String(row.id), 'Failed admin password login attempt');
+      if (row?.role === 'admin' || portal === 'admin') {
+        await logActivity(row?.id ?? null, cleanIdentifier, row?.role || 'guest', 'ADMIN_LOGIN_FAILED', 'auth', String(row?.id ?? cleanIdentifier), 'Failed login attempt');
       }
       res.status(401).json({ error: 'Invalid credentials. Check your email/username and password.' });
       return;
@@ -811,12 +874,27 @@ export function createApiRouter() {
       return;
     }
 
+    if (portal === 'admin' && row.role !== 'admin') {
+      await logActivity(row.id, cleanIdentifier, row.role, 'ADMIN_LOGIN_DENIED', 'user', String(row.id), 'Non-admin account attempted Admin Login');
+      res.status(403).json({ error: 'Access denied. Only authorized Administrator accounts can sign in here.' });
+      return;
+    }
+    if (portal === 'seller' && row.role !== 'seller') {
+      res.status(403).json({ error: 'This portal is restricted to Seller accounts.' });
+      return;
+    }
+    if (portal === 'customer' && row.role === 'admin') {
+      res.status(403).json({ error: 'Administrator accounts must sign in through the Admin Login portal.' });
+      return;
+    }
+
     const user = (await loadUserById(row.id))!;
-    const sessionHours = user.role === 'admin' ? await getAdminSessionHours() : rememberMe === false ? 12 : 168;
+    const adminHours = user.role === 'admin' ? await getAdminSessionHours() : 168;
+    const sessionHours = user.role === 'admin' ? (rememberMe === false ? Math.min(12, adminHours) : adminHours) : rememberMe === false ? 12 : 168;
     const token = await signToken(user.id, user.role, sessionHours, row.token_version ?? 1);
     setSessionCookie(req, res, token, sessionHours);
     if (user.role === 'admin') {
-      await logActivity(user.id, user.name, 'admin', 'ADMIN_LOGIN', 'user', String(user.id), 'Signed in via email/password');
+      await logActivity(user.id, user.name, 'admin', 'ADMIN_LOGIN', 'user', String(user.id), 'Signed in via admin credentials');
     }
     res.json({ token, user });
   }));
@@ -866,29 +944,250 @@ export function createApiRouter() {
     res.json({ ok: true, message: 'Password updated successfully. You may now sign in.' });
   }));
 
-  router.put('/auth/profile', requireAuth, asyncHandler(async (req, res) => {
-    const { name, phone, division, district } = req.body as {
+  const formatProfileResponse = (user: NonNullable<express.Request['user']>) => ({
+    user_id: user.id,
+    full_name: user.name,
+    email: user.email,
+    phone: user.phone,
+    gender: user.gender || '',
+    date_of_birth: user.date_of_birth || '',
+    address: user.address || '',
+    avatar_url: user.avatar_url || '',
+    division: user.division,
+    district: user.district,
+    updated_at: user.updated_at || '',
+  });
+
+  const getProfileHandler = asyncHandler(async (req, res) => {
+    const freshUser = await loadUserById(req.user!.id);
+    if (!freshUser) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    res.json({ user: freshUser, profile: formatProfileResponse(freshUser) });
+  });
+
+  router.get('/auth/profile', requireAuth, getProfileHandler);
+  router.get('/profile', requireAuth, getProfileHandler);
+
+  const updateProfileHandler = asyncHandler(async (req, res) => {
+    const body = req.body as {
       name?: string;
+      full_name?: string;
+      email?: string;
       phone?: string;
+      gender?: string;
+      date_of_birth?: string;
+      address?: string;
       division?: string;
       district?: string;
     };
-    if (!name?.trim()) {
-      res.status(400).json({ error: 'Name is required.' });
+
+    const cleanName = String(body.full_name ?? body.name ?? '').trim().slice(0, 120);
+    if (cleanName.length < 2) {
+      res.status(400).json({ error: 'Full name must be at least 2 characters.' });
       return;
     }
-    if (phone?.trim() && !isValidBangladeshPhone(phone)) {
+
+    const targetEmail =
+      body.email !== undefined ? String(body.email || '').trim().toLowerCase() : req.user!.email;
+    if (!EMAIL_REGEX.test(targetEmail) || targetEmail.length > 160) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    if (targetEmail !== req.user!.email.toLowerCase()) {
+      const emailOwner = await db.get('SELECT id FROM users WHERE LOWER(email) = ? AND id != ? LIMIT 1', targetEmail, req.user!.id);
+      if (emailOwner) {
+        res.status(409).json({ error: 'This email address is already linked to another account.' });
+        return;
+      }
+    }
+
+    const rawPhone = body.phone !== undefined ? String(body.phone || '').trim() : req.user!.phone;
+    if (rawPhone && !isValidBangladeshPhone(rawPhone)) {
       res.status(400).json({ error: 'Please enter a valid Bangladesh mobile number (e.g. 017XXXXXXXX).' });
       return;
     }
-    const normalizedPhone = phone?.trim() ? normalizeBangladeshPhone(phone) : '';
-    (await db.run('UPDATE users SET name = ?, phone = ?, division = ?, district = ? WHERE id = ?', name.trim().slice(0, 120),
-      normalizedPhone,
-      division || req.user!.division,
-      district || req.user!.district,
-      req.user!.id));
-    res.json({ user: await loadUserById(req.user!.id) });
-  }));
+    const normalizedPhone = rawPhone ? normalizeBangladeshPhone(rawPhone) : '';
+
+    const rawGender =
+      body.gender !== undefined ? String(body.gender || '').trim().toLowerCase() : String(req.user!.gender || '');
+    const allowedGenders = new Set(['', 'male', 'female', 'other', 'prefer_not_to_say']);
+    if (!allowedGenders.has(rawGender)) {
+      res.status(400).json({ error: 'Invalid gender selection.' });
+      return;
+    }
+
+    const rawDob =
+      body.date_of_birth !== undefined ? String(body.date_of_birth || '').trim() : String(req.user!.date_of_birth || '');
+    if (rawDob) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDob)) {
+        res.status(400).json({ error: 'Date of birth must be formatted as YYYY-MM-DD.' });
+        return;
+      }
+      const parsedDob = new Date(`${rawDob}T00:00:00.000Z`);
+      const todayIso = new Date().toISOString().slice(0, 10);
+      if (
+        Number.isNaN(parsedDob.getTime()) ||
+        parsedDob.toISOString().slice(0, 10) !== rawDob ||
+        rawDob < '1900-01-01' ||
+        rawDob > todayIso
+      ) {
+        res.status(400).json({ error: 'Please enter a valid non-future date of birth.' });
+        return;
+      }
+    }
+
+    const cleanAddress =
+      body.address !== undefined ? String(body.address || '').trim().slice(0, 500) : String(req.user!.address || '');
+    const cleanDivision = String(body.division || req.user!.division || 'Dhaka').trim().slice(0, 60) || 'Dhaka';
+    const cleanDistrict = String(body.district || req.user!.district || 'Dhaka').trim().slice(0, 60) || 'Dhaka';
+    const nowTs = new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+    try {
+      await db.transaction(async (tx) => {
+        await tx.run(
+          'UPDATE users SET name = ?, email = ?, phone = ?, division = ?, district = ? WHERE id = ?',
+          cleanName,
+          targetEmail,
+          normalizedPhone,
+          cleanDivision,
+          cleanDistrict,
+          req.user!.id
+        );
+        await tx.run(
+          `INSERT INTO profiles (user_id, full_name, email, phone, gender, date_of_birth, address, avatar_url, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             full_name = excluded.full_name,
+             email = excluded.email,
+             phone = excluded.phone,
+             gender = excluded.gender,
+             date_of_birth = excluded.date_of_birth,
+             address = excluded.address,
+             updated_at = excluded.updated_at`,
+          req.user!.id,
+          cleanName,
+          targetEmail,
+          normalizedPhone,
+          rawGender,
+          rawDob,
+          cleanAddress,
+          req.user!.avatar_url || '',
+          nowTs
+        );
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (/unique|constraint/i.test(msg)) {
+        res.status(409).json({ error: 'This email address is already linked to another account.' });
+        return;
+      }
+      throw err;
+    }
+
+    const updatedUser = (await loadUserById(req.user!.id))!;
+    res.json({ ok: true, user: updatedUser, profile: formatProfileResponse(updatedUser) });
+  });
+
+  router.put('/auth/profile', requireAuth, updateProfileHandler);
+  router.put('/profile', requireAuth, updateProfileHandler);
+
+  const uploadAvatarHandler = asyncHandler(async (req, res) => {
+    const filesMap = req.files as Record<string, Express.Multer.File[]> | undefined;
+    const singleFile = req.file || filesMap?.avatar?.[0] || filesMap?.file?.[0];
+    if (!singleFile || !Buffer.isBuffer(singleFile.buffer) || singleFile.buffer.byteLength === 0) {
+      res.status(400).json({ error: 'Please select a valid profile photo (JPG, PNG, or WEBP).' });
+      return;
+    }
+    const detected = validateImageMagicBytes(singleFile.buffer);
+    if (!detected || !['jpg', 'png', 'webp'].includes(detected.ext)) {
+      res.status(400).json({ error: 'Only JPG, JPEG, PNG, or WEBP image files are accepted for profile photos.' });
+      return;
+    }
+    const dimCheck = validateImageDimensionsLimit(singleFile.buffer, detected.ext, 4096);
+    if (dimCheck.ok === false) {
+      res.status(400).json({ error: dimCheck.error });
+      return;
+    }
+
+    const fileName = `avatar-${req.user!.id}-${crypto.randomUUID()}.${detected.ext}`;
+    const avatarUrl = await saveUploadedFile({
+      folder: 'profile-images',
+      fileName,
+      buffer: singleFile.buffer,
+      mimeType: detected.mime,
+    });
+
+    const existingProfile = await db.get<{ avatar_url?: string }>('SELECT avatar_url FROM profiles WHERE user_id = ?', req.user!.id);
+    const oldAvatarUrl = String(existingProfile?.avatar_url || req.user!.avatar_url || '').trim();
+    const nowTs = new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+    await db.run(
+      `INSERT INTO profiles (user_id, full_name, email, phone, gender, date_of_birth, address, avatar_url, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         avatar_url = excluded.avatar_url,
+         updated_at = excluded.updated_at`,
+      req.user!.id,
+      req.user!.name,
+      req.user!.email,
+      req.user!.phone,
+      req.user!.gender || '',
+      req.user!.date_of_birth || '',
+      req.user!.address || '',
+      avatarUrl,
+      nowTs
+    );
+
+    const ownedPrefix = `/uploads/profile-images/avatar-${req.user!.id}-`;
+    if (oldAvatarUrl && oldAvatarUrl.startsWith(ownedPrefix) && oldAvatarUrl !== avatarUrl) {
+      await deleteUploadedFile(oldAvatarUrl);
+    }
+
+    const updatedUser = (await loadUserById(req.user!.id))!;
+    res.json({ ok: true, avatarUrl, user: updatedUser, profile: formatProfileResponse(updatedUser) });
+  });
+
+  const avatarMulterFields = profileAvatarUpload.fields([
+    { name: 'avatar', maxCount: 1 },
+    { name: 'file', maxCount: 1 },
+  ]);
+  router.post('/profile/avatar', requireAuth, avatarMulterFields, uploadAvatarHandler);
+  router.post('/auth/profile/avatar', requireAuth, avatarMulterFields, uploadAvatarHandler);
+
+  const deleteAvatarHandler = asyncHandler(async (req, res) => {
+    const existingProfile = await db.get<{ avatar_url?: string }>('SELECT avatar_url FROM profiles WHERE user_id = ?', req.user!.id);
+    const oldAvatarUrl = String(existingProfile?.avatar_url || req.user!.avatar_url || '').trim();
+    const nowTs = new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+    await db.run(
+      `INSERT INTO profiles (user_id, full_name, email, phone, gender, date_of_birth, address, avatar_url, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, '', ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         avatar_url = '',
+         updated_at = excluded.updated_at`,
+      req.user!.id,
+      req.user!.name,
+      req.user!.email,
+      req.user!.phone,
+      req.user!.gender || '',
+      req.user!.date_of_birth || '',
+      req.user!.address || '',
+      nowTs
+    );
+
+    const ownedPrefix = `/uploads/profile-images/avatar-${req.user!.id}-`;
+    if (oldAvatarUrl && oldAvatarUrl.startsWith(ownedPrefix)) {
+      await deleteUploadedFile(oldAvatarUrl);
+    }
+
+    const updatedUser = (await loadUserById(req.user!.id))!;
+    res.json({ ok: true, avatarUrl: '', user: updatedUser, profile: formatProfileResponse(updatedUser) });
+  });
+
+  router.delete('/profile/avatar', requireAuth, deleteAvatarHandler);
+  router.delete('/auth/profile/avatar', requireAuth, deleteAvatarHandler);
 
   // ==================== PUBLIC CATALOG & STOREFRONT ====================
   router.get('/bootstrap', asyncHandler(async (req, res) => {
@@ -2401,6 +2700,7 @@ export function createApiRouter() {
         o.shipment_status = String(latestShip?.courier_status || o.steadfast_status || '');
         o.shipment_note = String(latestShip?.note || '');
         o.shipment_updated_at = String(latestShip?.last_synced_at || latestShip?.created_at || '');
+        o.customer_avatar_url = req.user!.avatar_url || '';
       }
     }
 
@@ -2469,6 +2769,13 @@ export function createApiRouter() {
     order.shipment_status = String(latestShip?.courier_status || order.steadfast_status || '');
     order.shipment_note = String(latestShip?.note || '');
     order.shipment_updated_at = String(latestShip?.last_synced_at || latestShip?.created_at || '');
+    if (isOwner && order.customer_id) {
+      const custProfile = await db.get<{ avatar_url?: string }>(
+        'SELECT avatar_url FROM profiles WHERE user_id = ?',
+        Number(order.customer_id)
+      );
+      order.customer_avatar_url = custProfile?.avatar_url || '';
+    }
     if (!isOwner) {
       delete order.payment_receipt_url;
     }
@@ -5841,23 +6148,36 @@ export function createApiRouter() {
 
   // Admin Team & Role-Based Permissions Management
   router.post('/admin/admins', requireAdminPermission('admins'), asyncHandler(async (req, res) => {
-    const { name, email, password, phone = '', adminLabel = 'Operations Admin', adminPermissions } = req.body as {
+    const { name, email, username = '', password, phone = '', adminLabel = 'Operations Admin', adminPermissions } = req.body as {
       name?: string;
       email?: string;
+      username?: string;
       password?: string;
       phone?: string;
       adminLabel?: string;
       adminPermissions?: string[];
     };
     const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanUsername = String(username || '').trim().toLowerCase();
     if (!name?.trim() || !EMAIL_REGEX.test(cleanEmail) || !password || password.length < 6 || password.length > 128) {
       res.status(400).json({ error: 'Valid name, email, and password (6-128 chars) are required.' });
       return;
     }
-    const existing = (await db.get('SELECT id FROM users WHERE email = ?', cleanEmail));
+    if (cleanUsername && !/^[a-z0-9._-]{3,32}$/.test(cleanUsername)) {
+      res.status(400).json({ error: 'Username must be 3-32 characters (letters, numbers, dot, underscore, hyphen).' });
+      return;
+    }
+    const existing = (await db.get('SELECT id FROM users WHERE LOWER(email) = ?', cleanEmail));
     if (existing) {
       res.status(409).json({ error: 'Email is already registered.' });
       return;
+    }
+    if (cleanUsername) {
+      const existingUsername = await db.get('SELECT id FROM users WHERE LOWER(username) = ?', cleanUsername);
+      if (existingUsername) {
+        res.status(409).json({ error: 'Username is already taken.' });
+        return;
+      }
     }
     const cleanLabel = adminLabel.trim() || 'Operations Admin';
     const validPerms = Array.isArray(adminPermissions) && adminPermissions.length > 0
@@ -5866,9 +6186,10 @@ export function createApiRouter() {
     const finalPerms = validPerms.length > 0 ? validPerms : ['orders'];
 
     const r = (await db.run(
-      'INSERT INTO users (name, email, phone, password_hash, role, admin_label, admin_permissions, division, district) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO users (name, email, username, phone, password_hash, role, admin_label, admin_permissions, division, district) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       name.trim(),
       cleanEmail,
+      cleanUsername,
       phone.trim(),
       hashPassword(password),
       'admin',
@@ -5877,9 +6198,17 @@ export function createApiRouter() {
       'Dhaka',
       'Dhaka'
     ));
-    const created = (await db.get('SELECT id, name, email, phone, admin_label, admin_permissions, division, created_at FROM users WHERE id = ?', Number(r.lastInsertRowid))) as Record<string, unknown>;
+    const adminId = Number(r.lastInsertRowid);
+    await db.run(
+      'INSERT INTO profiles (user_id, full_name, email, phone) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING',
+      adminId,
+      name.trim(),
+      cleanEmail,
+      phone.trim()
+    );
+    const created = (await db.get('SELECT id, name, email, username, phone, admin_label, admin_permissions, division, created_at FROM users WHERE id = ?', adminId)) as Record<string, unknown>;
     created.admin_permissions = finalPerms;
-    await logActivity(req.user!.id, req.user!.name, 'admin', 'ADMIN_CREATED', 'user', String(r.lastInsertRowid), `${cleanEmail} (${cleanLabel})`);
+    await logActivity(req.user!.id, req.user!.name, 'admin', 'ADMIN_CREATED', 'user', String(adminId), `${cleanEmail} (${cleanLabel})`);
     res.status(201).json({ admin: created });
   }));
 

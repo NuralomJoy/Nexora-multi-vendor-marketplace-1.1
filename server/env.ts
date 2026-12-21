@@ -84,12 +84,36 @@ function normalizeEnvValue(raw: string | undefined): string {
   return val;
 }
 
-export function getConfiguredDatabaseUrl(): string {
-  let val = normalizeEnvValue(process.env.DATABASE_URL);
-  if (/^DATABASE_URL\s*=/i.test(val)) {
-    val = normalizeEnvValue(val.replace(/^DATABASE_URL\s*=/i, ''));
+const DATABASE_URL_ENV_KEYS = [
+  'DATABASE_URL',
+  'POSTGRES_URL',
+  'POSTGRES_PRISMA_URL',
+  'SUPABASE_DB_URL',
+  'POSTGRES_URL_NON_POOLING',
+] as const;
+
+export function getConfiguredDatabaseUrlSource(): string | null {
+  for (const key of DATABASE_URL_ENV_KEYS) {
+    let val = normalizeEnvValue(process.env[key]);
+    const prefixRe = new RegExp(`^${key}\\s*=`, 'i');
+    if (prefixRe.test(val)) {
+      val = normalizeEnvValue(val.replace(prefixRe, ''));
+    }
+    if (val) return key;
   }
-  return val;
+  return null;
+}
+
+export function getConfiguredDatabaseUrl(): string {
+  for (const key of DATABASE_URL_ENV_KEYS) {
+    let val = normalizeEnvValue(process.env[key]);
+    const prefixRe = new RegExp(`^${key}\\s*=`, 'i');
+    if (prefixRe.test(val)) {
+      val = normalizeEnvValue(val.replace(prefixRe, ''));
+    }
+    if (val) return val;
+  }
+  return '';
 }
 
 export function getConfiguredSessionSecret(): string {
@@ -159,7 +183,11 @@ export function getEnvValidationReport(): EnvValidationReport {
     const dbMatch = cfg.databaseUrl.match(
       /^postgres(?:ql)?:\/\/(.+)@(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9._-]+)(?::(\d+))?(?:\/([^?#]*))?(?:\?([^#]*))?(?:#.*)?$/i
     );
-    if (!dbMatch) {
+    if (/^https?:\/\//i.test(cfg.databaseUrl)) {
+      errors.push(
+        'DATABASE_URL is an HTTP(S) URL (such as SUPABASE_URL), not a PostgreSQL connection string. Use the postgresql:// Transaction Pooler URI from Supabase → Project Settings → Database → Connect.'
+      );
+    } else if (!dbMatch) {
       warnings.push('DATABASE_URL does not match expected postgresql://USER:PASSWORD@HOST:PORT/DATABASE format.');
     } else {
       const authPart = dbMatch[1];

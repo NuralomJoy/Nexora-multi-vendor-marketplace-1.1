@@ -157,11 +157,27 @@ async function main(): Promise<void> {
     app.use(express.json({ limit: '6mb' }));
     app.use('/api', createApiRouter());
 
+    const { readUploadedFile } = await import('../server/storage.ts');
+    app.get('/uploads/profile-images/:filename', async (req, res, next) => {
+      try {
+        const f = await readUploadedFile('profile-images', String(req.params.filename || '').trim());
+        if (!f) {
+          res.status(404).json({ error: 'Not found' });
+          return;
+        }
+        res.setHeader('Content-Type', f.mimeType);
+        res.status(200).send(f.buffer);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     server = await new Promise<http.Server>((resolve) => {
       const s = app.listen(0, '127.0.0.1', () => resolve(s));
     });
     const addr = server.address() as { port: number };
-    const baseUrl = `http://127.0.0.1:${addr.port}/api`;
+    const rootUrl = `http://127.0.0.1:${addr.port}`;
+    const baseUrl = `${rootUrl}/api`;
 
     // Verify /api/health clean diagnostics (zero secrets, fail-closed CORS)
     const health = await reqJson<{
@@ -179,11 +195,11 @@ async function main(): Promise<void> {
     assert.equal(health.data.database, 'sqlite');
     assert.equal(health.data.paymentMode, 'manual_verification');
     assert.ok(typeof health.data.dbLatencyMs === 'number' && health.data.dbLatencyMs >= 0);
-    assert.ok(health.data.migrationVersion && health.data.migrationVersion.startsWith('005_'), `Expected migration 005_*, got ${health.data.migrationVersion}`);
+    assert.ok(health.data.migrationVersion && health.data.migrationVersion.startsWith('007_'), `Expected migration 007_*, got ${health.data.migrationVersion}`);
 
     // Verify schema_migrations rows exist
     const migrations = await db.all<{ version: string }>('SELECT version FROM schema_migrations ORDER BY version ASC');
-    assert.ok(migrations.length >= 5, 'Expected at least 5 recorded schema migrations');
+    assert.ok(migrations.length >= 7, 'Expected at least 7 recorded schema migrations');
 
     // Verify bootstrap defaults
     const boot = await reqJson<{
@@ -1438,8 +1454,8 @@ async function main(): Promise<void> {
       else process.env.NETLIFY = prevNetlify;
     }
 
-    const { getConfiguredDatabaseUrl } = await import('../server/env.ts');
-    const { sanitizeDatabaseErrorMessage } = await import('../server/db.ts');
+    const { getConfiguredDatabaseUrl, getConfiguredDatabaseUrlSource } = await import('../server/env.ts');
+    const { sanitizeDatabaseErrorMessage, parsePostgresConnectionConfig: parsePgCheck } = await import('../server/db.ts');
     try {
       process.env.DATABASE_URL = '  "DATABASE_URL=postgresql://postgres:supersecret@db.example.supabase.co:5432/postgres"  ';
       assert.equal(
@@ -1447,8 +1463,18 @@ async function main(): Promise<void> {
         'postgresql://postgres:supersecret@db.example.supabase.co:5432/postgres',
         'getConfiguredDatabaseUrl must strip accidental outer quotes and key prefix'
       );
+      assert.equal(getConfiguredDatabaseUrlSource(), 'DATABASE_URL');
+
+      delete process.env.DATABASE_URL;
+      process.env.POSTGRES_URL = 'postgresql://postgres.ref:pw@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres?sslmode=require';
+      assert.equal(getConfiguredDatabaseUrlSource(), 'POSTGRES_URL');
+      assert.ok(getConfiguredDatabaseUrl().includes(':6543/'), 'Must read Vercel Supabase POSTGRES_URL fallback');
+
+      process.env.DATABASE_URL = 'https://example-project.supabase.co';
+      assert.throws(() => parsePgCheck(getConfiguredDatabaseUrl()), /SUPABASE_URL/i);
     } finally {
       delete process.env.DATABASE_URL;
+      delete process.env.POSTGRES_URL;
     }
     const sanitizedAuthErr = sanitizeDatabaseErrorMessage(
       new Error('password authentication failed for user "postgres" on postgresql://postgres:secretpw@host:5432/db')
@@ -1603,7 +1629,196 @@ async function main(): Promise<void> {
 
     pass('Storefront wishlist/cart clear, coupons, authored reviews & newsletter endpoints verified');
 
-    console.log(`\nALL ${passed} CHECKS ACROSS 12 INTEGRATION TEST SUITES PASSED CLEANLY.`);
+    console.log('13. Verifying Admin Portal Security, Username Auth, Full Profile CRUD & Profile Picture Storage...');
+    // Block public registration with role='admin'
+    const adminRegAttempt = await reqJson(baseUrl, '/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Rogue Admin',
+        email: 'rogue@nexora.test',
+        phone: '01799998888',
+        password: 'StrongPassword123',
+        confirmPassword: 'StrongPassword123',
+        role: 'admin',
+      },
+    });
+    assert.equal(adminRegAttempt.status, 403, 'Public registration must never allow admin role');
+
+    // Non-admin credentials rejected on Admin portal (403, no cookie issued)
+    const custToAdminPortal = await reqJson(baseUrl, '/auth/login', {
+      method: 'POST',
+      body: { identifier: 'ayesha@nexora.test', password: 'CustomerPassword123', portal: 'admin' },
+    });
+    assert.equal(custToAdminPortal.status, 403, 'Customer credentials must be denied on Admin Login portal');
+    assert.equal(custToAdminPortal.headers.get('set-cookie'), null, 'Denied portal login must not issue session cookie');
+
+    const sellerToAdminPortal = await reqJson(baseUrl, '/auth/login', {
+      method: 'POST',
+      body: { identifier: 'sellera@nexora.test', password: 'SellerPassword123', portal: 'admin' },
+    });
+    assert.equal(sellerToAdminPortal.status, 403, 'Seller credentials must be denied on Admin Login portal');
+
+    // Admin credentials rejected on Customer portal
+    const adminToCustomerPortal = await reqJson(baseUrl, '/auth/login', {
+      method: 'POST',
+      body: { identifier: 'admin', password: 'StrongPassword123', portal: 'customer' },
+    });
+    assert.equal(adminToCustomerPortal.status, 403, 'Admin credentials must sign in via Admin Login portal');
+
+    // Admin succeeds with username 'admin' and remembers preference
+    const adminUsernameLogin = await reqJson<{ token: string; user: { id: number; role: string; username?: string } }>(
+      baseUrl,
+      '/auth/login',
+      {
+        method: 'POST',
+        body: { identifier: 'admin', password: 'StrongPassword123', rememberMe: false, portal: 'admin' },
+      }
+    );
+    assert.equal(adminUsernameLogin.status, 200, 'Admin login via username must succeed');
+    assert.equal(adminUsernameLogin.data.user.role, 'admin');
+    assert.equal(adminUsernameLogin.data.user.username, 'admin');
+
+    // Profile GET + full PUT validation & persistence across users + profiles tables
+    const profileGetRes = await reqJson<{ profile: { full_name: string; email: string } }>(baseUrl, '/auth/profile', {
+      token: custToken,
+    });
+    assert.equal(profileGetRes.status, 200);
+    assert.equal(profileGetRes.data.profile.email, 'ayesha@nexora.test');
+
+    const badDobRes = await reqJson(baseUrl, '/auth/profile', {
+      method: 'PUT',
+      token: custToken,
+      body: { full_name: 'Ayesha Rahman', date_of_birth: '2099-05-01' },
+    });
+    assert.equal(badDobRes.status, 400, 'Future date of birth must be rejected');
+
+    const dupEmailRes = await reqJson(baseUrl, '/auth/profile', {
+      method: 'PUT',
+      token: custToken,
+      body: { full_name: 'Ayesha Rahman', email: 'admin@nexora.test' },
+    });
+    assert.equal(dupEmailRes.status, 409, 'Duplicate email update must return 409');
+
+    const profileUpdateRes = await reqJson<{
+      ok: boolean;
+      user: {
+        name: string;
+        email: string;
+        phone: string;
+        gender: string;
+        date_of_birth: string;
+        address: string;
+        division: string;
+        district: string;
+      };
+      profile: {
+        full_name: string;
+        gender: string;
+        date_of_birth: string;
+        address: string;
+      };
+    }>(baseUrl, '/auth/profile', {
+      method: 'PUT',
+      token: custToken,
+      body: {
+        full_name: 'Ayesha Siddiqua',
+        email: 'ayesha.updated@nexora.test',
+        phone: '01712345679',
+        gender: 'female',
+        date_of_birth: '1998-04-15',
+        address: 'House 42, Road 11, Banani',
+        division: 'Chattogram',
+        district: "Cox's Bazar",
+      },
+    });
+    assert.equal(profileUpdateRes.status, 200, `Profile update failed: ${profileUpdateRes.text}`);
+    assert.equal(profileUpdateRes.data.user.name, 'Ayesha Siddiqua');
+    assert.equal(profileUpdateRes.data.user.email, 'ayesha.updated@nexora.test');
+    assert.equal(profileUpdateRes.data.user.gender, 'female');
+    assert.equal(profileUpdateRes.data.user.date_of_birth, '1998-04-15');
+    assert.equal(profileUpdateRes.data.user.address, 'House 42, Road 11, Banani');
+    assert.equal(profileUpdateRes.data.user.division, 'Chattogram');
+    assert.equal(profileUpdateRes.data.user.district, "Cox's Bazar");
+
+    // Verify /auth/me & fresh Customer portal login reflect updated profile fields
+    const reloginCust = await reqJson<{ token: string; user: { name: string; gender: string; date_of_birth: string; address: string } }>(
+      baseUrl,
+      '/auth/login',
+      {
+        method: 'POST',
+        body: { identifier: 'ayesha.updated@nexora.test', password: 'CustomerPassword123', portal: 'customer' },
+      }
+    );
+    assert.equal(reloginCust.status, 200);
+    assert.equal(reloginCust.data.user.name, 'Ayesha Siddiqua');
+    assert.equal(reloginCust.data.user.gender, 'female');
+    assert.equal(reloginCust.data.user.date_of_birth, '1998-04-15');
+    assert.equal(reloginCust.data.user.address, 'House 42, Road 11, Banani');
+    const updatedCustToken = reloginCust.data.token;
+
+    // Profile Picture upload validation (reject invalid file bytes)
+    const badAvatarForm = new FormData();
+    badAvatarForm.append('avatar', new Blob([Buffer.from('not-an-image-payload')], { type: 'image/png' }), 'fake.png');
+    const badAvatarRes = await fetch(`${baseUrl}/profile/avatar`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${updatedCustToken}` },
+      body: badAvatarForm,
+    });
+    assert.equal(badAvatarRes.status, 400, 'Spoofed non-image upload must be rejected with 400');
+
+    // Valid PNG upload -> served from /uploads/profile-images/ -> reflected in /auth/me & /orders/my
+    const avatarForm = new FormData();
+    avatarForm.append('avatar', new Blob([Buffer.from(VALID_PNG_BASE64, 'base64')], { type: 'image/png' }), 'avatar.png');
+    const avatarUploadRes = await fetch(`${baseUrl}/profile/avatar`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${updatedCustToken}` },
+      body: avatarForm,
+    });
+    assert.equal(avatarUploadRes.status, 200, 'Valid PNG avatar upload must return 200');
+    const avatarJson = (await avatarUploadRes.json()) as {
+      ok: boolean;
+      avatarUrl: string;
+      user: { avatar_url: string };
+    };
+    assert.ok(avatarJson.avatarUrl.startsWith('/uploads/profile-images/avatar-'));
+    assert.equal(avatarJson.user.avatar_url, avatarJson.avatarUrl);
+
+    const servedAvatarRes = await fetch(`${rootUrl}${avatarJson.avatarUrl}`);
+    assert.equal(servedAvatarRes.status, 200, 'Uploaded avatar must be served over /uploads/profile-images/');
+    assert.equal(servedAvatarRes.headers.get('content-type'), 'image/png');
+
+    const meWithAvatar = await reqJson<{ user: { avatar_url?: string } }>(baseUrl, '/auth/me', {
+      token: updatedCustToken,
+    });
+    assert.equal(meWithAvatar.status, 200);
+    assert.equal(meWithAvatar.data.user.avatar_url, avatarJson.avatarUrl);
+
+    const myOrdersWithAvatar = await reqJson<{ orders: Array<{ customer_avatar_url?: string }> }>(baseUrl, '/orders/my', {
+      token: updatedCustToken,
+    });
+    assert.equal(myOrdersWithAvatar.status, 200);
+    assert.ok(myOrdersWithAvatar.data.orders.length >= 1);
+    assert.equal(myOrdersWithAvatar.data.orders[0].customer_avatar_url, avatarJson.avatarUrl);
+
+    // Delete avatar -> clears DB field and removes stored image file
+    const deleteAvatarRes = await reqJson<{ ok: boolean; user: { avatar_url: string } }>(baseUrl, '/profile/avatar', {
+      method: 'DELETE',
+      token: updatedCustToken,
+    });
+    assert.equal(deleteAvatarRes.status, 200);
+    assert.equal(deleteAvatarRes.data.user.avatar_url, '');
+
+    const removedAvatarFetch = await fetch(`${rootUrl}${avatarJson.avatarUrl}`);
+    assert.equal(removedAvatarFetch.status, 404, 'Removed avatar image file must no longer be served');
+
+    // Verify SQL schema scripts exist cleanly
+    const profileSql = fs.readFileSync(path.join(ORIGINAL_CWD, 'supabase/profiles_and_storage.sql'), 'utf8');
+    assert.ok(profileSql.includes('CREATE TABLE IF NOT EXISTS public.profiles'));
+    assert.ok(profileSql.includes("'profile-images'"));
+
+    pass('Admin portal RBAC, username login, full profile persistence & profile-images storage verified');
+
+    console.log(`\nALL ${passed} CHECKS ACROSS 13 INTEGRATION TEST SUITES PASSED CLEANLY.`);
   } finally {
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));

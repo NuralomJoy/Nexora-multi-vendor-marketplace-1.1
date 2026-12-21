@@ -110,6 +110,7 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
   const [activeParentId, setActiveParentId] = useState<number | null>(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [logoError, setLogoError] = useState(false);
+  const [avatarError, setAvatarError] = useState(false);
   const searchBoxRef = useRef<HTMLDivElement>(null);
   const catMenuRef = useRef<HTMLDivElement>(null);
 
@@ -161,6 +162,10 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
   useEffect(() => {
     setLogoError(false);
   }, [settings?.site_logo_url]);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [user?.avatar_url]);
 
   useEffect(() => {
     if (announcements.length <= 1) return;
@@ -635,8 +640,18 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
                 title={user.name}
                 className="hidden sm:inline-flex items-center gap-2 pl-1 pr-2.5 h-10 rounded-full border border-[#DCE5F5] dark:border-slate-700 bg-[#EAF2FF]/70 dark:bg-slate-800 hover:border-[#0755E9] transition-colors relative cursor-pointer shrink-0"
               >
-                <span className="w-8 h-8 rounded-full bg-[#0755E9] text-white font-display font-bold text-xs flex items-center justify-center shrink-0">
-                  {user.name.trim().charAt(0).toUpperCase() || 'U'}
+                <span className="w-8 h-8 rounded-full bg-[#0755E9] text-white font-display font-bold text-xs flex items-center justify-center shrink-0 overflow-hidden">
+                  {user.avatar_url && !avatarError ? (
+                    <img
+                      src={user.avatar_url}
+                      alt={user.name}
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarError(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    user.name.trim().charAt(0).toUpperCase() || 'U'
+                  )}
                 </span>
                 <span className="hidden xl:inline text-xs font-semibold text-[#17233C] dark:text-slate-100 max-w-[84px] truncate">
                   {user.name.split(' ')[0]}
@@ -910,6 +925,35 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-5">
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileDrawerOpen(false);
+                    onNavigate({ name: 'account', tab: 'profile' });
+                  }}
+                  className="w-full p-3 rounded-2xl bg-[#F7F9FD] dark:bg-slate-800 border border-[#DCE5F5] dark:border-slate-700 flex items-center gap-3 text-left cursor-pointer"
+                >
+                  <span className="w-10 h-10 rounded-full bg-[#0755E9] text-white font-display font-bold text-sm flex items-center justify-center shrink-0 overflow-hidden">
+                    {user.avatar_url && !avatarError ? (
+                      <img
+                        src={user.avatar_url}
+                        alt={user.name}
+                        referrerPolicy="no-referrer"
+                        onError={() => setAvatarError(true)}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      user.name.trim().charAt(0).toUpperCase() || 'U'
+                    )}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-[#071B42] dark:text-white truncate">{user.name}</p>
+                    <p className="text-[11px] text-[#0755E9] dark:text-blue-400 truncate">{user.email}</p>
+                  </div>
+                </button>
+              )}
+
               <div className="space-y-1.5">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400 px-1">
                   {ui.curatedCollections}

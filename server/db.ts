@@ -52,6 +52,7 @@ export function getDatabaseDialect(): 'postgres' | 'sqlite' | 'unconfigured' {
 
 const TABLES_WITH_ID = new Set([
   'users',
+  'profiles',
   'stores',
   'categories',
   'products',
@@ -260,6 +261,11 @@ function safeDecodeURIComponent(raw: string): string {
  */
 export function parsePostgresConnectionConfig(connStr: string): ParsedPostgresConnection {
   const clean = String(connStr || '').trim();
+  if (/^https?:\/\//i.test(clean)) {
+    throw new Error(
+      'Invalid DATABASE_URL: received an HTTP(S) URL (such as SUPABASE_URL) instead of a PostgreSQL connection string. Copy the postgresql:// Transaction Pooler URI from Supabase → Project Settings → Database → Connect.'
+    );
+  }
   if (!/^postgres(?:ql)?:\/\//i.test(clean)) {
     throw new Error('Invalid DATABASE_URL: connection string must start with postgresql:// or postgres://.');
   }
@@ -547,6 +553,7 @@ const POSTGRES_SCHEMA_SQL = `
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE,
+    username TEXT DEFAULT '',
     phone TEXT DEFAULT '',
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK(role IN ('customer', 'seller', 'admin')),
@@ -560,6 +567,19 @@ const POSTGRES_SCHEMA_SQL = `
     division TEXT DEFAULT 'Dhaka',
     district TEXT DEFAULT 'Dhaka',
     created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+  );
+
+  CREATE TABLE IF NOT EXISTS profiles (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    full_name TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
+    phone TEXT DEFAULT '',
+    gender TEXT DEFAULT '',
+    date_of_birth TEXT DEFAULT '',
+    address TEXT DEFAULT '',
+    avatar_url TEXT DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
   );
 
   CREATE TABLE IF NOT EXISTS stores (
@@ -1355,6 +1375,12 @@ async function initPostgresSchema(): Promise<void> {
     END $$;
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_account_snapshot TEXT DEFAULT '';
     ALTER TABLE payment_submissions ADD COLUMN IF NOT EXISTS payment_account_snapshot TEXT DEFAULT '';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT DEFAULT '';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique ON users(LOWER(username)) WHERE username <> '';
+    CREATE INDEX IF NOT EXISTS idx_profiles_user_id ON profiles(user_id);
+    INSERT INTO profiles (user_id, full_name, email, phone)
+    SELECT id, name, email, COALESCE(phone, '') FROM users
+    ON CONFLICT (user_id) DO NOTHING;
   `);
 
   const pgMigrations: Array<[string, string]> = [
@@ -1364,6 +1390,7 @@ async function initPostgresSchema(): Promise<void> {
     ['004_manual_payment_trxid_snapshot', 'Preserve receiving account snapshots on orders and payment submissions'],
     ['005_payment_review_refund_pending', 'Support under_review and refund_pending manual payment lifecycle statuses'],
     ['006_postgres_schema_fk_order_fix', 'Ensure orders precedes coupon_redemptions and idx_support_conv follows column migration'],
+    ['007_user_profiles_and_avatars', 'Add profiles table, gender/DOB/address/avatar_url fields, and user.username support'],
   ];
   for (const [ver, desc] of pgMigrations) {
     await pool.query(
@@ -1380,6 +1407,7 @@ async function initSqliteSchema(): Promise<void> {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       email TEXT NOT NULL UNIQUE,
+      username TEXT DEFAULT '',
       phone TEXT DEFAULT '',
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL CHECK(role IN ('customer', 'seller', 'admin')),
@@ -1393,6 +1421,19 @@ async function initSqliteSchema(): Promise<void> {
       division TEXT DEFAULT 'Dhaka',
       district TEXT DEFAULT 'Dhaka',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS profiles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      full_name TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      phone TEXT DEFAULT '',
+      gender TEXT DEFAULT '',
+      date_of_birth TEXT DEFAULT '',
+      address TEXT DEFAULT '',
+      avatar_url TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
     CREATE TABLE IF NOT EXISTS stores (
@@ -2082,6 +2123,15 @@ async function initSqliteSchema(): Promise<void> {
   if (!userColNames.has('is_suspended')) {
     sqlite.exec('ALTER TABLE users ADD COLUMN is_suspended INTEGER NOT NULL DEFAULT 0');
   }
+  if (!userColNames.has('username')) {
+    sqlite.exec("ALTER TABLE users ADD COLUMN username TEXT DEFAULT ''");
+  }
+  sqlite.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_unique ON users(LOWER(username)) WHERE username <> '';
+    CREATE INDEX IF NOT EXISTS idx_profiles_user_id ON profiles(user_id);
+    INSERT OR IGNORE INTO profiles (user_id, full_name, email, phone)
+    SELECT id, name, email, COALESCE(phone, '') FROM users;
+  `);
 
   const storeCols = sqlite.prepare('PRAGMA table_info(stores)').all() as Array<{ name: string }>;
   const storeColNames = new Set(storeCols.map((c) => c.name));
@@ -2464,6 +2514,8 @@ async function initSqliteSchema(): Promise<void> {
   insertMig.run('003_ai_pro_voice_telemetry', 'Add AI PRO language gate, pause/handover, ticket assignment, and usage logs');
   insertMig.run('004_manual_payment_trxid_snapshot', 'Preserve receiving account snapshots on orders and payment submissions');
   insertMig.run('005_payment_review_refund_pending', 'Support under_review and refund_pending manual payment lifecycle statuses');
+  insertMig.run('006_postgres_schema_fk_order_fix', 'Ensure orders precedes coupon_redemptions and idx_support_conv follows column migration');
+  insertMig.run('007_user_profiles_and_avatars', 'Add profiles table, gender/DOB/address/avatar_url fields, and user.username support');
 }
 
 let schemaInitialized = false;
@@ -2621,6 +2673,7 @@ export function createRandomAdminSecretFallback(): string {
 
 export const BACKUP_TABLES = [
   'users',
+  'profiles',
   'stores',
   'categories',
   'products',
