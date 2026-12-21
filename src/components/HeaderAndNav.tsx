@@ -14,6 +14,7 @@ import {
   Menu,
   Package,
   Search,
+  ShieldCheck,
   ShoppingBag,
   ShoppingCart,
   Sparkles,
@@ -315,6 +316,24 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
               >
                 {lang === 'bn' ? 'যোগাযোগ' : 'Contact'}
               </button>
+              <span className="hidden sm:inline text-white/25" aria-hidden="true">|</span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (user?.role === 'admin') onNavigate({ name: 'admin' });
+                  else onOpenAuthModal('admin');
+                }}
+                className="inline-flex items-center gap-1 text-blue-200 hover:text-white font-semibold transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {user?.role === 'admin'
+                    ? ui.adminPanel
+                    : lang === 'bn'
+                      ? 'অ্যাডমিন লগইন'
+                      : 'Admin Login'}
+                </span>
+              </button>
               <span className="inline-flex items-center gap-1.5 pl-1 border-l border-white/20">
                 <BangladeshFlag />
                 <span className="text-[10px] font-bold tracking-wider text-white hidden md:inline">BD</span>
@@ -606,7 +625,7 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
               </span>
             </button>
 
-            {user?.role === 'admin' && (
+            {user?.role === 'admin' ? (
               <button
                 type="button"
                 onClick={() => onNavigate({ name: 'admin' })}
@@ -615,6 +634,16 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
               >
                 <LayoutDashboard className="w-3.5 h-3.5" />
                 <span>{ui.adminPanel}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onOpenAuthModal('admin')}
+                title={lang === 'bn' ? 'অ্যাডমিন লগইন' : 'Admin Login'}
+                className="hidden lg:inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl border border-[#DCE5F5] dark:border-slate-700 bg-[#F8FAFF] dark:bg-slate-800 hover:bg-[#071B42] hover:border-[#071B42] hover:text-white text-[#071B42] dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>{lang === 'bn' ? 'অ্যাডমিন লগইন' : 'Admin Login'}</span>
               </button>
             )}
 
@@ -998,27 +1027,47 @@ export const HeaderAndNav = React.memo(function HeaderAndNav({
               </div>
             </div>
 
-            <div className="p-3.5 border-t border-[#E4E7EC] dark:border-slate-800 bg-[#F7F9FD] dark:bg-slate-800/70 grid grid-cols-2 gap-2">
+            <div className="p-3.5 border-t border-[#E4E7EC] dark:border-slate-800 bg-[#F7F9FD] dark:bg-slate-800/70 space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileDrawerOpen(false);
+                    onNavigate({ name: 'account', tab: 'track' });
+                  }}
+                  className="min-h-[42px] px-3 rounded-xl border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-[#17233C] dark:text-slate-100 cursor-pointer"
+                >
+                  {ui.trackOrder}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileDrawerOpen(false);
+                    if (user?.role === 'seller') onNavigate({ name: 'seller' });
+                    else onOpenAuthModal('seller-login');
+                  }}
+                  className="min-h-[42px] px-3 rounded-xl bg-[#0755E9] text-white text-xs font-semibold cursor-pointer"
+                >
+                  {ui.sellerCenter}
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => {
                   setMobileDrawerOpen(false);
-                  onNavigate({ name: 'account', tab: 'track' });
+                  if (user?.role === 'admin') onNavigate({ name: 'admin' });
+                  else onOpenAuthModal('admin');
                 }}
-                className="min-h-[42px] px-3 rounded-xl border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-[#17233C] dark:text-slate-100 cursor-pointer"
+                className="w-full min-h-[42px] px-3 rounded-xl bg-[#071B42] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                {ui.trackOrder}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileDrawerOpen(false);
-                  if (user?.role === 'seller') onNavigate({ name: 'seller' });
-                  else onOpenAuthModal('seller-login');
-                }}
-                className="min-h-[42px] px-3 rounded-xl bg-[#0755E9] text-white text-xs font-semibold cursor-pointer"
-              >
-                {ui.sellerCenter}
+                <ShieldCheck className="w-4 h-4" />
+                <span>
+                  {user?.role === 'admin'
+                    ? ui.adminPanel
+                    : lang === 'bn'
+                      ? 'অ্যাডমিন লগইন'
+                      : 'Admin Login'}
+                </span>
               </button>
             </div>
           </div>

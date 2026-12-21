@@ -211,6 +211,7 @@ interface AdminDashboardProps {
   lang?: AppLanguage;
   onBackToStorefront: () => void;
   onRefreshBootstrap: () => void;
+  onUserUpdated?: (user: User) => void;
   onLogout?: () => void;
 }
 
@@ -253,6 +254,7 @@ interface AdminPayload {
     totalOrders: number;
     totalCustomers: number;
     totalSellers: number;
+    pendingSellers?: number;
     totalProducts: number;
     openFraudAlerts?: number;
   };
@@ -294,7 +296,7 @@ interface AdminPayload {
   aiPendingOrderCount?: number;
 }
 
-export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefreshBootstrap, onLogout }: AdminDashboardProps) {
+export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefreshBootstrap, onUserUpdated, onLogout }: AdminDashboardProps) {
   const isBn = lang === 'bn';
   const [tab, setTab] = useState<AdminTab>('overview');
   const [data, setData] = useState<AdminPayload | null>(null);
@@ -1480,7 +1482,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                     className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-white/10 text-slate-200 cursor-pointer"
                   >
                     <Settings className="w-3.5 h-3.5 text-[#38BDF8]" />
-                    <span>Website Settings</span>
+                    <span>Account &amp; Security</span>
                   </button>
                   <button
                     type="button"
@@ -1562,7 +1564,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                   spark: number[];
                 }> = [
                   {
-                    label: isBn ? 'মোট বিক্রয়' : 'Total Sales',
+                    label: isBn ? 'মোট আয়' : 'Total Revenue',
                     value: formatBDT(displaySales),
                     growth: k?.salesGrowthPct ?? 0,
                     subText: analyticsData?.label || 'Last 30 Days',
@@ -1979,37 +1981,45 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 gap-3">
                             {[
                               {
-                                label: 'Customers',
-                                val: displayCustomers.toLocaleString(),
+                                label: isBn ? 'মোট পণ্য' : 'Total Products',
+                                val: Number(data.kpis.totalProducts || data.products.length).toLocaleString(),
                                 bg: 'from-purple-500/20 to-[#050D25]/80 border-purple-400/25',
                                 iconColor: 'text-purple-400 bg-purple-500/20',
-                                icon: Users,
+                                icon: Package,
+                                targetTab: 'products' as AdminTab,
                               },
                               {
-                                label: 'Orders',
+                                label: isBn ? 'অপেক্ষমাণ সেলার' : 'Pending Sellers',
+                                val: Number(
+                                  data.kpis.pendingSellers ?? data.stores.filter((s) => s.status === 'pending').length
+                                ).toLocaleString(),
+                                bg: 'from-amber-500/20 to-[#050D25]/80 border-amber-400/25',
+                                iconColor: 'text-amber-400 bg-amber-500/20',
+                                icon: StoreIcon,
+                                targetTab: 'sellers' as AdminTab,
+                              },
+                              {
+                                label: isBn ? 'মোট অর্ডার' : 'All-Time Orders',
                                 val: (k?.allTimeOrders ?? data.kpis.totalOrders).toLocaleString(),
                                 bg: 'from-emerald-500/20 to-[#050D25]/80 border-emerald-400/25',
                                 iconColor: 'text-emerald-400 bg-emerald-500/20',
                                 icon: ShoppingBag,
+                                targetTab: 'orders' as AdminTab,
                               },
                               {
-                                label: 'Sellers',
-                                val: displaySellers.toLocaleString(),
-                                bg: 'from-amber-500/20 to-[#050D25]/80 border-amber-400/25',
-                                iconColor: 'text-amber-400 bg-amber-500/20',
-                                icon: StoreIcon,
-                              },
-                              {
-                                label: 'Rating',
+                                label: isBn ? 'গড় রেটিং' : 'Avg Rating',
                                 val: avgRating > 0 ? avgRating.toFixed(1) : '—',
                                 bg: 'from-sky-500/20 to-[#050D25]/80 border-sky-400/25',
                                 iconColor: 'text-sky-400 bg-sky-500/20',
                                 icon: Star,
+                                targetTab: 'reviews' as AdminTab,
                               },
                             ].map((qs) => (
-                              <div
+                              <button
                                 key={qs.label}
-                                className={`rounded-xl p-3 bg-gradient-to-br ${qs.bg} border flex flex-col items-center text-center gap-1.5`}
+                                type="button"
+                                onClick={() => openAdminTab(qs.targetTab)}
+                                className={`rounded-xl p-3 bg-gradient-to-br ${qs.bg} border flex flex-col items-center text-center gap-1.5 hover:brightness-110 transition-all cursor-pointer`}
                               >
                                 <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${qs.iconColor}`}>
                                   <qs.icon className="w-4 h-4" />
@@ -2018,7 +2028,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                                   {qs.val}
                                 </p>
                                 <p className="text-[11px] text-slate-400">{qs.label}</p>
-                              </div>
+                              </button>
                             ))}
                           </div>
                         </div>
@@ -6436,6 +6446,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
             {tab === 'settings' && (
               <Suspense fallback={<div className="p-6 text-xs text-[#475467] dark:text-slate-400">Loading website settings center...</div>}>
                 <AdminSettingsCenter
+                  currentUser={user}
                   settings={data.settings}
                   paymentMethods={data.paymentMethods || []}
                   deliveryZones={data.deliveryZones || []}
@@ -6446,6 +6457,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                   admins={data.admins || []}
                   onReload={loadAdmin}
                   onRefreshBootstrap={onRefreshBootstrap}
+                  onUserUpdated={onUserUpdated}
                   onNotify={notify}
                   onBack={() => openAdminTab('overview')}
                   onJumpTab={(nextTab) => openAdminTab(nextTab)}

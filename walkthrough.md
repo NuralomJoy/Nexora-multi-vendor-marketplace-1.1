@@ -1,71 +1,71 @@
-# NEXORA 0.7 Security & Production Audit Walkthrough
-
 # Security Summary
 
-**Reviewed Files**: 52
+**Reviewed Files**: 14
 **Issues Resolved**: 4
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
 |---|---|---|---|---|---|---|
-| Netlify Build Validation | `netlify.toml` | 2 | Netlify builds ran `npm run build` only, skipping TypeScript static checks (`npm run lint`), and did not pin Node.js 20. | Medium | Fixed | Switched build command to `npm run build:netlify` (`npm run lint && npm run build`) and pinned `NODE_VERSION = "20"`. |
-| Lockfile Determinism | `bun.lock` / `package-lock.json` | — | Dual lockfiles (`bun.lock` and `package-lock.json`) could cause Netlify CI to run Bun instead of deterministic `npm ci`. | Medium | Fixed | Removed `bun.lock` so `npm ci` uses the audited `package-lock.json` lockfile exclusively. |
-| Production Env Default | `.env.example` | 19 | `NODE_ENV=development` appeared under Recommended for Production, risking disabled strict production guards if copied verbatim. | Low | Fixed | Set `NODE_ENV=production` under the production section with guidance for local development overrides. |
-| PostgreSQL Input & Error Handling | `server/env.ts`, `server/db.ts`, `server.ts` | 78, 2339, 105 | Accidental quotes/prefixes in `DATABASE_URL` were passed unstripped, and a failed dev database handshake terminated the preview process with generic errors. | Medium | Fixed | Added quote/prefix normalization, strict credential-redacted DB diagnostics (`[DATABASE_URL]`), and non-fatal dev preview startup with `HTTP 503` fail-closed DB guards. |
+| Passcode-Only Admin Sign-In | `server/routes.ts` | 848 | A legacy endpoint allowed administrator sign-in using only a shared passcode without matching an administrator email or password. | High | Fixed | Disabled the legacy passcode-only sign-in endpoint (`403`) and introduced `/api/auth/admin-login` enforcing Email + Password + Admin Passcode verification. |
+| Non-Portal Admin Login Bypass | `server/routes.ts` | 1107 | Submitting administrator email and password to `/api/auth/login` without specifying `portal: 'admin'` could bypass the Admin Passcode check. | High | Fixed | Restricted `/api/auth/login` so any account with `role = 'admin'` is denied (`403`) unless verified through the 3-factor Admin Login flow. |
+| Missing Per-Admin Brute-Force Lockout | `server/routes.ts` | 620 | Repeated invalid password or passcode attempts against an administrator account relied solely on IP-level rate limiting. | Medium | Fixed | Added per-admin failure tracking in `admin_security` (`failed_attempts`, `locked_until`) locking out targeted administrator sign-ins for 15 minutes after 5 consecutive invalid attempts (`429`). |
+| Admin Email Change & Credential Rotation Lifecycle | `server/routes.ts` | 6406 | Administrators lacked a dedicated self-service route requiring current-password confirmation before updating admin login email, rotating their hashed Admin Passcode, or revoking active sessions. | Medium | Fixed | Added `/api/admin/security/me`, `/api/admin/security/profile` (requiring `currentPassword` on email updates), `/api/admin/security/password`, `/api/admin/security/passcode`, and `/api/admin/security/revoke-sessions`, incrementing `token_version` and storing scrypt hashes in `admin_security`. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
 |---|---|---|
-| Session Signing & Cookies | `server/auth.ts` | Signs tokens with HMAC-SHA256 using `SESSION_SECRET` (`32+` chars required in production) and sets `HttpOnly; Secure; SameSite=None; Partitioned` cookies over HTTPS with `X-Requested-With` / origin checks on cookie mutations. |
-| Admin Bootstrap & RBAC | `server/routes.ts`, `server/auth.ts` | Atomic advisory/transactional lock prevents claiming Admin more than once; all privileged routes verify `requireAdminPermission(...)` and seller routes scope queries to `req.user.storeId`. |
-| Database Queries & PostgreSQL Safety | `server/db.ts`, `server/routes.ts` | All queries use bound parameters (`?` / `$1, $2`), TLS connects encrypted on managed PostgreSQL hosts, and production/serverless refuses silent SQLite fallback unless explicitly overridden. |
-| Manual Payment & Duplicate TrxID Protection | `server/routesExtended.ts`, `server/db.ts` | Partial unique index on active `(payment_method, trx_id_norm)` rejects duplicate Transaction IDs atomically (`409`), enforces admin-only verification with amount-mismatch overrides, and snapshots receiving account details immutably per order. |
-| Media Uploads & Private Receipts | `server/storage.ts`, `server/routesExtended.ts` | Enforces magic-byte inspection (`JPG`, `PNG`, `WebP`, `AVIF`), max `4096x4096px` dimensions, store-scoped delete checks (`s<storeId>`), Netlify Blobs storage on Netlify, and authenticated receipt access. |
-| CSV Formula Neutralization & Redacted Backups | `server/marketplaceHelpers.ts`, `server/db.ts` | Escapes spreadsheet formula prefixes (`=`, `+`, `-`, `@`) in CSV exports and redacts `password_hash` and internal session secrets in backup exports. |
-| Client & Edge Security Headers | `netlify.toml`, `netlify/functions/api.ts`, `server.ts`, `index.html` | Enforces `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, HSTS, strict `script-src 'self'` CSP with zero inline script execution, and `noindex, nofollow` on private routes. |
+| Passwords & Admin Passcodes | `server/auth.ts`, `server/routes.ts` | Both passwords and rotated/claimed Admin Passcodes are hashed server-side using random-salt `scrypt` (`timingSafeEqual` verification) and never sent to browser code or included in `dist/`. |
+| Client Bundle & Backup Redaction | `server/db.ts`, `src/` | `admin_roles` and `admin_security` are excluded from `BACKUP_TABLES`, and client source (`src/`) contains zero fallback admin passcodes, passwords, or service keys. |
+| Database Queries & Supabase RLS | `server/db.ts`, `supabase/admin_security_and_roles.sql`, `supabase/rls_hardening.sql` | All SQL queries use parameterized placeholders (`?` / `$1..$N`), and Row-Level Security is enabled on `admin_roles` and `admin_security` with no anonymous/public access policies. |
+| Session Cookies & CSRF Defense | `server/auth.ts`, `server/index.ts` | Administrator tokens are signed with HMAC-SHA256 including `token_version`, stored in `HttpOnly; SameSite=None; Partitioned` cookies (over HTTPS), and cookie mutations check Origin/Host headers. |
+| Role-Based Route Guards | `server/auth.ts`, `server/routes.ts` | Protected `/api/admin/*` endpoints verify `role = 'admin'`, active `admin_roles.is_active`, non-suspended account status, and granular feature permissions on every request. |
+
+---
 
 ## PoC Verification
 
-### 1. Netlify Build & Lockfile Hygiene
+### 1. Blocking Legacy Passcode-Only & Non-Portal Admin Bypasses
 #### Summary
 | Field | Value |
 |---|---|
-| Issue Type | Build Verification / Lockfile Consistency |
-| Impact | Medium |
-| Affected File | `netlify.toml:1-7` |
-| Test Scenario | Verify `netlify.toml` executes `npm run build:netlify`, pins `NODE_VERSION = "20"`, routes `/uploads/*` through Netlify Blobs functions, and retains only `package-lock.json`. |
+| Issue Type | Multi-Factor Authentication Bypass |
+| Impact | High |
+| Affected File | `server/routes.ts:848`, `server/routes.ts:1107` |
+| Test Scenario | `POST /api/auth/admin-passcode-login` with `{ passcode: 'AdminPasscode!2026' }` and `POST /api/auth/login` with `{ identifier: 'admin@nexora.test', password: 'StrongPassword123' }` (omitting `portal` and `passcode`). |
 
 #### How It Was Fixed
-Updated `netlify.toml` to invoke `npm run build:netlify` (`npm run lint && npm run build`) on Node 20 and removed duplicate `bun.lock`.
+Removed the active passcode-only login handler and closed the non-portal branch in `/api/auth/login` so administrator accounts can only authenticate through 3-factor verification (`performAdminThreeFactorLogin`).
 
 #### Step-by-Step Trace
 | Step | What Happens in the Code | Outcome |
 |---|---|---|
-| 1 | Test Suite 10 in `tests/verify-nexora.ts` reads `netlify.toml` and workspace lockfiles | Validated `command = "npm run build:netlify"` and `NODE_VERSION = "20"` |
-| 2 | Checks `package-lock.json` presence and absence of `bun.lock` | Confirmed single deterministic npm lockfile |
-| 3 | Executes `npm run build:netlify` and bundles `netlify/functions/api.ts` | **Handled Safely** (`tsc --noEmit`, `vite build`, and Netlify Function bundle pass with 0 errors) |
+| 1 | `POST /api/auth/admin-passcode-login` arrives at `server/routes.ts:848` | Handler logs `ADMIN_PASSCODE_BYPASS_BLOCKED` and returns HTTP `403` without issuing a token or cookie. |
+| 2 | `POST /api/auth/login` with admin credentials (no `portal: 'admin'`) reaches `server/routes.ts:1107` | `row.role === 'admin'` triggers `ADMIN_LOGIN_DENIED` audit entry and returns HTTP `403`. |
+| 3 | `POST /api/auth/admin-login` receives valid Admin Email + Password + Passcode (`server/routes.ts:832`) | All three factors verify via `verifyPassword` and `verifyAdminPasscodeForUser`, issuing a signed token and `HttpOnly` cookie (`200`). |
 
 #### Conclusion
-**Fix Verified** — Netlify deployments now validate TypeScript types alongside production Vite bundling under Node.js 20.
+**Fix Verified** - Administrator authentication cannot bypass either password verification or Admin Passcode verification on any route.
 
-### 2. PostgreSQL Credential Sanitization & URL Normalization
+---
+
+### 2. Enforcing 3-Factor Validation, Brute-Force Lockout & Session Revocation
 #### Summary
 | Field | Value |
 |---|---|
-| Issue Type | Secret Redaction / Connection Resilience |
+| Issue Type | Missing Account Lockout & Session Invalidations |
 | Impact | Medium |
-| Affected File | `server/env.ts:78-98`, `server/db.ts:2339-2361` |
-| Test Scenario | Supply `DATABASE_URL` wrapped in accidental quotes and `DATABASE_URL=` prefix (`  "DATABASE_URL=postgresql://postgres:supersecret@db.example.supabase.co:5432/postgres"  `) and pass an error containing a raw PostgreSQL URI with password into `sanitizeDatabaseErrorMessage()`. |
+| Affected File | `server/routes.ts:620-710`, `server/routes.ts:6528-6588` |
+| Test Scenario | Rotating passcode (`PUT /api/admin/security/passcode`), revoking sessions (`POST /api/admin/security/revoke-sessions`), replaying an earlier JWT, and submitting 5 consecutive failed logins to `POST /api/auth/admin-login`. |
 
 #### How It Was Fixed
-Normalized outer quotes and key prefixes in `getConfiguredDatabaseUrl()` and scrubbed embedded PostgreSQL URIs in `sanitizeDatabaseErrorMessage()` before returning or logging diagnostics.
+`performAdminThreeFactorLogin` tracks per-administrator `failed_attempts` in `admin_security`, sets a 15-minute `locked_until` timestamp upon the 5th failure, and credential rotation / session revocation increment `users.token_version` so prior tokens immediately fail server verification.
 
 #### Step-by-Step Trace
 | Step | What Happens in the Code | Outcome |
 |---|---|---|
-| 1 | `getConfiguredDatabaseUrl()` trims whitespace, strips quotes, and strips leading `DATABASE_URL=` | Extracts clean URI reliably |
-| 2 | `sanitizeDatabaseErrorMessage()` redacts `postgres(ql)://...` substrings and maps `password authentication failed` | Secret password is stripped and replaced with actionable non-secret message |
-| 3 | Automated assertion checks in Suite 10 of `tests/verify-nexora.ts` | **Handled Safely** (no credential leakage across `/api/health` or error responses) |
+| 1 | `PUT /api/admin/security/passcode` saves new scrypt `passcode_hash` (`passcode_source = 'rotated'`) and increments `token_version` | Old passcode immediately fails with `401`, and stale tokens fail `/api/admin/dashboard` with `403` (`/api/auth/me` returns `user: null`). |
+| 2 | 5 consecutive failed password/passcode attempts hit `performAdminThreeFactorLogin` (`server/routes.ts:647-681`) | On attempt 5, `locked_until` is persisted (+15 min) and response returns HTTP `429`. |
+| 3 | A 6th attempt using valid password + passcode arrives while locked (`server/routes.ts:626-635`) | `secState.locked_until > nowMs` rejects sign-in with HTTP `429` until cooldown expires. |
 
 #### Conclusion
-**Fix Verified** — Malformed `DATABASE_URL` formatting is safely normalized and PostgreSQL errors never expose credentials.
+**Fix Verified** - Automated integration checks (`npm test`, Suite 14 — all 16 checks across 14 suites passing) confirmed 3-factor enforcement, session revocation, rotated passcode verification, secret redaction, and 5-attempt lockout behavior.

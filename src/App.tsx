@@ -93,13 +93,13 @@ function parseLocationToView(): AppView {
       return { name: 'account', tab: tab || undefined };
     }
     if (pathname === '/seller') return { name: 'seller' };
-    if (pathname === '/admin') return { name: 'admin' };
+    if (pathname === '/admin' || pathname === '/admin/dashboard') return { name: 'admin' };
     if (pathname === '/compare') return { name: 'compare' };
     if (pathname === '/login') return { name: 'auth', mode: 'login' };
     if (pathname === '/register') return { name: 'auth', mode: 'register-customer' };
     if (pathname === '/seller-login') return { name: 'auth', mode: 'seller-login' };
     if (pathname === '/seller-apply' || pathname === '/apply-seller') return { name: 'auth', mode: 'register-seller' };
-    if (pathname === '/admin-login') return { name: 'auth', mode: 'admin' };
+    if (pathname === '/admin-login' || pathname === '/admin/login') return { name: 'auth', mode: 'admin' };
     if (pathname === '/forgot-password') return { name: 'auth', mode: 'forgot' };
   } catch {
     // fallback home
@@ -142,7 +142,7 @@ function viewToPath(v: AppView): string {
     case 'seller':
       return '/seller';
     case 'admin':
-      return '/admin';
+      return '/admin/dashboard';
     case 'compare':
       return '/compare';
     case 'auth':
@@ -154,7 +154,7 @@ function viewToPath(v: AppView): string {
         case 'register-seller':
           return '/seller-apply';
         case 'admin':
-          return '/admin-login';
+          return '/admin/login';
         case 'forgot':
           return '/forgot-password';
         case 'login':
@@ -1060,8 +1060,22 @@ export default function App() {
     );
   }
 
-  // Dedicated Auth Portal Pages (/login, /register, /seller-login, /seller-apply, /admin-login)
+  // Dedicated Auth Portal Pages (/login, /register, /seller-login, /seller-apply, /admin/login)
   if (view.name === 'auth') {
+    if (view.mode === 'admin' && user?.role === 'admin') {
+      return (
+        <Suspense fallback={<RouteFallback />}>
+          <AdminDashboard
+            user={user}
+            lang={activeLang}
+            onBackToStorefront={() => navigate({ name: 'home' })}
+            onRefreshBootstrap={() => loadBootstrap(true)}
+            onUserUpdated={setUser}
+            onLogout={handleLogout}
+          />
+        </Suspense>
+      );
+    }
     return (
       <Suspense fallback={<RouteFallback />}>
         <NexoraAuth
@@ -1114,6 +1128,7 @@ export default function App() {
           lang={activeLang}
           onBackToStorefront={() => navigate({ name: 'home' })}
           onRefreshBootstrap={() => loadBootstrap(true)}
+          onUserUpdated={setUser}
           onLogout={handleLogout}
         />
       </Suspense>

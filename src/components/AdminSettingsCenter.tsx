@@ -9,14 +9,17 @@ import {
   CreditCard,
   Download,
   Eye,
+  EyeOff,
   Globe,
   HelpCircle,
   History,
+  KeyRound,
   Lock,
   Megaphone,
   MessageSquare,
   Palette,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
@@ -26,12 +29,14 @@ import {
   Trash2,
   Truck,
   Upload,
+  User as UserIcon,
   UserPlus,
   X,
 } from 'lucide-react';
 import {
   ADMIN_PERMISSION_KEYS,
   ADMIN_ROLE_PRESETS,
+  type AdminSecuritySummary,
   type AdminUserSummary,
   type Campaign,
   type DeliveryZone,
@@ -44,8 +49,9 @@ import {
   type SettingsHistoryEntry,
   type SiteSettings,
   type SupportTicket,
+  type User,
 } from '../types.ts';
-import { apiFetch, fetchAuthorizedBlobUrl, isManualPaymentConfigured } from '../lib/api.ts';
+import { apiFetch, BD_DIVISIONS, fetchAuthorizedBlobUrl, isManualPaymentConfigured, setAuthToken } from '../lib/api.ts';
 
 type SettingsSectionId =
   | 'general'
@@ -61,6 +67,7 @@ type SettingsSectionId =
   | 'history';
 
 interface AdminSettingsCenterProps {
+  currentUser?: User;
   settings: SiteSettings;
   paymentMethods: PaymentMethodConfig[];
   deliveryZones: DeliveryZone[];
@@ -71,6 +78,7 @@ interface AdminSettingsCenterProps {
   admins: AdminUserSummary[];
   onReload: (silent?: boolean) => Promise<void>;
   onRefreshBootstrap: () => void;
+  onUserUpdated?: (user: User) => void;
   onNotify: (msg: string) => void;
   onBack: () => void;
   onJumpTab?: (tab: 'banners' | 'coupons' | 'overview') => void;
@@ -250,6 +258,7 @@ const SECTION_KEYS: Record<SettingsSectionId, Array<keyof SiteSettings>> = {
 };
 
 export function AdminSettingsCenter({
+  currentUser,
   settings,
   paymentMethods,
   deliveryZones,
@@ -260,6 +269,7 @@ export function AdminSettingsCenter({
   admins,
   onReload,
   onRefreshBootstrap,
+  onUserUpdated,
   onNotify,
   onBack,
   onJumpTab,
@@ -311,14 +321,62 @@ export function AdminSettingsCenter({
   const [newAdminName, setNewAdminName] = useState('');
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminPass, setNewAdminPass] = useState('');
+  const [newAdminPasscode, setNewAdminPasscode] = useState('');
   const [newAdminLabel, setNewAdminLabel] = useState('Operations Admin');
   const [newAdminPerms, setNewAdminPerms] = useState<string[]>(() => [...ADMIN_ROLE_PRESETS['Operations Admin']]);
   const [roleEdits, setRoleEdits] = useState<Record<number, string>>({});
   const [permEdits, setPermEdits] = useState<Record<number, string[]>>({});
 
+  // Self-service Admin Account & Security state
+  const [securityInfo, setSecurityInfo] = useState<AdminSecuritySummary | null>(null);
+  const [secName, setSecName] = useState(() => currentUser?.name || '');
+  const [secEmail, setSecEmail] = useState(() => currentUser?.email || '');
+  const [secPhone, setSecPhone] = useState(() => currentUser?.phone || '');
+  const [secDivision, setSecDivision] = useState(() => currentUser?.division || 'Dhaka');
+  const [secProfilePw, setSecProfilePw] = useState('');
+  const [secProfileBusy, setSecProfileBusy] = useState(false);
+
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confPw, setConfPw] = useState('');
+  const [showSecPw, setShowSecPw] = useState(false);
+  const [secPwBusy, setSecPwBusy] = useState(false);
+
+  const [passcodeCurPw, setPasscodeCurPw] = useState('');
+  const [newPasscodeVal, setNewPasscodeVal] = useState('');
+  const [confPasscodeVal, setConfPasscodeVal] = useState('');
+  const [showNewPasscodeVal, setShowNewPasscodeVal] = useState(false);
+  const [secPasscodeBusy, setSecPasscodeBusy] = useState(false);
+  const [revokeBusy, setRevokeBusy] = useState(false);
+
   useEffect(() => {
     setDraft({ ...settings });
   }, [settings]);
+
+  useEffect(() => {
+    if (currentUser) {
+      setSecName(currentUser.name || '');
+      setSecEmail(currentUser.email || '');
+      setSecPhone(currentUser.phone || '');
+      setSecDivision(currentUser.division || 'Dhaka');
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (activeSection !== 'security') return;
+    let active = true;
+    apiFetch<{ user: User; security: AdminSecuritySummary }>('/admin/security/me')
+      .then((res) => {
+        if (!active) return;
+        setSecurityInfo(res.security);
+      })
+      .catch(() => {
+        // ignore transient fetch errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeSection]);
 
   useEffect(() => {
     const pmMap: Record<number, PaymentMethodConfig> = {};
@@ -2139,7 +2197,357 @@ export function AdminSettingsCenter({
 
           {/* 10. SECURITY & ADMIN ROLES */}
           {activeSection === 'security' && (
-            <div className="space-y-5 text-xs">
+            <div className="space-y-5 text-xs text-[#101828]">
+              {/* Self-Service Admin Account, Email, Password, Passcode & Session Controls */}
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h4 className="font-display font-bold text-sm text-[#0B1F3A] flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-[#1746A2]" />
+                      <span>My Admin Account &amp; 3-Factor Security</span>
+                    </h4>
+                    <p className="text-[#667085] mt-0.5">
+                      Update your administrator email, password, or admin passcode, or revoke active sessions on other devices.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={revokeBusy}
+                    onClick={async () => {
+                      setRevokeBusy(true);
+                      try {
+                        const res = await apiFetch<{ ok: boolean; token: string; user: User }>('/admin/security/revoke-sessions', {
+                          method: 'POST',
+                        });
+                        setAuthToken(res.token);
+                        onUserUpdated?.(res.user);
+                        onNotify('All other administrator sessions have been revoked.');
+                      } catch (err) {
+                        onNotify(err instanceof Error ? err.message : 'Unable to revoke sessions.');
+                      } finally {
+                        setRevokeBusy(false);
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${revokeBusy ? 'animate-spin' : ''}`} />
+                    <span>{revokeBusy ? 'Revoking...' : 'Revoke Other Admin Sessions'}</span>
+                  </button>
+                </div>
+
+                {securityInfo && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC]">
+                    <div>
+                      <p className="text-[11px] text-[#667085]">Passcode Status</p>
+                      <p className="font-bold text-[#0B1F3A] mt-0.5">
+                        {securityInfo.passcodeConfigured
+                          ? `Active (${securityInfo.passcodeSource === 'rotated' ? 'Rotated Custom Hash' : securityInfo.passcodeSource === 'claim' ? 'Claimed Hash' : 'Server Environment'})`
+                          : 'Not Configured'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-[#667085]">Last Security Rotation</p>
+                      <p className="font-semibold text-[#0B1F3A] mt-0.5 tabular-nums">
+                        {securityInfo.passcodeUpdatedAt
+                          ? securityInfo.passcodeUpdatedAt.slice(0, 16).replace('T', ' ')
+                          : securityInfo.passwordUpdatedAt
+                            ? securityInfo.passwordUpdatedAt.slice(0, 16).replace('T', ' ')
+                            : 'Initial setup'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-[#667085]">Last Verified Admin Sign-In</p>
+                      <p className="font-semibold text-[#0B1F3A] mt-0.5 tabular-nums">
+                        {securityInfo.lastLoginAt ? securityInfo.lastLoginAt.slice(0, 16).replace('T', ' ') : 'Current session'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  {/* Update Profile & Admin Email */}
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setSecProfileBusy(true);
+                      try {
+                        const res = await apiFetch<{ ok: boolean; user: User }>('/admin/security/profile', {
+                          method: 'PUT',
+                          body: JSON.stringify({
+                            name: secName.trim(),
+                            email: secEmail.trim(),
+                            phone: secPhone.trim(),
+                            division: secDivision,
+                            currentPassword: secProfilePw || undefined,
+                          }),
+                        });
+                        setSecProfilePw('');
+                        onUserUpdated?.(res.user);
+                        onNotify('Administrator profile updated.');
+                        await onReload(true);
+                      } catch (err) {
+                        onNotify(err instanceof Error ? err.message : 'Unable to update admin profile.');
+                      } finally {
+                        setSecProfileBusy(false);
+                      }
+                    }}
+                    className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] space-y-3"
+                  >
+                    <p className="font-bold text-[#0B1F3A] flex items-center gap-1.5">
+                      <UserIcon className="w-3.5 h-3.5 text-[#1746A2]" />
+                      <span>Profile &amp; Admin Email</span>
+                    </p>
+                    <div>
+                      <label className="block font-semibold text-[#344054] mb-1">Full Name</label>
+                      <input
+                        required
+                        value={secName}
+                        onChange={(e) => setSecName(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white text-[#101828]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#344054] mb-1">Admin Email</label>
+                      <input
+                        required
+                        type="email"
+                        value={secEmail}
+                        onChange={(e) => setSecEmail(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white text-[#101828]"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block font-semibold text-[#344054] mb-1">Phone</label>
+                        <input
+                          value={secPhone}
+                          onChange={(e) => setSecPhone(e.target.value)}
+                          placeholder="017XXXXXXXX"
+                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white text-[#101828] tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-[#344054] mb-1">Division</label>
+                        <select
+                          value={secDivision}
+                          onChange={(e) => setSecDivision(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white text-[#101828]"
+                        >
+                          {BD_DIVISIONS.map((d) => (
+                            <option key={d} value={d}>{d}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    {currentUser && secEmail.trim().toLowerCase() !== currentUser.email.toLowerCase() && (
+                      <div>
+                        <label className="block font-semibold text-[#344054] mb-1">Current Password (required for email change)</label>
+                        <input
+                          required
+                          type="password"
+                          value={secProfilePw}
+                          onChange={(e) => setSecProfilePw(e.target.value)}
+                          placeholder="Confirm current password"
+                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white text-[#101828]"
+                        />
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={secProfileBusy}
+                      className="w-full py-2 px-3 rounded-lg bg-[#1746A2] hover:bg-[#2563EB] text-white font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {secProfileBusy ? 'Saving...' : 'Save Profile / Email'}
+                    </button>
+                  </form>
+
+                  {/* Change Admin Password */}
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setSecPwBusy(true);
+                      try {
+                        const res = await apiFetch<{ ok: boolean; token: string; user: User; passwordUpdatedAt: string }>(
+                          '/admin/security/password',
+                          {
+                            method: 'PUT',
+                            body: JSON.stringify({
+                              currentPassword: curPw,
+                              newPassword: newPw,
+                              confirmPassword: confPw,
+                            }),
+                          }
+                        );
+                        setAuthToken(res.token);
+                        onUserUpdated?.(res.user);
+                        setCurPw('');
+                        setNewPw('');
+                        setConfPw('');
+                        setSecurityInfo((prev) =>
+                          prev ? { ...prev, passwordUpdatedAt: res.passwordUpdatedAt } : prev
+                        );
+                        onNotify('Admin password updated and prior sessions invalidated.');
+                      } catch (err) {
+                        onNotify(err instanceof Error ? err.message : 'Unable to change admin password.');
+                      } finally {
+                        setSecPwBusy(false);
+                      }
+                    }}
+                    className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <p className="font-bold text-[#0B1F3A] flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-[#1746A2]" />
+                        <span>Change Admin Password</span>
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowSecPw((v) => !v)}
+                        className="text-[#667085] hover:text-[#0B1F3A] cursor-pointer"
+                        aria-label={showSecPw ? 'Hide passwords' : 'Show passwords'}
+                      >
+                        {showSecPw ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#344054] mb-1">Current Password</label>
+                      <input
+                        required
+                        type={showSecPw ? 'text' : 'password'}
+                        value={curPw}
+                        onChange={(e) => setCurPw(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white text-[#101828]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#344054] mb-1">New Password (min 8 chars)</label>
+                      <input
+                        required
+                        minLength={8}
+                        type={showSecPw ? 'text' : 'password'}
+                        value={newPw}
+                        onChange={(e) => setNewPw(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white text-[#101828]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#344054] mb-1">Confirm New Password</label>
+                      <input
+                        required
+                        minLength={8}
+                        type={showSecPw ? 'text' : 'password'}
+                        value={confPw}
+                        onChange={(e) => setConfPw(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white text-[#101828]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={secPwBusy}
+                      className="w-full py-2 px-3 rounded-lg bg-[#0B1F3A] hover:bg-[#1746A2] text-white font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {secPwBusy ? 'Updating...' : 'Update Password'}
+                    </button>
+                  </form>
+
+                  {/* Rotate Admin Passcode */}
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setSecPasscodeBusy(true);
+                      try {
+                        const res = await apiFetch<{ ok: boolean; token: string; user: User; passcodeUpdatedAt: string }>(
+                          '/admin/security/passcode',
+                          {
+                            method: 'PUT',
+                            body: JSON.stringify({
+                              currentPassword: passcodeCurPw,
+                              newPasscode: newPasscodeVal,
+                              confirmPasscode: confPasscodeVal,
+                            }),
+                          }
+                        );
+                        setAuthToken(res.token);
+                        onUserUpdated?.(res.user);
+                        setPasscodeCurPw('');
+                        setNewPasscodeVal('');
+                        setConfPasscodeVal('');
+                        setSecurityInfo((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                passcodeConfigured: true,
+                                passcodeSource: 'rotated',
+                                passcodeUpdatedAt: res.passcodeUpdatedAt,
+                              }
+                            : prev
+                        );
+                        onNotify('Admin Passcode rotated and prior sessions revoked.');
+                      } catch (err) {
+                        onNotify(err instanceof Error ? err.message : 'Unable to rotate Admin Passcode.');
+                      } finally {
+                        setSecPasscodeBusy(false);
+                      }
+                    }}
+                    className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <p className="font-bold text-[#0B1F3A] flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-[#1746A2]" />
+                        <span>Rotate Admin Passcode</span>
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPasscodeVal((v) => !v)}
+                        className="text-[#667085] hover:text-[#0B1F3A] cursor-pointer"
+                        aria-label={showNewPasscodeVal ? 'Hide passcode fields' : 'Show passcode fields'}
+                      >
+                        {showNewPasscodeVal ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#344054] mb-1">Current Password</label>
+                      <input
+                        required
+                        type={showNewPasscodeVal ? 'text' : 'password'}
+                        value={passcodeCurPw}
+                        onChange={(e) => setPasscodeCurPw(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white text-[#101828]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#344054] mb-1">New Admin Passcode (min 8 chars)</label>
+                      <input
+                        required
+                        minLength={8}
+                        type={showNewPasscodeVal ? 'text' : 'password'}
+                        value={newPasscodeVal}
+                        onChange={(e) => setNewPasscodeVal(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white text-[#101828]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-[#344054] mb-1">Confirm New Passcode</label>
+                      <input
+                        required
+                        minLength={8}
+                        type={showNewPasscodeVal ? 'text' : 'password'}
+                        value={confPasscodeVal}
+                        onChange={(e) => setConfPasscodeVal(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white text-[#101828]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={secPasscodeBusy}
+                      className="w-full py-2 px-3 rounded-lg bg-[#061B59] hover:bg-[#0645D9] text-white font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {secPasscodeBusy ? 'Rotating...' : 'Rotate Admin Passcode'}
+                    </button>
+                  </form>
+                </div>
+              </div>
+
               <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
@@ -2289,6 +2697,7 @@ export function AdminSettingsCenter({
                           name: newAdminName,
                           email: newAdminEmail,
                           password: newAdminPass,
+                          passcode: newAdminPasscode || undefined,
                           adminLabel: newAdminLabel,
                           adminPermissions: newAdminPerms.length > 0 ? newAdminPerms : ['orders'],
                         }),
@@ -2296,6 +2705,7 @@ export function AdminSettingsCenter({
                       setNewAdminName('');
                       setNewAdminEmail('');
                       setNewAdminPass('');
+                      setNewAdminPasscode('');
                       setNewAdminLabel('Operations Admin');
                       setNewAdminPerms([...ADMIN_ROLE_PRESETS['Operations Admin']]);
                       onNotify('New admin account created with assigned RBAC permissions.');
@@ -2306,7 +2716,7 @@ export function AdminSettingsCenter({
                   }}
                   className="space-y-3 pt-4 border-t border-[#E4E7EC]"
                 >
-                  <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">
+                  <div className="grid grid-cols-1 sm:grid-cols-7 gap-3 items-end">
                     <div>
                       <label className="block font-semibold mb-1">Admin Name</label>
                       <input required value={newAdminName} onChange={(e) => setNewAdminName(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
@@ -2318,6 +2728,10 @@ export function AdminSettingsCenter({
                     <div>
                       <label className="block font-semibold mb-1">Password (min 6)</label>
                       <input required type="password" minLength={6} value={newAdminPass} onChange={(e) => setNewAdminPass(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">Passcode (opt, 8+)</label>
+                      <input type="password" minLength={8} value={newAdminPasscode} onChange={(e) => setNewAdminPasscode(e.target.value)} placeholder="Optional" className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
                     </div>
                     <div>
                       <label className="block font-semibold mb-1">Role Preset</label>

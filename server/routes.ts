@@ -445,7 +445,7 @@ export function createApiRouter() {
   });
   const authLimiter = createRateLimiter({
     windowMs: 10 * 60_000,
-    max: 25,
+    max: 40,
     keyPrefix: 'auth',
     message: 'Too many authentication attempts. Please wait a few minutes and try again.',
   });
@@ -513,10 +513,210 @@ export function createApiRouter() {
     });
   }));
 
+  async function verifyAdminPasscodeForUser(
+    userId: number,
+    suppliedPasscode: string
+  ): Promise<{ ok: boolean; unconfigured?: boolean }> {
+    const envPass = getAppConfig().adminPasscode;
+    const secRow = await db.get<{ passcode_hash?: string; passcode_source?: string }>(
+      'SELECT passcode_hash, passcode_source FROM admin_security WHERE user_id = ? LIMIT 1',
+      userId
+    );
+    const dbHash = String(secRow?.passcode_hash || '').trim();
+    const source = String(secRow?.passcode_source || 'env');
+    if (dbHash && (source === 'rotated' || source === 'claim' || !envPass)) {
+      return { ok: verifyPassword(suppliedPasscode, dbHash) };
+    }
+    if (envPass) {
+      const digestInput = crypto.createHash('sha256').update(suppliedPasscode).digest();
+      const digestExpected = crypto.createHash('sha256').update(envPass).digest();
+      return { ok: crypto.timingSafeEqual(digestInput, digestExpected) };
+    }
+    return { ok: false, unconfigured: true };
+  }
+
+  async function performAdminThreeFactorLogin(
+    req: express.Request,
+    res: express.Response,
+    params: {
+      identifier: string;
+      password: string;
+      passcode: string;
+      rememberMe?: boolean;
+      requireStrictEmail?: boolean;
+    }
+  ): Promise<void> {
+    const rawIdentifier = String(params.identifier || '').trim();
+    const cleanIdentifier = rawIdentifier.toLowerCase();
+    const password = String(params.password || '');
+    const passcode = String(params.passcode || '');
+
+    if (!rawIdentifier || !password || !passcode || password.length > 128 || passcode.length > 128) {
+      res.status(400).json({ error: 'Admin Email, Password, and Passcode are all required.' });
+      return;
+    }
+    if (params.requireStrictEmail && !EMAIL_REGEX.test(cleanIdentifier)) {
+      res.status(400).json({ error: 'Please enter a valid Admin Email address.' });
+      return;
+    }
+
+    type AdminLoginCandidate = {
+      id: number;
+      email: string;
+      password_hash: string;
+      role: 'customer' | 'seller' | 'admin';
+      token_version?: number;
+      is_suspended?: number;
+    };
+
+    let row = (await db.get(
+      'SELECT id, email, password_hash, role, token_version, is_suspended FROM users WHERE LOWER(email) = ? LIMIT 1',
+      cleanIdentifier
+    )) as AdminLoginCandidate | undefined;
+
+    if (!row && !params.requireStrictEmail && !cleanIdentifier.includes('@')) {
+      const usernameMatch = (await db.get(
+        "SELECT id, email, password_hash, role, token_version, is_suspended FROM users WHERE LOWER(username) = ? AND username <> '' LIMIT 1",
+        cleanIdentifier
+      )) as AdminLoginCandidate | undefined;
+      if (usernameMatch) {
+        row = usernameMatch;
+      } else if (cleanIdentifier === 'admin') {
+        const adminMatches = (await db.all(
+          "SELECT id, email, password_hash, role, token_version, is_suspended FROM users WHERE role = 'admin' LIMIT 2"
+        )) as AdminLoginCandidate[];
+        if (adminMatches.length === 1) {
+          row = adminMatches[0];
+        }
+      }
+    }
+
+    if (!row) {
+      await logActivity(null, cleanIdentifier, 'guest', 'ADMIN_LOGIN_FAILED', 'auth', cleanIdentifier, 'Unknown admin identifier');
+      res.status(401).json({ error: 'Invalid admin email, password, or passcode.' });
+      return;
+    }
+
+    if (row.role !== 'admin') {
+      await logActivity(row.id, cleanIdentifier, row.role, 'ADMIN_LOGIN_DENIED', 'user', String(row.id), 'Non-admin account attempted Admin Login');
+      res.status(403).json({ error: 'Access denied. Only authorized Administrator accounts can sign in here.' });
+      return;
+    }
+
+    if (Number(row.is_suspended || 0) === 1) {
+      res.status(403).json({ error: 'Your administrator account has been suspended.' });
+      return;
+    }
+
+    const roleRow = await db.get<{ is_active?: number }>(
+      'SELECT is_active FROM admin_roles WHERE user_id = ? LIMIT 1',
+      row.id
+    );
+    if (roleRow && Number(roleRow.is_active ?? 1) === 0) {
+      res.status(403).json({ error: 'Administrator role access is currently disabled.' });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const secState = await db.get<{ failed_attempts?: number; locked_until?: string }>(
+      'SELECT failed_attempts, locked_until FROM admin_security WHERE user_id = ? LIMIT 1',
+      row.id
+    );
+    if (secState?.locked_until) {
+      const lockMs = Date.parse(secState.locked_until);
+      if (Number.isFinite(lockMs) && lockMs > nowMs) {
+        const retryMins = Math.max(1, Math.ceil((lockMs - nowMs) / 60000));
+        await logActivity(row.id, row.email, 'admin', 'ADMIN_LOGIN_LOCKED', 'user', String(row.id), `Locked for ${retryMins}m`);
+        res.status(429).json({
+          error: `Too many failed admin login attempts. Try again in ${retryMins} minute${retryMins === 1 ? '' : 's'}.`,
+        });
+        return;
+      }
+    }
+
+    const pwValid = verifyPassword(password, row.password_hash);
+    const passcodeCheck = await verifyAdminPasscodeForUser(row.id, passcode);
+    if (passcodeCheck.unconfigured) {
+      res.status(503).json({
+        error: 'Admin Passcode is not configured on the server. Set ADMIN_PASSCODE in server environment variables.',
+      });
+      return;
+    }
+
+    if (!pwValid || !passcodeCheck.ok) {
+      const prevLockExpired = secState?.locked_until && Date.parse(secState.locked_until) <= nowMs;
+      const prevFails = prevLockExpired ? 0 : Number(secState?.failed_attempts || 0);
+      const nextFails = prevFails + 1;
+      const nextLockedUntil = nextFails >= 5 ? new Date(nowMs + 15 * 60 * 1000).toISOString() : '';
+
+      await db.run(
+        `INSERT INTO admin_security (user_id, failed_attempts, locked_until, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           failed_attempts = excluded.failed_attempts,
+           locked_until = excluded.locked_until,
+           updated_at = excluded.updated_at`,
+        row.id,
+        nextFails,
+        nextLockedUntil,
+        nowIso
+      );
+
+      await logActivity(
+        row.id,
+        row.email,
+        'admin',
+        'ADMIN_LOGIN_FAILED',
+        'user',
+        String(row.id),
+        !pwValid ? 'Invalid password' : 'Invalid passcode'
+      );
+
+      if (nextLockedUntil) {
+        res.status(429).json({
+          error: 'Too many failed admin login attempts. Admin login has been locked for 15 minutes.',
+        });
+        return;
+      }
+
+      res.status(401).json({ error: 'Invalid admin email, password, or passcode.' });
+      return;
+    }
+
+    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 80);
+    await db.run(
+      `INSERT INTO admin_security (user_id, failed_attempts, locked_until, last_login_at, last_login_ip, updated_at)
+       VALUES (?, 0, '', ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         failed_attempts = 0,
+         locked_until = '',
+         last_login_at = excluded.last_login_at,
+         last_login_ip = excluded.last_login_ip,
+         updated_at = excluded.updated_at`,
+      row.id,
+      nowIso,
+      clientIp,
+      nowIso
+    );
+
+    const user = (await loadUserById(row.id))!;
+    const adminHours = await getAdminSessionHours();
+    const sessionHours = params.rememberMe === false ? Math.min(12, adminHours) : adminHours;
+    const token = await signToken(user.id, 'admin', sessionHours, row.token_version ?? 1);
+    setSessionCookie(req, res, token, sessionHours);
+    await logActivity(user.id, user.name, 'admin', 'ADMIN_LOGIN_3FA', 'user', String(user.id), 'Signed in via 3-factor admin verification');
+    res.json({ token, user });
+  }
+
   // ==================== AUTH ROUTES ====================
   router.get('/auth/me', asyncHandler(async (req, res) => {
     const adminExists = ((await db.get("SELECT COUNT(*) as c FROM users WHERE role = 'admin'")) as { c: number }).c > 0;
     const hasEnvPasscode = Boolean(getAppConfig().adminPasscode);
+    const dbPasscodeRow = await db.get<{ c: number }>(
+      "SELECT COUNT(*) as c FROM admin_security WHERE passcode_hash <> ''"
+    );
+    const adminPasscodeConfigured = hasEnvPasscode || Number(dbPasscodeRow?.c || 0) > 0;
     const strictAdminInit = isProductionRuntime() || isServerlessRuntime();
     const googleOAuthEnabled = Boolean(
       process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()
@@ -525,6 +725,7 @@ export function createApiRouter() {
       user: req.user || null,
       adminNeedsClaim: !adminExists && !hasEnvPasscode && !strictAdminInit,
       adminHasEnvPasscode: hasEnvPasscode,
+      adminPasscodeConfigured,
       googleOAuthEnabled,
     });
   }));
@@ -541,13 +742,31 @@ export function createApiRouter() {
       });
       return;
     }
-    const { name, email, password } = req.body as { name?: string; email?: string; password?: string };
+    const { name, email, password, passcode } = req.body as {
+      name?: string;
+      email?: string;
+      password?: string;
+      passcode?: string;
+    };
     const cleanEmail = String(email || '').trim().toLowerCase();
-    if (!name?.trim() || !EMAIL_REGEX.test(cleanEmail) || !password || password.length < 6 || password.length > 128) {
-      res.status(400).json({ error: 'Name, valid email, and password (6-128 characters) are required.' });
+    const cleanPasscode = String(passcode || '');
+    if (
+      !name?.trim() ||
+      !EMAIL_REGEX.test(cleanEmail) ||
+      !password ||
+      password.length < 6 ||
+      password.length > 128 ||
+      cleanPasscode.length < 8 ||
+      cleanPasscode.length > 128
+    ) {
+      res.status(400).json({
+        error: 'Name, valid email, password (6-128 chars), and initial Admin Passcode (8-128 chars) are required.',
+      });
       return;
     }
     const pwHash = hashPassword(password);
+    const passcodeHash = hashPassword(cleanPasscode);
+    const nowIso = new Date().toISOString();
     let userId = 0;
     await db.transaction(async (tx) => {
       if (db.dialect === 'postgres') {
@@ -580,65 +799,57 @@ export function createApiRouter() {
         cleanEmail,
         ''
       );
+      await tx.run(
+        `INSERT INTO admin_roles (user_id, role_name, permissions_json, is_active)
+         VALUES (?, 'Super Admin', '["*"]', 1)
+         ON CONFLICT(user_id) DO NOTHING`,
+        userId
+      );
+      await tx.run(
+        `INSERT INTO admin_security (user_id, passcode_hash, passcode_source, passcode_updated_at, password_updated_at, last_login_at)
+         VALUES (?, ?, 'claim', ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           passcode_hash = excluded.passcode_hash,
+           passcode_source = excluded.passcode_source,
+           passcode_updated_at = excluded.passcode_updated_at,
+           password_updated_at = excluded.password_updated_at,
+           last_login_at = excluded.last_login_at`,
+        userId,
+        passcodeHash,
+        nowIso,
+        nowIso,
+        nowIso
+      );
     });
     const user = (await loadUserById(userId))!;
     const adminHours = await getAdminSessionHours();
     const token = await signToken(userId, 'admin', adminHours);
     setSessionCookie(req, res, token, adminHours);
-    await logActivity(userId, user.name, 'admin', 'ADMIN_CLAIMED', 'user', String(userId), 'Primary admin account initialized');
+    await logActivity(userId, user.name, 'admin', 'ADMIN_CLAIMED', 'user', String(userId), 'Primary admin account initialized with passcode');
     res.status(201).json({ token, user });
   }));
 
-  router.post('/auth/admin-passcode-login', authLimiter, asyncHandler(async (req, res) => {
-    const envPass = getAppConfig().adminPasscode;
-    if (!envPass) {
-      res.status(400).json({ error: 'Server ADMIN_PASSCODE is not configured.' });
-      return;
-    }
-    const { passcode } = req.body as { passcode?: string };
-    if (!passcode || passcode.length > 128) {
-      res.status(400).json({ error: 'Passcode required.' });
-      return;
-    }
-    const digestInput = crypto.createHash('sha256').update(passcode).digest();
-    const digestExpected = crypto.createHash('sha256').update(envPass).digest();
-    if (!crypto.timingSafeEqual(digestInput, digestExpected)) {
-      await logActivity(null, 'Anonymous', 'guest', 'ADMIN_LOGIN_FAILED', 'auth', 'passcode', 'Invalid admin passcode attempt');
-      res.status(401).json({ error: 'Invalid admin passcode.' });
-      return;
-    }
-    let admin = (await db.get("SELECT id, token_version FROM users WHERE role = 'admin' LIMIT 1")) as
-      | { id: number; token_version?: number }
-      | undefined;
-    if (!admin) {
-      const pwHash = hashPassword(crypto.randomBytes(24).toString('hex'));
-      const usernameTaken = await db.get("SELECT id FROM users WHERE LOWER(username) = 'admin' LIMIT 1");
-      const r = await db.run(
-        'INSERT INTO users (name, email, username, phone, password_hash, role, division, district) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        'NEXORA Administrator',
-        'admin@nexora.com.bd',
-        usernameTaken ? '' : 'admin',
-        '',
-        pwHash,
-        'admin',
-        'Dhaka',
-        'Dhaka'
-      );
-      admin = { id: Number(r.lastInsertRowid), token_version: 1 };
-      await db.run(
-        'INSERT INTO profiles (user_id, full_name, email, phone) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING',
-        admin.id,
-        'NEXORA Administrator',
-        'admin@nexora.com.bd',
-        ''
-      );
-    }
-    const user = (await loadUserById(admin.id))!;
-    const adminHours = await getAdminSessionHours();
-    const token = await signToken(user.id, 'admin', adminHours, admin.token_version ?? 1);
-    setSessionCookie(req, res, token, adminHours);
-    await logActivity(user.id, user.name, 'admin', 'ADMIN_PASSCODE_LOGIN', 'user', String(user.id), 'Signed in with server passcode');
-    res.json({ token, user });
+  router.post('/auth/admin-login', authLimiter, asyncHandler(async (req, res) => {
+    const { email, password, passcode, rememberMe } = req.body as {
+      email?: string;
+      password?: string;
+      passcode?: string;
+      rememberMe?: boolean;
+    };
+    await performAdminThreeFactorLogin(req, res, {
+      identifier: String(email || ''),
+      password: String(password || ''),
+      passcode: String(passcode || ''),
+      rememberMe,
+      requireStrictEmail: true,
+    });
+  }));
+
+  router.post('/auth/admin-passcode-login', authLimiter, asyncHandler(async (_req, res) => {
+    await logActivity(null, 'Anonymous', 'guest', 'ADMIN_PASSCODE_BYPASS_BLOCKED', 'auth', 'passcode-only', 'Blocked legacy passcode-only login attempt');
+    res.status(403).json({
+      error: 'Passcode-only sign-in is disabled. Use 3-factor Admin Login with Admin Email, Password, and Passcode.',
+    });
   }));
 
   router.post('/auth/register', authLimiter, asyncHandler(async (req, res) => {
@@ -796,13 +1007,24 @@ export function createApiRouter() {
   }));
 
   router.post('/auth/login', authLimiter, asyncHandler(async (req, res) => {
-    const { email, identifier, password, rememberMe, portal } = req.body as {
+    const { email, identifier, password, passcode, rememberMe, portal } = req.body as {
       email?: string;
       identifier?: string;
       password?: string;
+      passcode?: string;
       rememberMe?: boolean;
       portal?: 'customer' | 'seller' | 'admin';
     };
+    if (portal === 'admin') {
+      await performAdminThreeFactorLogin(req, res, {
+        identifier: String(email || identifier || ''),
+        password: String(password || ''),
+        passcode: String(passcode || ''),
+        rememberMe,
+        requireStrictEmail: false,
+      });
+      return;
+    }
     const rawIdentifier = String(email || identifier || '').trim();
     if (!rawIdentifier || !password || password.length > 128) {
       res.status(400).json({ error: 'Email or username and password are required.' });
@@ -862,8 +1084,8 @@ export function createApiRouter() {
     }
 
     if (!row || !verifyPassword(password, row.password_hash)) {
-      if (row?.role === 'admin' || portal === 'admin') {
-        await logActivity(row?.id ?? null, cleanIdentifier, row?.role || 'guest', 'ADMIN_LOGIN_FAILED', 'auth', String(row?.id ?? cleanIdentifier), 'Failed login attempt');
+      if (row?.role === 'admin') {
+        await logActivity(row.id, cleanIdentifier, row.role, 'ADMIN_LOGIN_FAILED', 'auth', String(row.id), 'Failed login attempt');
       }
       res.status(401).json({ error: 'Invalid credentials. Check your email/username and password.' });
       return;
@@ -874,17 +1096,13 @@ export function createApiRouter() {
       return;
     }
 
-    if (portal === 'admin' && row.role !== 'admin') {
-      await logActivity(row.id, cleanIdentifier, row.role, 'ADMIN_LOGIN_DENIED', 'user', String(row.id), 'Non-admin account attempted Admin Login');
-      res.status(403).json({ error: 'Access denied. Only authorized Administrator accounts can sign in here.' });
-      return;
-    }
     if (portal === 'seller' && row.role !== 'seller') {
       res.status(403).json({ error: 'This portal is restricted to Seller accounts.' });
       return;
     }
-    if (portal === 'customer' && row.role === 'admin') {
-      res.status(403).json({ error: 'Administrator accounts must sign in through the Admin Login portal.' });
+    if (row.role === 'admin') {
+      await logActivity(row.id, cleanIdentifier, row.role, 'ADMIN_LOGIN_DENIED', 'auth', String(row.id), 'Admin account attempted login without Admin Passcode');
+      res.status(403).json({ error: 'Administrator accounts must sign in through the Admin Login portal with Admin Passcode.' });
       return;
     }
 
@@ -981,6 +1199,7 @@ export function createApiRouter() {
       address?: string;
       division?: string;
       district?: string;
+      currentPassword?: string;
     };
 
     const cleanName = String(body.full_name ?? body.name ?? '').trim().slice(0, 120);
@@ -996,6 +1215,13 @@ export function createApiRouter() {
       return;
     }
     if (targetEmail !== req.user!.email.toLowerCase()) {
+      if (req.user!.role === 'admin') {
+        const pwRow = await db.get<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = ?', req.user!.id);
+        if (!body.currentPassword || !pwRow || !verifyPassword(String(body.currentPassword), pwRow.password_hash)) {
+          res.status(401).json({ error: 'Current password is required to change your administrator email.' });
+          return;
+        }
+      }
       const emailOwner = await db.get('SELECT id FROM users WHERE LOWER(email) = ? AND id != ? LIMIT 1', targetEmail, req.user!.id);
       if (emailOwner) {
         res.status(409).json({ error: 'This email address is already linked to another account.' });
@@ -3789,6 +4015,7 @@ export function createApiRouter() {
         totalOrders: orders.length,
         totalCustomers: customers.length,
         totalSellers: stores.length,
+        pendingSellers: stores.filter((s) => s.status === 'pending').length,
         totalProducts: products.length,
         openFraudAlerts: fraudAlerts.filter((f) => (f as { status?: string }).status === 'open').length,
       },
@@ -6146,21 +6373,241 @@ export function createApiRouter() {
     res.json({ ok: true });
   }));
 
+  // Admin Self-Service Account & Security Management
+  router.get('/admin/security/me', requireAdmin, asyncHandler(async (req, res) => {
+    const secRow = await db.get<{
+      passcode_hash?: string;
+      passcode_source?: string;
+      passcode_updated_at?: string;
+      password_updated_at?: string;
+      failed_attempts?: number;
+      last_login_at?: string;
+      last_login_ip?: string;
+    }>(
+      'SELECT passcode_hash, passcode_source, passcode_updated_at, password_updated_at, failed_attempts, last_login_at, last_login_ip FROM admin_security WHERE user_id = ? LIMIT 1',
+      req.user!.id
+    );
+    const hasEnvPass = Boolean(getAppConfig().adminPasscode);
+    const passcodeConfigured = Boolean(secRow?.passcode_hash?.trim()) || hasEnvPass;
+    res.json({
+      user: req.user,
+      security: {
+        passcodeConfigured,
+        passcodeSource: secRow?.passcode_hash?.trim() ? (secRow.passcode_source || 'rotated') : hasEnvPass ? 'env' : 'none',
+        passcodeUpdatedAt: secRow?.passcode_updated_at || '',
+        passwordUpdatedAt: secRow?.password_updated_at || '',
+        failedAttempts: Number(secRow?.failed_attempts || 0),
+        lastLoginAt: secRow?.last_login_at || '',
+        lastLoginIp: secRow?.last_login_ip || '',
+      },
+    });
+  }));
+
+  router.put('/admin/security/profile', requireAdmin, asyncHandler(async (req, res) => {
+    const { name, email, phone, division, district, currentPassword } = req.body as {
+      name?: string;
+      email?: string;
+      phone?: string;
+      division?: string;
+      district?: string;
+      currentPassword?: string;
+    };
+    const cleanName = String(name ?? req.user!.name).trim().slice(0, 120);
+    const targetEmail = String(email ?? req.user!.email).trim().toLowerCase();
+    if (cleanName.length < 2) {
+      res.status(400).json({ error: 'Name must be at least 2 characters.' });
+      return;
+    }
+    if (!EMAIL_REGEX.test(targetEmail) || targetEmail.length > 160) {
+      res.status(400).json({ error: 'Please enter a valid Admin Email address.' });
+      return;
+    }
+    const emailChanged = targetEmail !== req.user!.email.toLowerCase();
+    if (emailChanged) {
+      const pwRow = await db.get<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = ?', req.user!.id);
+      if (!currentPassword || !pwRow || !verifyPassword(String(currentPassword), pwRow.password_hash)) {
+        res.status(401).json({ error: 'Current password is required to change your Admin Email.' });
+        return;
+      }
+      const existingEmail = await db.get('SELECT id FROM users WHERE LOWER(email) = ? AND id != ? LIMIT 1', targetEmail, req.user!.id);
+      if (existingEmail) {
+        res.status(409).json({ error: 'This email address is already linked to another account.' });
+        return;
+      }
+    }
+    const rawPhone = phone !== undefined ? String(phone || '').trim() : req.user!.phone;
+    if (rawPhone && !isValidBangladeshPhone(rawPhone)) {
+      res.status(400).json({ error: 'Please enter a valid Bangladesh mobile number (e.g. 017XXXXXXXX).' });
+      return;
+    }
+    const normalizedPhone = rawPhone ? normalizeBangladeshPhone(rawPhone) : '';
+    const cleanDivision = String(division || req.user!.division || 'Dhaka').trim().slice(0, 60) || 'Dhaka';
+    const cleanDistrict = String(district || req.user!.district || 'Dhaka').trim().slice(0, 60) || 'Dhaka';
+    const nowTs = new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+    await db.transaction(async (tx) => {
+      await tx.run(
+        'UPDATE users SET name = ?, email = ?, phone = ?, division = ?, district = ? WHERE id = ?',
+        cleanName,
+        targetEmail,
+        normalizedPhone,
+        cleanDivision,
+        cleanDistrict,
+        req.user!.id
+      );
+      await tx.run(
+        `INSERT INTO profiles (user_id, full_name, email, phone, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           full_name = excluded.full_name,
+           email = excluded.email,
+           phone = excluded.phone,
+           updated_at = excluded.updated_at`,
+        req.user!.id,
+        cleanName,
+        targetEmail,
+        normalizedPhone,
+        nowTs
+      );
+    });
+    const updatedUser = (await loadUserById(req.user!.id))!;
+    await logActivity(req.user!.id, updatedUser.name, 'admin', 'ADMIN_PROFILE_UPDATED', 'user', String(req.user!.id), targetEmail);
+    res.json({ ok: true, user: updatedUser });
+  }));
+
+  router.put('/admin/security/password', requireAdmin, asyncHandler(async (req, res) => {
+    const { currentPassword, newPassword, confirmPassword } = req.body as {
+      currentPassword?: string;
+      newPassword?: string;
+      confirmPassword?: string;
+    };
+    if (!currentPassword || !newPassword || newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'Current password and a new password (8-128 characters) are required.' });
+      return;
+    }
+    if (confirmPassword !== undefined && newPassword !== String(confirmPassword)) {
+      res.status(400).json({ error: 'New password and confirm password do not match.' });
+      return;
+    }
+    const row = await db.get<{ password_hash: string; token_version?: number }>(
+      'SELECT password_hash, token_version FROM users WHERE id = ?',
+      req.user!.id
+    );
+    if (!row || !verifyPassword(String(currentPassword), row.password_hash)) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    if (currentPassword === newPassword) {
+      res.status(400).json({ error: 'New password must be different from your current password.' });
+      return;
+    }
+    const nextHash = hashPassword(newPassword);
+    const nextTv = Number(row.token_version ?? 1) + 1;
+    const nowIso = new Date().toISOString();
+    await db.transaction(async (tx) => {
+      await tx.run('UPDATE users SET password_hash = ?, token_version = ? WHERE id = ?', nextHash, nextTv, req.user!.id);
+      await tx.run(
+        `INSERT INTO admin_security (user_id, password_updated_at, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           password_updated_at = excluded.password_updated_at,
+           updated_at = excluded.updated_at`,
+        req.user!.id,
+        nowIso,
+        nowIso
+      );
+    });
+    const adminHours = await getAdminSessionHours();
+    const freshToken = await signToken(req.user!.id, 'admin', adminHours, nextTv);
+    setSessionCookie(req, res, freshToken, adminHours);
+    const user = (await loadUserById(req.user!.id))!;
+    await logActivity(user.id, user.name, 'admin', 'ADMIN_PASSWORD_CHANGED', 'user', String(user.id), 'Administrator password updated and prior sessions revoked');
+    res.json({ ok: true, token: freshToken, user, passwordUpdatedAt: nowIso });
+  }));
+
+  router.put('/admin/security/passcode', requireAdmin, asyncHandler(async (req, res) => {
+    const { currentPassword, newPasscode, confirmPasscode } = req.body as {
+      currentPassword?: string;
+      newPasscode?: string;
+      confirmPasscode?: string;
+    };
+    const cleanPasscode = String(newPasscode || '');
+    if (!currentPassword || cleanPasscode.length < 8 || cleanPasscode.length > 128) {
+      res.status(400).json({ error: 'Current password and a new Admin Passcode (8-128 characters) are required.' });
+      return;
+    }
+    if (confirmPasscode !== undefined && cleanPasscode !== String(confirmPasscode)) {
+      res.status(400).json({ error: 'New Admin Passcode and confirmation do not match.' });
+      return;
+    }
+    const row = await db.get<{ password_hash: string; token_version?: number }>(
+      'SELECT password_hash, token_version FROM users WHERE id = ?',
+      req.user!.id
+    );
+    if (!row || !verifyPassword(String(currentPassword), row.password_hash)) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    const passcodeHash = hashPassword(cleanPasscode);
+    const nextTv = Number(row.token_version ?? 1) + 1;
+    const nowIso = new Date().toISOString();
+    await db.transaction(async (tx) => {
+      await tx.run('UPDATE users SET token_version = ? WHERE id = ?', nextTv, req.user!.id);
+      await tx.run(
+        `INSERT INTO admin_security (user_id, passcode_hash, passcode_source, passcode_updated_at, updated_at)
+         VALUES (?, ?, 'rotated', ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           passcode_hash = excluded.passcode_hash,
+           passcode_source = 'rotated',
+           passcode_updated_at = excluded.passcode_updated_at,
+           updated_at = excluded.updated_at`,
+        req.user!.id,
+        passcodeHash,
+        nowIso,
+        nowIso
+      );
+    });
+    const adminHours = await getAdminSessionHours();
+    const freshToken = await signToken(req.user!.id, 'admin', adminHours, nextTv);
+    setSessionCookie(req, res, freshToken, adminHours);
+    const user = (await loadUserById(req.user!.id))!;
+    await logActivity(user.id, user.name, 'admin', 'ADMIN_PASSCODE_ROTATED', 'user', String(user.id), 'Administrator passcode rotated and prior sessions revoked');
+    res.json({ ok: true, token: freshToken, user, passcodeUpdatedAt: nowIso });
+  }));
+
+  router.post('/admin/security/revoke-sessions', requireAdmin, asyncHandler(async (req, res) => {
+    const row = await db.get<{ token_version?: number }>('SELECT token_version FROM users WHERE id = ?', req.user!.id);
+    const nextTv = Number(row?.token_version ?? 1) + 1;
+    await db.run('UPDATE users SET token_version = ? WHERE id = ?', nextTv, req.user!.id);
+    const adminHours = await getAdminSessionHours();
+    const freshToken = await signToken(req.user!.id, 'admin', adminHours, nextTv);
+    setSessionCookie(req, res, freshToken, adminHours);
+    const user = (await loadUserById(req.user!.id))!;
+    await logActivity(user.id, user.name, 'admin', 'ADMIN_SESSIONS_REVOKED', 'user', String(user.id), 'Revoked all other administrator sessions');
+    res.json({ ok: true, token: freshToken, user });
+  }));
+
   // Admin Team & Role-Based Permissions Management
   router.post('/admin/admins', requireAdminPermission('admins'), asyncHandler(async (req, res) => {
-    const { name, email, username = '', password, phone = '', adminLabel = 'Operations Admin', adminPermissions } = req.body as {
+    const { name, email, username = '', password, passcode = '', phone = '', adminLabel = 'Operations Admin', adminPermissions } = req.body as {
       name?: string;
       email?: string;
       username?: string;
       password?: string;
+      passcode?: string;
       phone?: string;
       adminLabel?: string;
       adminPermissions?: string[];
     };
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanUsername = String(username || '').trim().toLowerCase();
+    const cleanPasscode = String(passcode || '');
     if (!name?.trim() || !EMAIL_REGEX.test(cleanEmail) || !password || password.length < 6 || password.length > 128) {
       res.status(400).json({ error: 'Valid name, email, and password (6-128 chars) are required.' });
+      return;
+    }
+    if (cleanPasscode && (cleanPasscode.length < 8 || cleanPasscode.length > 128)) {
+      res.status(400).json({ error: 'Admin Passcode must be 8-128 characters if specified.' });
       return;
     }
     if (cleanUsername && !/^[a-z0-9._-]{3,32}$/.test(cleanUsername)) {
@@ -6184,6 +6631,21 @@ export function createApiRouter() {
       ? adminPermissions.filter((p) => p === '*' || (ADMIN_PERMISSION_KEYS as readonly string[]).includes(p))
       : ADMIN_ROLE_PRESETS[cleanLabel] || ADMIN_ROLE_PRESETS['Operations Admin'];
     const finalPerms = validPerms.length > 0 ? validPerms : ['orders'];
+    const permsJson = JSON.stringify(finalPerms);
+
+    let initialPasscodeHash = cleanPasscode ? hashPassword(cleanPasscode) : '';
+    let initialPasscodeSource: 'env' | 'rotated' = cleanPasscode ? 'rotated' : 'env';
+    if (!initialPasscodeHash && !getAppConfig().adminPasscode) {
+      const creatorSec = await db.get<{ passcode_hash?: string }>(
+        'SELECT passcode_hash FROM admin_security WHERE user_id = ? LIMIT 1',
+        req.user!.id
+      );
+      if (creatorSec?.passcode_hash) {
+        initialPasscodeHash = creatorSec.passcode_hash;
+        initialPasscodeSource = 'rotated';
+      }
+    }
+    const nowIso = new Date().toISOString();
 
     const r = (await db.run(
       'INSERT INTO users (name, email, username, phone, password_hash, role, admin_label, admin_permissions, division, district) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -6194,7 +6656,7 @@ export function createApiRouter() {
       hashPassword(password),
       'admin',
       cleanLabel,
-      JSON.stringify(finalPerms),
+      permsJson,
       'Dhaka',
       'Dhaka'
     ));
@@ -6205,6 +6667,31 @@ export function createApiRouter() {
       name.trim(),
       cleanEmail,
       phone.trim()
+    );
+    await db.run(
+      `INSERT INTO admin_roles (user_id, role_name, permissions_json, is_active, assigned_by, updated_at)
+       VALUES (?, ?, ?, 1, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         role_name = excluded.role_name,
+         permissions_json = excluded.permissions_json,
+         is_active = 1,
+         updated_at = excluded.updated_at`,
+      adminId,
+      cleanLabel,
+      permsJson,
+      req.user!.id,
+      nowIso
+    );
+    await db.run(
+      `INSERT INTO admin_security (user_id, passcode_hash, passcode_source, passcode_updated_at, password_updated_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO NOTHING`,
+      adminId,
+      initialPasscodeHash,
+      initialPasscodeSource,
+      initialPasscodeHash ? nowIso : '',
+      nowIso,
+      nowIso
     );
     const created = (await db.get('SELECT id, name, email, username, phone, admin_label, admin_permissions, division, created_at FROM users WHERE id = ?', adminId)) as Record<string, unknown>;
     created.admin_permissions = finalPerms;
@@ -6243,12 +6730,29 @@ export function createApiRouter() {
       return;
     }
 
-    await db.run(
-      "UPDATE users SET admin_label = ?, admin_permissions = ?, token_version = token_version + 1 WHERE id = ? AND role = 'admin'",
-      nextLabel,
-      JSON.stringify(nextPerms.length > 0 ? nextPerms : ['orders']),
-      id
-    );
+    const permsJson = JSON.stringify(nextPerms.length > 0 ? nextPerms : ['orders']);
+    const nowIso = new Date().toISOString();
+    await db.transaction(async (tx) => {
+      await tx.run(
+        "UPDATE users SET admin_label = ?, admin_permissions = ?, token_version = token_version + 1 WHERE id = ? AND role = 'admin'",
+        nextLabel,
+        permsJson,
+        id
+      );
+      await tx.run(
+        `INSERT INTO admin_roles (user_id, role_name, permissions_json, is_active, assigned_by, updated_at)
+         VALUES (?, ?, ?, 1, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           role_name = excluded.role_name,
+           permissions_json = excluded.permissions_json,
+           updated_at = excluded.updated_at`,
+        id,
+        nextLabel,
+        permsJson,
+        req.user!.id,
+        nowIso
+      );
+    });
     await logActivity(req.user!.id, req.user!.name, 'admin', 'ADMIN_ROLE_UPDATED', 'user', String(id), `${nextLabel} [${nextPerms.join(',')}]`);
     res.json({ ok: true });
   }));

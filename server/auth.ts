@@ -339,10 +339,25 @@ export async function loadUserById(userId: number, expectedTokenVersion?: number
     storeId = store?.id ?? null;
     storeStatus = store?.status ?? null;
   }
-  const adminPermissions =
+  let adminPermissions =
     userFields.role === 'admin' ? parseAdminPermissions(rawPerms, userFields.admin_label) : undefined;
+  let adminLabel = userFields.admin_label;
+  if (userFields.role === 'admin') {
+    const roleRow = await db.get<{ is_active?: number; role_name?: string; permissions_json?: string }>(
+      'SELECT is_active, role_name, permissions_json FROM admin_roles WHERE user_id = ? LIMIT 1',
+      userFields.id
+    );
+    if (roleRow && Number(roleRow.is_active ?? 1) === 0) {
+      return null;
+    }
+    if (roleRow) {
+      adminLabel = roleRow.role_name?.trim() || adminLabel;
+      adminPermissions = parseAdminPermissions(roleRow.permissions_json || rawPerms, adminLabel);
+    }
+  }
   return {
     ...userFields,
+    admin_label: adminLabel,
     username: userFields.username || '',
     gender: userFields.gender || '',
     date_of_birth: userFields.date_of_birth || '',

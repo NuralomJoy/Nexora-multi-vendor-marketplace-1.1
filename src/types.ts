@@ -56,6 +56,16 @@ export interface User {
   is_suspended?: number;
 }
 
+export interface AdminSecuritySummary {
+  passcodeConfigured: boolean;
+  passcodeSource: 'env' | 'claim' | 'rotated' | 'none';
+  passcodeUpdatedAt: string;
+  passwordUpdatedAt: string;
+  failedAttempts: number;
+  lastLoginAt: string;
+  lastLoginIp: string;
+}
+
 export interface Category {
   id: number;
   name: string;

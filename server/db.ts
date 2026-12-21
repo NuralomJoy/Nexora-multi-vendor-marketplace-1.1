@@ -1180,6 +1180,32 @@ const POSTGRES_SCHEMA_SQL = `
     created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
   );
 
+  CREATE TABLE IF NOT EXISTS admin_roles (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    role_name TEXT NOT NULL DEFAULT 'Super Admin',
+    permissions_json TEXT NOT NULL DEFAULT '["*"]',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    assigned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+    updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+  );
+
+  CREATE TABLE IF NOT EXISTS admin_security (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    passcode_hash TEXT NOT NULL DEFAULT '',
+    passcode_source TEXT NOT NULL DEFAULT 'env' CHECK(passcode_source IN ('env', 'claim', 'rotated')),
+    passcode_updated_at TEXT NOT NULL DEFAULT '',
+    password_updated_at TEXT NOT NULL DEFAULT '',
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT NOT NULL DEFAULT '',
+    last_login_at TEXT NOT NULL DEFAULT '',
+    last_login_ip TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+    updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+  );
+
   CREATE TABLE IF NOT EXISTS schema_migrations (
     version TEXT PRIMARY KEY,
     description TEXT NOT NULL,
@@ -1222,6 +1248,8 @@ const POSTGRES_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_ai_messages_conv ON ai_messages(conversation_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_ai_order_requests_status ON ai_order_requests(status, created_at);
   CREATE INDEX IF NOT EXISTS idx_ai_usage_logs_created ON ai_usage_logs(created_at);
+  CREATE INDEX IF NOT EXISTS idx_admin_roles_user ON admin_roles(user_id, is_active);
+  CREATE INDEX IF NOT EXISTS idx_admin_security_user ON admin_security(user_id);
 `;
 
 async function initPostgresSchema(): Promise<void> {
@@ -1381,6 +1409,17 @@ async function initPostgresSchema(): Promise<void> {
     INSERT INTO profiles (user_id, full_name, email, phone)
     SELECT id, name, email, COALESCE(phone, '') FROM users
     ON CONFLICT (user_id) DO NOTHING;
+    INSERT INTO admin_roles (user_id, role_name, permissions_json, is_active)
+    SELECT id, COALESCE(NULLIF(admin_label, ''), 'Super Admin'), COALESCE(NULLIF(admin_permissions, ''), '["*"]'),
+           CASE WHEN COALESCE(is_suspended, 0) = 0 THEN 1 ELSE 0 END
+    FROM users
+    WHERE role = 'admin'
+    ON CONFLICT (user_id) DO NOTHING;
+    INSERT INTO admin_security (user_id, passcode_hash, passcode_source)
+    SELECT id, '', 'env'
+    FROM users
+    WHERE role = 'admin'
+    ON CONFLICT (user_id) DO NOTHING;
   `);
 
   const pgMigrations: Array<[string, string]> = [
@@ -1391,6 +1430,7 @@ async function initPostgresSchema(): Promise<void> {
     ['005_payment_review_refund_pending', 'Support under_review and refund_pending manual payment lifecycle statuses'],
     ['006_postgres_schema_fk_order_fix', 'Ensure orders precedes coupon_redemptions and idx_support_conv follows column migration'],
     ['007_user_profiles_and_avatars', 'Add profiles table, gender/DOB/address/avatar_url fields, and user.username support'],
+    ['008_admin_security_and_roles', 'Add admin_roles and admin_security tables for 3-factor admin authentication and lockout'],
   ];
   for (const [ver, desc] of pgMigrations) {
     await pool.query(
@@ -2028,6 +2068,32 @@ async function initSqliteSchema(): Promise<void> {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS admin_roles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      role_name TEXT NOT NULL DEFAULT 'Super Admin',
+      permissions_json TEXT NOT NULL DEFAULT '["*"]',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      assigned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_security (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      passcode_hash TEXT NOT NULL DEFAULT '',
+      passcode_source TEXT NOT NULL DEFAULT 'env' CHECK(passcode_source IN ('env', 'claim', 'rotated')),
+      passcode_updated_at TEXT NOT NULL DEFAULT '',
+      password_updated_at TEXT NOT NULL DEFAULT '',
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
+      locked_until TEXT NOT NULL DEFAULT '',
+      last_login_at TEXT NOT NULL DEFAULT '',
+      last_login_ip TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version TEXT PRIMARY KEY,
       description TEXT NOT NULL,
@@ -2070,6 +2136,8 @@ async function initSqliteSchema(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_ai_messages_conv ON ai_messages(conversation_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_ai_order_requests_status ON ai_order_requests(status, created_at);
     CREATE INDEX IF NOT EXISTS idx_ai_usage_logs_created ON ai_usage_logs(created_at);
+    CREATE INDEX IF NOT EXISTS idx_admin_roles_user ON admin_roles(user_id, is_active);
+    CREATE INDEX IF NOT EXISTS idx_admin_security_user ON admin_security(user_id);
   `);
 
   const cols = sqlite.prepare('PRAGMA table_info(products)').all() as Array<{ name: string }>;
@@ -2507,6 +2575,18 @@ async function initSqliteSchema(): Promise<void> {
     }
   }
 
+  sqlite.exec(`
+    INSERT OR IGNORE INTO admin_roles (user_id, role_name, permissions_json, is_active)
+    SELECT id, COALESCE(NULLIF(admin_label, ''), 'Super Admin'), COALESCE(NULLIF(admin_permissions, ''), '["*"]'),
+           CASE WHEN COALESCE(is_suspended, 0) = 0 THEN 1 ELSE 0 END
+    FROM users
+    WHERE role = 'admin';
+    INSERT OR IGNORE INTO admin_security (user_id, passcode_hash, passcode_source)
+    SELECT id, '', 'env'
+    FROM users
+    WHERE role = 'admin';
+  `);
+
   // Track SQLite migration versions idempotently
   const insertMig = sqlite.prepare('INSERT OR IGNORE INTO schema_migrations (version, description) VALUES (?, ?)');
   insertMig.run('001_baseline_marketplace', 'Baseline multi-vendor marketplace schema');
@@ -2516,6 +2596,7 @@ async function initSqliteSchema(): Promise<void> {
   insertMig.run('005_payment_review_refund_pending', 'Support under_review and refund_pending manual payment lifecycle statuses');
   insertMig.run('006_postgres_schema_fk_order_fix', 'Ensure orders precedes coupon_redemptions and idx_support_conv follows column migration');
   insertMig.run('007_user_profiles_and_avatars', 'Add profiles table, gender/DOB/address/avatar_url fields, and user.username support');
+  insertMig.run('008_admin_security_and_roles', 'Add admin_roles and admin_security tables for 3-factor admin authentication and lockout');
 }
 
 let schemaInitialized = false;

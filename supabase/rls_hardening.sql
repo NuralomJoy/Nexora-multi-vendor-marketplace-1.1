@@ -17,6 +17,8 @@ DECLARE
   nexora_tables text[] := ARRAY[
     'activity_logs',
     'addresses',
+    'admin_roles',
+    'admin_security',
     'ai_admin_logs',
     'ai_conversations',
     'ai_knowledge_base',
