@@ -313,6 +313,7 @@ export async function resolvePageSeo(
     name: 'NEXORA',
     alternateName: 'NEXORA Bangladesh',
     url: `${origin}/`,
+    description: 'Shop Smart. Sell More. Grow Together. NEXORA is a Bangladesh multi-vendor marketplace.',
     potentialAction: {
       '@type': 'SearchAction',
       target: `${origin}/catalog?q={search_term_string}`,

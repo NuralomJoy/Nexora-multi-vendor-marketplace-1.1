@@ -665,6 +665,7 @@ export default function App() {
                 name: siteName,
                 alternateName: 'NEXORA Bangladesh',
                 url: `${siteOrigin}/`,
+                description: 'Shop Smart. Sell More. Grow Together. NEXORA is a Bangladesh multi-vendor marketplace.',
                 potentialAction: {
                   '@type': 'SearchAction',
                   target: `${siteOrigin}/catalog?q={search_term_string}`,

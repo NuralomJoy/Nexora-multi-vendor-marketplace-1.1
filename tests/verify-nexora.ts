@@ -2163,12 +2163,18 @@ async function main(): Promise<void> {
       assert.ok(homeHtml.includes('"@type":"Organization"') && homeHtml.includes('"@type":"WebSite"') && homeHtml.includes('"@type":"WebPage"'));
       const ldMatches = Array.from(homeHtml.matchAll(/<script\s+id="nexora-ld-json"[^>]*>([\s\S]*?)<\/script>/gi));
       assert.equal(ldMatches.length, 1, 'Homepage must emit exactly one nexora-ld-json structured data script');
-      const parsedLd = JSON.parse(ldMatches[0][1]) as { '@graph'?: Array<{ '@type'?: string; name?: string; alternateName?: string; url?: string }> };
+      const parsedLd = JSON.parse(ldMatches[0][1]) as { '@graph'?: Array<{ '@type'?: string; name?: string; alternateName?: string; url?: string; description?: string }> };
       const websiteNodes = (parsedLd['@graph'] || []).filter((n) => n['@type'] === 'WebSite');
       assert.equal(websiteNodes.length, 1, 'Homepage must not have duplicate WebSite schema nodes');
       assert.equal(websiteNodes[0].name, 'NEXORA');
       assert.equal(websiteNodes[0].alternateName, 'NEXORA Bangladesh');
       assert.equal(websiteNodes[0].url, `${CANONICAL_PRODUCTION_URL}/`);
+      assert.equal(
+        websiteNodes[0].description,
+        'Shop Smart. Sell More. Grow Together. NEXORA is a Bangladesh multi-vendor marketplace.'
+      );
+      assert.equal((homeHtml.match(/<link\s+rel="canonical"/gi) || []).length, 1, 'Homepage must contain exactly one canonical link tag');
+      assert.equal((homeHtml.match(/<meta\s+property="og:url"/gi) || []).length, 1, 'Homepage must contain exactly one og:url meta tag');
       assert.ok(!/<title>[^<]*vercel[^<]*<\/title>/i.test(homeHtml), 'Homepage title must not contain Vercel branding');
       assert.ok(!/property="og:site_name"\s+content="[^"]*vercel/i.test(homeHtml), 'og:site_name must not contain Vercel branding');
       assert.ok(!/property="og:title"\s+content="[^"]*vercel/i.test(homeHtml), 'og:title must not contain Vercel branding');
