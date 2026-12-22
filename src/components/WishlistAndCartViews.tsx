@@ -24,7 +24,7 @@ import type { AppView, CartItem, DeliveryZone, Product, SiteSettings, User } fro
 import { apiFetch, formatBDT, getEffectivePrice } from '../lib/api.ts';
 import { type AppLanguage, getUiCopy } from '../lib/i18n.ts';
 import { ProductVisual } from './ProductVisual.tsx';
-import nexoraShoppingBag from '../assets/images/nexora_shopping_bag_1797777069230.jpg';
+import nexoraShoppingBag from '../assets/images/nexora_shopping_bag_1797777069230.webp';
 
 interface WishlistPageViewProps {
   user: User | null;
@@ -119,6 +119,10 @@ export function WishlistPageView({
           <img
             src={nexoraShoppingBag}
             alt="NEXORA Wishlist"
+            width={112}
+            height={112}
+            loading="lazy"
+            decoding="async"
             className="w-28 h-28 mx-auto rounded-2xl object-cover shadow-sm"
           />
           <div className="space-y-1.5 max-w-md mx-auto">
@@ -155,6 +159,10 @@ export function WishlistPageView({
           <img
             src={nexoraShoppingBag}
             alt="Empty wishlist illustration"
+            width={128}
+            height={128}
+            loading="lazy"
+            decoding="async"
             className="w-32 h-32 mx-auto rounded-2xl object-cover shadow-sm"
           />
           <div className="space-y-1.5 max-w-md mx-auto">
@@ -279,6 +287,10 @@ export function WishlistPageView({
               <img
                 src={nexoraShoppingBag}
                 alt="Continue shopping"
+                width={64}
+                height={64}
+                loading="lazy"
+                decoding="async"
                 className="w-16 h-16 rounded-2xl object-cover shadow-xs shrink-0"
               />
               <div>
@@ -429,6 +441,10 @@ export function CartPageView({
           <img
             src={nexoraShoppingBag}
             alt="Empty shopping cart"
+            width={128}
+            height={128}
+            loading="lazy"
+            decoding="async"
             className="w-32 h-32 mx-auto rounded-2xl object-cover shadow-sm"
           />
           <div className="space-y-1.5 max-w-md mx-auto">

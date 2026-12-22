@@ -19,7 +19,7 @@ import { type AppLanguage, getUiCopy, localizeSectionTitle } from '../lib/i18n.t
 import { realtimeClient } from '../lib/realtime.ts';
 import { ProductCard } from './ProductCard.tsx';
 import { CategoryIcon } from './ProductVisual.tsx';
-import nexoraTechPromo from '../assets/images/nexora_tech_promo_1797777071859.jpg';
+import nexoraTechPromo from '../assets/images/nexora_tech_promo_1797777071859.webp';
 
 interface CatalogViewProps {
   categories: Category[];
@@ -722,6 +722,8 @@ export function CatalogView({
               alt={`${headingTitle} promotion`}
               width={960}
               height={320}
+              loading="lazy"
+              decoding="async"
               className="absolute inset-0 w-full h-full object-cover object-right opacity-90 dark:opacity-35"
             />
             <div className="relative z-10 p-6 sm:p-8 max-w-md bg-gradient-to-r from-[#E6F0FF]/95 via-[#E6F0FF]/80 to-transparent dark:from-slate-900/95 dark:via-slate-900/80">

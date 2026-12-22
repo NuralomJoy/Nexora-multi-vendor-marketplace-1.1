@@ -33,7 +33,7 @@ import { type AppLanguage, getUiCopy, localizeSectionTitle } from '../lib/i18n.t
 import { CategoryIcon, ProductVisual } from './ProductVisual.tsx';
 import { ProductCard } from './ProductCard.tsx';
 import { NexoraBrandMark } from './HeaderAndNav.tsx';
-import nexoraBlueHero from '../assets/images/nexora_blue_hero_1797777072587.jpg';
+import nexoraBlueHero from '../assets/images/nexora_blue_hero_1797777072587.webp';
 import nexoraSellerStudio from '../assets/images/nexora_seller_studio_1797314518780.webp';
 
 interface HomeViewProps {

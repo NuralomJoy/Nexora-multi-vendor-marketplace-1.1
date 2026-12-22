@@ -44,7 +44,7 @@ export const DEFAULT_SITE_SETTINGS: Record<string, unknown> = {
     'Bangladesh multi-vendor marketplace connecting buyers with verified domestic merchants in transparent BDT (৳).',
   site_logo_url: '',
   site_favicon_url: '/favicon.ico',
-  site_domain: 'nexora.com.bd',
+  site_domain: 'nexora-multi-vendor-marketplace-1-1.vercel.app',
   currency_code: 'BDT',
   currency_symbol: '৳',
   default_language: 'en',

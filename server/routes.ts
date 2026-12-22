@@ -513,130 +513,177 @@ export function createApiRouter() {
     });
   }));
 
+  function timingSafePasscodeEqual(suppliedPasscode: string, expectedPasscode: string): boolean {
+    const digestInput = crypto.createHash('sha256').update(suppliedPasscode).digest();
+    const digestExpected = crypto.createHash('sha256').update(expectedPasscode).digest();
+    return crypto.timingSafeEqual(digestInput, digestExpected);
+  }
+
   async function verifyAdminPasscodeForUser(
-    userId: number,
+    userId: number | null,
     suppliedPasscode: string
   ): Promise<{ ok: boolean; unconfigured?: boolean }> {
     const envPass = getAppConfig().adminPasscode;
-    const secRow = await db.get<{ passcode_hash?: string; passcode_source?: string }>(
-      'SELECT passcode_hash, passcode_source FROM admin_security WHERE user_id = ? LIMIT 1',
-      userId
-    );
-    const dbHash = String(secRow?.passcode_hash || '').trim();
-    const source = String(secRow?.passcode_source || 'env');
-    if (dbHash && (source === 'rotated' || source === 'claim' || !envPass)) {
-      return { ok: verifyPassword(suppliedPasscode, dbHash) };
-    }
     if (envPass) {
-      const digestInput = crypto.createHash('sha256').update(suppliedPasscode).digest();
-      const digestExpected = crypto.createHash('sha256').update(envPass).digest();
-      return { ok: crypto.timingSafeEqual(digestInput, digestExpected) };
+      return { ok: timingSafePasscodeEqual(suppliedPasscode, envPass) };
+    }
+    if (userId) {
+      const secRow = await db.get<{ passcode_hash?: string }>(
+        'SELECT passcode_hash FROM admin_security WHERE user_id = ? LIMIT 1',
+        userId
+      );
+      const dbHash = String(secRow?.passcode_hash || '').trim();
+      if (dbHash) {
+        return { ok: verifyPassword(suppliedPasscode, dbHash) };
+      }
     }
     return { ok: false, unconfigured: true };
   }
 
-  async function performAdminThreeFactorLogin(
-    req: express.Request,
-    res: express.Response,
-    params: {
-      identifier: string;
-      password: string;
-      passcode: string;
-      rememberMe?: boolean;
-      requireStrictEmail?: boolean;
-    }
-  ): Promise<void> {
-    const rawIdentifier = String(params.identifier || '').trim();
-    const cleanIdentifier = rawIdentifier.toLowerCase();
-    const password = String(params.password || '');
-    const passcode = String(params.passcode || '');
-
-    if (!rawIdentifier || !password || !passcode || password.length > 128 || passcode.length > 128) {
-      res.status(400).json({ error: 'Admin Email, Password, and Passcode are all required.' });
-      return;
-    }
-    if (params.requireStrictEmail && !EMAIL_REGEX.test(cleanIdentifier)) {
-      res.status(400).json({ error: 'Please enter a valid Admin Email address.' });
-      return;
-    }
-
-    type AdminLoginCandidate = {
+  async function ensurePrimaryAdminRowForEnvPasscode(): Promise<{
+    id: number;
+    email: string;
+    token_version?: number;
+    is_suspended?: number;
+  }> {
+    const existingAdmins = (await db.all(
+      `SELECT u.id, u.email, u.token_version, u.is_suspended, COALESCE(ar.is_active, 1) AS role_active
+       FROM users u
+       LEFT JOIN admin_roles ar ON ar.user_id = u.id
+       WHERE u.role = 'admin'
+       ORDER BY
+         CASE WHEN COALESCE(ar.role_name, u.admin_label) = 'Super Admin' OR u.admin_permissions LIKE '%"*"%' THEN 0 ELSE 1 END,
+         u.id ASC`
+    )) as Array<{
       id: number;
       email: string;
-      password_hash: string;
-      role: 'customer' | 'seller' | 'admin';
       token_version?: number;
       is_suspended?: number;
-    };
+      role_active?: number;
+    }>;
 
-    let row = (await db.get(
-      'SELECT id, email, password_hash, role, token_version, is_suspended FROM users WHERE LOWER(email) = ? LIMIT 1',
-      cleanIdentifier
-    )) as AdminLoginCandidate | undefined;
-
-    if (!row && !params.requireStrictEmail && !cleanIdentifier.includes('@')) {
-      const usernameMatch = (await db.get(
-        "SELECT id, email, password_hash, role, token_version, is_suspended FROM users WHERE LOWER(username) = ? AND username <> '' LIMIT 1",
-        cleanIdentifier
-      )) as AdminLoginCandidate | undefined;
-      if (usernameMatch) {
-        row = usernameMatch;
-      } else if (cleanIdentifier === 'admin') {
-        const adminMatches = (await db.all(
-          "SELECT id, email, password_hash, role, token_version, is_suspended FROM users WHERE role = 'admin' LIMIT 2"
-        )) as AdminLoginCandidate[];
-        if (adminMatches.length === 1) {
-          row = adminMatches[0];
-        }
-      }
-    }
-
-    if (!row) {
-      await logActivity(null, cleanIdentifier, 'guest', 'ADMIN_LOGIN_FAILED', 'auth', cleanIdentifier, 'Unknown admin identifier');
-      res.status(401).json({ error: 'Invalid admin email, password, or passcode.' });
-      return;
-    }
-
-    if (row.role !== 'admin') {
-      await logActivity(row.id, cleanIdentifier, row.role, 'ADMIN_LOGIN_DENIED', 'user', String(row.id), 'Non-admin account attempted Admin Login');
-      res.status(403).json({ error: 'Access denied. Only authorized Administrator accounts can sign in here.' });
-      return;
-    }
-
-    if (Number(row.is_suspended || 0) === 1) {
-      res.status(403).json({ error: 'Your administrator account has been suspended.' });
-      return;
-    }
-
-    const roleRow = await db.get<{ is_active?: number }>(
-      'SELECT is_active FROM admin_roles WHERE user_id = ? LIMIT 1',
-      row.id
+    const activeAdmin = existingAdmins.find(
+      (a) => Number(a.is_suspended || 0) === 0 && Number(a.role_active ?? 1) === 1
     );
-    if (roleRow && Number(roleRow.is_active ?? 1) === 0) {
-      res.status(403).json({ error: 'Administrator role access is currently disabled.' });
+    if (activeAdmin) {
+      return activeAdmin;
+    }
+    if (existingAdmins.length > 0) {
+      return existingAdmins[0];
+    }
+
+    const nowIso = new Date().toISOString();
+    const unreachableHash = hashPassword(crypto.randomBytes(32).toString('hex'));
+    let createdId = 0;
+    await db.transaction(async (tx) => {
+      if (db.dialect === 'postgres') {
+        await tx.get('SELECT pg_advisory_xact_lock(904201)');
+      }
+      const recheck = await tx.get<{ id: number; email: string; token_version?: number; is_suspended?: number }>(
+        "SELECT id, email, token_version, is_suspended FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1"
+      );
+      if (recheck) {
+        createdId = recheck.id;
+        return;
+      }
+      const placeholderEmail = `admin+${crypto.randomBytes(4).toString('hex')}@nexora.local`;
+      const result = await tx.run(
+        'INSERT INTO users (name, email, username, phone, password_hash, role, division, district, admin_label, admin_permissions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'NEXORA Administrator',
+        placeholderEmail,
+        `admin_${crypto.randomBytes(3).toString('hex')}`,
+        '',
+        unreachableHash,
+        'admin',
+        'Dhaka',
+        'Dhaka',
+        'Super Admin',
+        '["*"]'
+      );
+      createdId = Number(result.lastInsertRowid);
+      await tx.run(
+        'INSERT INTO profiles (user_id, full_name, email, phone) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING',
+        createdId,
+        'NEXORA Administrator',
+        placeholderEmail,
+        ''
+      );
+      await tx.run(
+        `INSERT INTO admin_roles (user_id, role_name, permissions_json, is_active)
+         VALUES (?, 'Super Admin', '["*"]', 1)
+         ON CONFLICT(user_id) DO NOTHING`,
+        createdId
+      );
+      await tx.run(
+        `INSERT INTO admin_security (user_id, passcode_hash, passcode_source, last_login_at, updated_at)
+         VALUES (?, '', 'env', ?, ?)
+         ON CONFLICT(user_id) DO NOTHING`,
+        createdId,
+        nowIso,
+        nowIso
+      );
+    });
+    return (await db.get<{ id: number; email: string; token_version?: number; is_suspended?: number }>(
+      'SELECT id, email, token_version, is_suspended FROM users WHERE id = ?',
+      createdId
+    ))!;
+  }
+
+  async function performAdminPasscodeLogin(
+    req: express.Request,
+    res: express.Response,
+    params: { passcode: string; rememberMe?: boolean }
+  ): Promise<void> {
+    const passcode = String(params.passcode || '');
+    if (!passcode || passcode.length > 128) {
+      res.status(400).json({ error: 'Admin Passcode is required.' });
       return;
     }
+
+    const existingAdmins = (await db.all(
+      `SELECT u.id, u.email, u.token_version, u.is_suspended, COALESCE(ar.is_active, 1) AS role_active
+       FROM users u
+       LEFT JOIN admin_roles ar ON ar.user_id = u.id
+       WHERE u.role = 'admin'
+       ORDER BY
+         CASE WHEN COALESCE(ar.role_name, u.admin_label) = 'Super Admin' OR u.admin_permissions LIKE '%"*"%' THEN 0 ELSE 1 END,
+         u.id ASC`
+    )) as Array<{
+      id: number;
+      email: string;
+      token_version?: number;
+      is_suspended?: number;
+      role_active?: number;
+    }>;
+    const primaryAdmin =
+      existingAdmins.find((a) => Number(a.is_suspended || 0) === 0 && Number(a.role_active ?? 1) === 1) ||
+      existingAdmins[0] ||
+      null;
 
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
-    const secState = await db.get<{ failed_attempts?: number; locked_until?: string }>(
-      'SELECT failed_attempts, locked_until FROM admin_security WHERE user_id = ? LIMIT 1',
-      row.id
-    );
+    const secState = primaryAdmin
+      ? await db.get<{ failed_attempts?: number; locked_until?: string }>(
+          'SELECT failed_attempts, locked_until FROM admin_security WHERE user_id = ? LIMIT 1',
+          primaryAdmin.id
+        )
+      : undefined;
+
     if (secState?.locked_until) {
       const lockMs = Date.parse(secState.locked_until);
       if (Number.isFinite(lockMs) && lockMs > nowMs) {
         const retryMins = Math.max(1, Math.ceil((lockMs - nowMs) / 60000));
-        await logActivity(row.id, row.email, 'admin', 'ADMIN_LOGIN_LOCKED', 'user', String(row.id), `Locked for ${retryMins}m`);
+        if (primaryAdmin) {
+          await logActivity(primaryAdmin.id, 'Admin', 'admin', 'ADMIN_LOGIN_LOCKED', 'user', String(primaryAdmin.id), `Locked for ${retryMins}m`);
+        }
         res.status(429).json({
-          error: `Too many failed admin login attempts. Try again in ${retryMins} minute${retryMins === 1 ? '' : 's'}.`,
+          error: `Too many failed admin passcode attempts. Try again in ${retryMins} minute${retryMins === 1 ? '' : 's'}.`,
         });
         return;
       }
     }
 
-    const pwValid = verifyPassword(password, row.password_hash);
-    const passcodeCheck = await verifyAdminPasscodeForUser(row.id, passcode);
+    const passcodeCheck = await verifyAdminPasscodeForUser(primaryAdmin?.id ?? null, passcode);
     if (passcodeCheck.unconfigured) {
       res.status(503).json({
         error: 'Admin Passcode is not configured on the server. Set ADMIN_PASSCODE in server environment variables.',
@@ -644,43 +691,50 @@ export function createApiRouter() {
       return;
     }
 
-    if (!pwValid || !passcodeCheck.ok) {
-      const prevLockExpired = secState?.locked_until && Date.parse(secState.locked_until) <= nowMs;
-      const prevFails = prevLockExpired ? 0 : Number(secState?.failed_attempts || 0);
-      const nextFails = prevFails + 1;
-      const nextLockedUntil = nextFails >= 5 ? new Date(nowMs + 15 * 60 * 1000).toISOString() : '';
+    if (!passcodeCheck.ok) {
+      if (primaryAdmin) {
+        const prevLockExpired = secState?.locked_until && Date.parse(secState.locked_until) <= nowMs;
+        const prevFails = prevLockExpired ? 0 : Number(secState?.failed_attempts || 0);
+        const nextFails = prevFails + 1;
+        const nextLockedUntil = nextFails >= 5 ? new Date(nowMs + 15 * 60 * 1000).toISOString() : '';
 
-      await db.run(
-        `INSERT INTO admin_security (user_id, failed_attempts, locked_until, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET
-           failed_attempts = excluded.failed_attempts,
-           locked_until = excluded.locked_until,
-           updated_at = excluded.updated_at`,
-        row.id,
-        nextFails,
-        nextLockedUntil,
-        nowIso
-      );
-
-      await logActivity(
-        row.id,
-        row.email,
-        'admin',
-        'ADMIN_LOGIN_FAILED',
-        'user',
-        String(row.id),
-        !pwValid ? 'Invalid password' : 'Invalid passcode'
-      );
-
-      if (nextLockedUntil) {
-        res.status(429).json({
-          error: 'Too many failed admin login attempts. Admin login has been locked for 15 minutes.',
-        });
-        return;
+        await db.run(
+          `INSERT INTO admin_security (user_id, failed_attempts, locked_until, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             failed_attempts = excluded.failed_attempts,
+             locked_until = excluded.locked_until,
+             updated_at = excluded.updated_at`,
+          primaryAdmin.id,
+          nextFails,
+          nextLockedUntil,
+          nowIso
+        );
+        await logActivity(primaryAdmin.id, 'Admin', 'admin', 'ADMIN_LOGIN_FAILED', 'user', String(primaryAdmin.id), 'Invalid admin passcode');
+        if (nextLockedUntil) {
+          res.status(429).json({
+            error: 'Too many failed admin passcode attempts. Admin login has been locked for 15 minutes.',
+          });
+          return;
+        }
+      } else {
+        await logActivity(null, 'Anonymous', 'guest', 'ADMIN_LOGIN_FAILED', 'auth', 'passcode', 'Invalid admin passcode');
       }
+      res.status(401).json({ error: 'Invalid Admin Passcode.' });
+      return;
+    }
 
-      res.status(401).json({ error: 'Invalid admin email, password, or passcode.' });
+    const targetAdmin = primaryAdmin || (await ensurePrimaryAdminRowForEnvPasscode());
+    if (Number(targetAdmin.is_suspended || 0) === 1) {
+      res.status(403).json({ error: 'The administrator account is currently suspended.' });
+      return;
+    }
+    const roleRow = await db.get<{ is_active?: number }>(
+      'SELECT is_active FROM admin_roles WHERE user_id = ? LIMIT 1',
+      targetAdmin.id
+    );
+    if (roleRow && Number(roleRow.is_active ?? 1) === 0) {
+      res.status(403).json({ error: 'Administrator role access is currently disabled.' });
       return;
     }
 
@@ -694,18 +748,18 @@ export function createApiRouter() {
          last_login_at = excluded.last_login_at,
          last_login_ip = excluded.last_login_ip,
          updated_at = excluded.updated_at`,
-      row.id,
+      targetAdmin.id,
       nowIso,
       clientIp,
       nowIso
     );
 
-    const user = (await loadUserById(row.id))!;
+    const user = (await loadUserById(targetAdmin.id))!;
     const adminHours = await getAdminSessionHours();
     const sessionHours = params.rememberMe === false ? Math.min(12, adminHours) : adminHours;
-    const token = await signToken(user.id, 'admin', sessionHours, row.token_version ?? 1);
+    const token = await signToken(user.id, 'admin', sessionHours, targetAdmin.token_version ?? 1);
     setSessionCookie(req, res, token, sessionHours);
-    await logActivity(user.id, user.name, 'admin', 'ADMIN_LOGIN_3FA', 'user', String(user.id), 'Signed in via 3-factor admin verification');
+    await logActivity(user.id, user.name, 'admin', 'ADMIN_PASSCODE_LOGIN', 'user', String(user.id), 'Signed in via Admin Passcode');
     res.json({ token, user });
   }
 
@@ -718,9 +772,8 @@ export function createApiRouter() {
     );
     const adminPasscodeConfigured = hasEnvPasscode || Number(dbPasscodeRow?.c || 0) > 0;
     const strictAdminInit = isProductionRuntime() || isServerlessRuntime();
-    const googleOAuthEnabled = Boolean(
-      process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim()
-    );
+    // Google OAuth redirect handler (/api/auth/google) is not implemented; keep disabled to avoid a broken 404 link.
+    const googleOAuthEnabled = false;
     res.json({
       user: req.user || null,
       adminNeedsClaim: !adminExists && !hasEnvPasscode && !strictAdminInit,
@@ -830,25 +883,24 @@ export function createApiRouter() {
   }));
 
   router.post('/auth/admin-login', authLimiter, asyncHandler(async (req, res) => {
-    const { email, password, passcode, rememberMe } = req.body as {
-      email?: string;
-      password?: string;
+    const { passcode, rememberMe } = (req.body || {}) as {
       passcode?: string;
       rememberMe?: boolean;
     };
-    await performAdminThreeFactorLogin(req, res, {
-      identifier: String(email || ''),
-      password: String(password || ''),
+    await performAdminPasscodeLogin(req, res, {
       passcode: String(passcode || ''),
       rememberMe,
-      requireStrictEmail: true,
     });
   }));
 
-  router.post('/auth/admin-passcode-login', authLimiter, asyncHandler(async (_req, res) => {
-    await logActivity(null, 'Anonymous', 'guest', 'ADMIN_PASSCODE_BYPASS_BLOCKED', 'auth', 'passcode-only', 'Blocked legacy passcode-only login attempt');
-    res.status(403).json({
-      error: 'Passcode-only sign-in is disabled. Use 3-factor Admin Login with Admin Email, Password, and Passcode.',
+  router.post('/auth/admin-passcode-login', authLimiter, asyncHandler(async (req, res) => {
+    const { passcode, rememberMe } = (req.body || {}) as {
+      passcode?: string;
+      rememberMe?: boolean;
+    };
+    await performAdminPasscodeLogin(req, res, {
+      passcode: String(passcode || ''),
+      rememberMe,
     });
   }));
 
@@ -1007,21 +1059,16 @@ export function createApiRouter() {
   }));
 
   router.post('/auth/login', authLimiter, asyncHandler(async (req, res) => {
-    const { email, identifier, password, passcode, rememberMe, portal } = req.body as {
+    const { email, identifier, password, rememberMe, portal } = req.body as {
       email?: string;
       identifier?: string;
       password?: string;
-      passcode?: string;
       rememberMe?: boolean;
       portal?: 'customer' | 'seller' | 'admin';
     };
     if (portal === 'admin') {
-      await performAdminThreeFactorLogin(req, res, {
-        identifier: String(email || identifier || ''),
-        password: String(password || ''),
-        passcode: String(passcode || ''),
-        rememberMe,
-        requireStrictEmail: false,
+      res.status(403).json({
+        error: 'Administrator accounts must sign in through the Admin Login portal with Admin Passcode.',
       });
       return;
     }

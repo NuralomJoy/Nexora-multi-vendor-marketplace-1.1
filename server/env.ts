@@ -15,24 +15,25 @@ export interface EnvCatalogEntry {
 
 /**
  * Single authoritative classification of every environment variable used by NEXORA.
- * Production Hosting: Netlify Functions + Netlify Blobs + Supabase PostgreSQL.
+ * Production Hosting: Vercel (api/index.ts + vercel.json) or Netlify Functions + Supabase PostgreSQL.
  * Primary Payments: 100% Manual Verification (bKash, Nagad, Rocket, Bank Transfer, COD).
  */
 export const ENV_CATALOG: readonly EnvCatalogEntry[] = [
-  // Required in Netlify production
+  // Required in production
   { key: 'DATABASE_URL', category: 'required_production', secret: true, description: 'Supabase PostgreSQL connection string (Transaction Pooler :6543, Session Pooler :5432, or Direct).' },
   { key: 'SESSION_SECRET', category: 'required_production', secret: true, description: 'Strong random 32+ char HMAC signing secret for persistent sessions across serverless invocations.' },
   { key: 'ADMIN_PASSCODE', category: 'required_production', secret: true, description: 'Protected server-side passcode required for initial admin setup and admin passcode login in production.' },
 
-  // Recommended in production
-  { key: 'NODE_ENV', category: 'hosting_specific', secret: false, description: 'Runtime mode ("production" on Netlify live hosting, "development" locally).' },
-  { key: 'APP_URL', category: 'hosting_specific', secret: false, description: 'Canonical public HTTPS URL (e.g. https://nexora.com.bd) for SEO sitemap.xml and robots.txt.' },
+  // Recommended / hosting-specific
+  { key: 'NODE_ENV', category: 'hosting_specific', secret: false, description: 'Runtime mode ("production" on live hosting, "development" locally).' },
+  { key: 'APP_URL', category: 'hosting_specific', secret: false, description: 'Canonical public HTTPS URL (e.g. https://nexora-multi-vendor-marketplace-1-1.vercel.app) for SEO sitemap.xml and robots.txt.' },
   { key: 'PORT', category: 'hosting_specific', secret: false, description: 'HTTP listening port supplied by Node hosts / AI Studio Preview (defaults to 3000).' },
+  { key: 'STORAGE_PROVIDER', category: 'hosting_specific', secret: false, description: 'Optional override for upload backend: auto, supabase-storage, netlify-blobs, or local-disk (dev only).' },
 
   // Optional services (marketplace runs cleanly without them)
   { key: 'SUPABASE_URL', category: 'optional_service', secret: false, description: 'Optional Supabase Project URL for persistent Supabase Storage uploads on Vercel.' },
   { key: 'SUPABASE_SERVICE_ROLE_KEY', category: 'optional_service', secret: true, description: 'Optional server-side Supabase service role key for persistent Storage uploads on Vercel (never prefix with VITE_).' },
-  { key: 'SUPABASE_STORAGE_BUCKET', category: 'optional_service', secret: false, description: 'Optional Supabase Storage bucket name for uploads (defaults to nexora-uploads).' },
+  { key: 'SUPABASE_STORAGE_BUCKET', category: 'optional_service', secret: false, description: 'Optional Supabase Storage bucket name for product/receipt uploads (defaults to nexora-uploads).' },
   { key: 'GEMINI_API_KEY', category: 'optional_service', secret: true, description: 'Optional server-side Gemini API key for NEXORA AI PRO live reasoning & voice.' },
 
   // Development-only

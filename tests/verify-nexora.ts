@@ -811,15 +811,19 @@ async function main(): Promise<void> {
       },
     });
     assert.equal(modAdmin.status, 201);
-    const modLogin = await reqJson<{ token: string }>(baseUrl, '/auth/admin-login', {
-      method: 'POST',
-      body: { email: 'mod@nexora.test', password: 'ModPassword123', passcode: 'AdminPasscode!2026' },
-    });
-    assert.equal(modLogin.status, 200);
-    const modAllowed = await reqJson(baseUrl, '/admin/dashboard', { token: modLogin.data.token });
+    const modRow = await db.get<{ id: number; token_version: number }>('SELECT id, token_version FROM users WHERE email = ?', 'mod@nexora.test');
+    assert.ok(modRow?.id, 'Expected created moderator admin row');
+    const { signToken } = await import('../server/auth.ts');
+    const modToken = await signToken(modRow.id, 'admin', 12, modRow.token_version ?? 1);
+    const modAllowed = await reqJson(baseUrl, '/admin/dashboard', { token: modToken });
     assert.equal(modAllowed.status, 200);
-    const modDenied = await reqJson(baseUrl, '/admin/payments/center', { token: modLogin.data.token });
+    const modDenied = await reqJson(baseUrl, '/admin/payments/center', { token: modToken });
     assert.equal(modDenied.status, 403);
+    const modPasswordLoginBlocked = await reqJson(baseUrl, '/auth/login', {
+      method: 'POST',
+      body: { identifier: 'mod@nexora.test', password: 'ModPassword123' },
+    });
+    assert.equal(modPasswordLoginBlocked.status, 403, 'Admin accounts must not sign in via password-only /auth/login');
 
     const manualCourierShipments = await reqJson<{ mode: string; shipments: Array<{ id: number; order_id: number }> }>(
       baseUrl,
@@ -1665,18 +1669,25 @@ async function main(): Promise<void> {
     });
     assert.equal(adminToCustomerPortal.status, 403, 'Admin credentials must sign in via Admin Login portal');
 
-    // Admin succeeds with username 'admin' + 3-factor passcode and remembers preference
-    const adminUsernameLogin = await reqJson<{ token: string; user: { id: number; role: string; username?: string } }>(
+    // Admin email+password blocked on /auth/login with portal='admin'
+    const adminPortalLegacy = await reqJson(baseUrl, '/auth/login', {
+      method: 'POST',
+      body: { identifier: 'admin', password: 'StrongPassword123', passcode: 'AdminPasscode!2026', rememberMe: false, portal: 'admin' },
+    });
+    assert.equal(adminPortalLegacy.status, 403, '/auth/login must reject portal=admin so only passcode endpoint is accepted');
+
+    // Admin succeeds via dedicated passcode-only login endpoint without email or password
+    const adminPasscodeOk = await reqJson<{ token: string; user: { id: number; role: string; username?: string } }>(
       baseUrl,
-      '/auth/login',
+      '/auth/admin-passcode-login',
       {
         method: 'POST',
-        body: { identifier: 'admin', password: 'StrongPassword123', passcode: 'AdminPasscode!2026', rememberMe: false, portal: 'admin' },
+        body: { passcode: 'AdminPasscode!2026', rememberMe: false },
       }
     );
-    assert.equal(adminUsernameLogin.status, 200, 'Admin login via username + passcode must succeed');
-    assert.equal(adminUsernameLogin.data.user.role, 'admin');
-    assert.equal(adminUsernameLogin.data.user.username, 'admin');
+    assert.equal(adminPasscodeOk.status, 200, 'Admin passcode-only login must succeed');
+    assert.equal(adminPasscodeOk.data.user.role, 'admin');
+    assert.equal(adminPasscodeOk.data.user.username, 'admin');
 
     // Profile GET + full PUT validation & persistence across users + profiles tables
     const profileGetRes = await reqJson<{ profile: { full_name: string; email: string } }>(baseUrl, '/auth/profile', {
@@ -1818,66 +1829,74 @@ async function main(): Promise<void> {
 
     pass('Admin portal RBAC, username login, full profile persistence & profile-images storage verified');
 
-    console.log('14. Verifying NEXORA 1.1 3-Factor Admin Login, Account Security, Session Revocation & Brute-Force Lockout...');
-    // Legacy passcode-only bypass and non-portal /auth/login bypass for admins must both be blocked (403)
-    const legacyBypass = await reqJson(baseUrl, '/auth/admin-passcode-login', {
-      method: 'POST',
-      body: { passcode: 'AdminPasscode!2026' },
-    });
-    assert.equal(legacyBypass.status, 403, 'Legacy passcode-only login endpoint must stay blocked (403)');
-
+    console.log('14. Verifying Passcode-Only Admin Login, ADMIN_PASSCODE Override, Session Revocation & Brute-Force Lockout...');
+    // Non-portal /auth/login bypass for admins must stay blocked (403)
     const adminNoPortalBypass = await reqJson(baseUrl, '/auth/login', {
       method: 'POST',
       body: { identifier: 'admin@nexora.test', password: 'StrongPassword123' },
     });
-    assert.equal(adminNoPortalBypass.status, 403, 'Admin login without 3-factor portal must return 403');
+    assert.equal(adminNoPortalBypass.status, 403, 'Admin email/password login via /auth/login must return 403');
     assert.equal(adminNoPortalBypass.headers.get('set-cookie'), null);
 
-    // /api/auth/admin-login strict 3-factor validation
-    const adminBadEmailFmt = await reqJson(baseUrl, '/auth/admin-login', {
+    // /auth/admin-passcode-login & /auth/admin-login strict passcode-only validation
+    const adminMissingPasscode = await reqJson(baseUrl, '/auth/admin-passcode-login', {
       method: 'POST',
-      body: { email: 'admin', password: 'StrongPassword123', passcode: 'AdminPasscode!2026' },
+      body: { email: 'admin@nexora.test', password: 'StrongPassword123' },
     });
-    assert.equal(adminBadEmailFmt.status, 400, '/auth/admin-login must require valid Admin Email format');
+    assert.equal(adminMissingPasscode.status, 400, '/auth/admin-passcode-login must require passcode');
+    assert.equal(adminMissingPasscode.headers.get('set-cookie'), null);
 
-    const adminUnknownEmail = await reqJson(baseUrl, '/auth/admin-login', {
+    const adminWrongPasscode = await reqJson(baseUrl, '/auth/admin-passcode-login', {
       method: 'POST',
-      body: { email: 'nobody@nexora.test', password: 'StrongPassword123', passcode: 'AdminPasscode!2026' },
-    });
-    assert.equal(adminUnknownEmail.status, 401);
-
-    const adminWrongPw = await reqJson(baseUrl, '/auth/admin-login', {
-      method: 'POST',
-      body: { email: 'admin@nexora.test', password: 'WrongPassword123', passcode: 'AdminPasscode!2026' },
-    });
-    assert.equal(adminWrongPw.status, 401);
-
-    const adminWrongPasscode = await reqJson(baseUrl, '/auth/admin-login', {
-      method: 'POST',
-      body: { email: 'admin@nexora.test', password: 'StrongPassword123', passcode: 'WrongPasscode123' },
+      body: { passcode: 'WrongPasscode123' },
     });
     assert.equal(adminWrongPasscode.status, 401);
+    assert.equal(adminWrongPasscode.headers.get('set-cookie'), null);
 
-    const custOnAdmin3FA = await reqJson(baseUrl, '/auth/admin-login', {
-      method: 'POST',
-      body: { email: 'ayesha.updated@nexora.test', password: 'CustomerPassword123', passcode: 'AdminPasscode!2026' },
-    });
-    assert.equal(custOnAdmin3FA.status, 403);
-    assert.equal(custOnAdmin3FA.headers.get('set-cookie'), null);
+    // ADMIN_PASSCODE env var takes authoritative precedence over DB hash and never leaks in response
+    const prevEnvPass = process.env.ADMIN_PASSCODE;
+    process.env.ADMIN_PASSCODE = 'EnvMasterPass!2026';
+    try {
+      const envMe = await reqJson<{ adminHasEnvPasscode: boolean; adminPasscodeConfigured: boolean }>(baseUrl, '/auth/me');
+      assert.equal(envMe.data.adminHasEnvPasscode, true);
+      assert.equal(envMe.data.adminPasscodeConfigured, true);
 
-    // Valid 3-factor admin login sets HttpOnly cookie and returns token
-    const admin3faOk = await reqJson<{ token: string; user: { id: number; role: string; email: string } }>(
+      const dbPassRejectedUnderEnv = await reqJson(baseUrl, '/auth/admin-passcode-login', {
+        method: 'POST',
+        body: { passcode: 'AdminPasscode!2026' },
+      });
+      assert.equal(dbPassRejectedUnderEnv.status, 401, 'ADMIN_PASSCODE env var must override stored DB hash');
+
+      const envPassOk = await reqJson<{ token: string; user: { id: number; role: string } }>(
+        baseUrl,
+        '/auth/admin-passcode-login',
+        {
+          method: 'POST',
+          body: { passcode: 'EnvMasterPass!2026', rememberMe: true },
+        }
+      );
+      assert.equal(envPassOk.status, 200, `Valid ADMIN_PASSCODE login failed: ${envPassOk.text}`);
+      assert.equal(envPassOk.data.user.role, 'admin');
+      assert.ok(!envPassOk.text.includes('EnvMasterPass!2026'), 'API response must never echo ADMIN_PASSCODE');
+      assert.ok(!envPassOk.text.includes('passcode_hash'), 'API response must never expose passcode_hash');
+    } finally {
+      if (prevEnvPass === undefined) delete process.env.ADMIN_PASSCODE;
+      else process.env.ADMIN_PASSCODE = prevEnvPass;
+    }
+
+    // Valid passcode-only login via /auth/admin-login sets HttpOnly cookie and returns token
+    const adminPasscodeLoginOk = await reqJson<{ token: string; user: { id: number; role: string; email: string } }>(
       baseUrl,
       '/auth/admin-login',
       {
         method: 'POST',
-        body: { email: 'admin@nexora.test', password: 'StrongPassword123', passcode: 'AdminPasscode!2026', rememberMe: true },
+        body: { passcode: 'AdminPasscode!2026', rememberMe: true },
       }
     );
-    assert.equal(admin3faOk.status, 200, `Valid 3FA admin login failed: ${admin3faOk.text}`);
-    const adminSetCookie = admin3faOk.headers.get('set-cookie') || '';
+    assert.equal(adminPasscodeLoginOk.status, 200, `Valid passcode-only admin login failed: ${adminPasscodeLoginOk.text}`);
+    const adminSetCookie = adminPasscodeLoginOk.headers.get('set-cookie') || '';
     assert.ok(adminSetCookie.includes('HttpOnly') && adminSetCookie.includes('nexora_session='), 'Admin session cookie must be HttpOnly');
-    let liveAdminToken = admin3faOk.data.token;
+    let liveAdminToken = adminPasscodeLoginOk.data.token;
 
     // Protected admin endpoints enforce auth & verify KPIs (Total Revenue, Total Orders, Customers, Sellers, Products, Pending Sellers)
     assert.equal((await reqJson(baseUrl, '/admin/security/me')).status, 403);
@@ -1957,17 +1976,17 @@ async function main(): Promise<void> {
     assert.ok(passcodeRotateOk.data.token, 'Passcode rotation must return refreshed session token');
     liveAdminToken = passcodeRotateOk.data.token;
 
-    const oldPasscodeFails = await reqJson(baseUrl, '/auth/admin-login', {
+    const oldPasscodeFails = await reqJson(baseUrl, '/auth/admin-passcode-login', {
       method: 'POST',
-      body: { email: 'root.admin@nexora.test', password: 'UpdatedAdminPass!2026', passcode: 'AdminPasscode!2026' },
+      body: { passcode: 'AdminPasscode!2026' },
     });
     assert.equal(oldPasscodeFails.status, 401, 'Old passcode must fail immediately after rotation');
 
-    const newCredentialsLogin = await reqJson<{ token: string }>(baseUrl, '/auth/admin-login', {
+    const newCredentialsLogin = await reqJson<{ token: string }>(baseUrl, '/auth/admin-passcode-login', {
       method: 'POST',
-      body: { email: 'root.admin@nexora.test', password: 'UpdatedAdminPass!2026', passcode: 'RotatedPasscode!2026' },
+      body: { passcode: 'RotatedPasscode!2026' },
     });
-    assert.equal(newCredentialsLogin.status, 200, `Updated 3FA admin login failed: ${newCredentialsLogin.text}`);
+    assert.equal(newCredentialsLogin.status, 200, `Updated passcode admin login failed: ${newCredentialsLogin.text}`);
     const priorSessionToken = liveAdminToken;
     liveAdminToken = newCredentialsLogin.data.token;
 
@@ -2014,25 +2033,25 @@ async function main(): Promise<void> {
     assert.equal(backupAudit.data.tables.admin_security, undefined, 'Database backup must never expose admin_security hashes');
     assert.equal(backupAudit.data.tables.admin_roles, undefined, 'Database backup must never expose admin_roles internals');
 
-    // Brute-force lockout after 5 consecutive failed admin attempts on mod@nexora.test
+    // Brute-force lockout after 5 consecutive failed admin passcode attempts
     for (let attempt = 1; attempt <= 4; attempt++) {
-      const failRes = await reqJson(baseUrl, '/auth/admin-login', {
+      const failRes = await reqJson(baseUrl, '/auth/admin-passcode-login', {
         method: 'POST',
-        body: { email: 'mod@nexora.test', password: 'WrongModPassword', passcode: 'AdminPasscode!2026' },
+        body: { passcode: 'WrongPasscodeAttempt' },
       });
       assert.equal(failRes.status, 401, `Attempt ${attempt} before lockout should return 401`);
     }
-    const fifthFailRes = await reqJson(baseUrl, '/auth/admin-login', {
+    const fifthFailRes = await reqJson(baseUrl, '/auth/admin-passcode-login', {
       method: 'POST',
-      body: { email: 'mod@nexora.test', password: 'WrongModPassword', passcode: 'AdminPasscode!2026' },
+      body: { passcode: 'WrongPasscodeAttempt' },
     });
-    assert.equal(fifthFailRes.status, 429, '5th consecutive failed admin attempt must trigger 15-minute lockout (429)');
+    assert.equal(fifthFailRes.status, 429, '5th consecutive failed admin passcode attempt must trigger 15-minute lockout (429)');
 
-    const lockedEvenValid = await reqJson(baseUrl, '/auth/admin-login', {
+    const lockedEvenValid = await reqJson(baseUrl, '/auth/admin-passcode-login', {
       method: 'POST',
-      body: { email: 'mod@nexora.test', password: 'ModPassword123', passcode: 'AdminPasscode!2026' },
+      body: { passcode: 'RotatedPasscode!2026' },
     });
-    assert.equal(lockedEvenValid.status, 429, 'Locked admin account must reject even valid credentials until lock expires');
+    assert.equal(lockedEvenValid.status, 429, 'Locked admin account must reject even valid passcode until lock expires');
 
     // Verify Supabase admin security + RLS SQL scripts exist cleanly
     const adminSecSql = fs.readFileSync(path.join(ORIGINAL_CWD, 'supabase/admin_security_and_roles.sql'), 'utf8');
@@ -2041,7 +2060,7 @@ async function main(): Promise<void> {
     const rlsSql = fs.readFileSync(path.join(ORIGINAL_CWD, 'supabase/rls_hardening.sql'), 'utf8');
     assert.ok(rlsSql.includes("'admin_roles'") && rlsSql.includes("'admin_security'"));
 
-    pass('NEXORA 1.1 3-factor admin authentication, security self-service, session revocation, lockout & SQL hardening verified');
+    pass('Passcode-only admin login, ADMIN_PASSCODE precedence, session revocation, lockout & SQL hardening verified');
 
     console.log('15. Verifying Google Search Console Sitemap, Robots.txt, Canonical URLs & Vercel Config...');
     const { buildRobotsTxt, buildSitemapXml, CANONICAL_PRODUCTION_URL, resolveCanonicalOrigin } = await import('../server/seo.ts');
@@ -2052,6 +2071,10 @@ async function main(): Promise<void> {
       assert.equal(resolveCanonicalOrigin(), CANONICAL_PRODUCTION_URL, 'localhost APP_URL must never leak into canonical origin');
       process.env.APP_URL = 'https://nexora-git-preview-abc.vercel.app';
       assert.equal(resolveCanonicalOrigin(), CANONICAL_PRODUCTION_URL, 'Vercel preview APP_URL must never leak into canonical origin');
+      process.env.APP_URL = 'https://nexora.com.bd';
+      assert.equal(resolveCanonicalOrigin(), CANONICAL_PRODUCTION_URL, 'Unapproved custom domain APP_URL must not override primary Vercel URL');
+      process.env.APP_URL = 'https://nexora-alt.netlify.app';
+      assert.equal(resolveCanonicalOrigin(), CANONICAL_PRODUCTION_URL, 'Alternate host APP_URL must not override primary Vercel URL');
       delete process.env.APP_URL;
       assert.equal(resolveCanonicalOrigin(), CANONICAL_PRODUCTION_URL);
     } finally {
@@ -2122,8 +2145,37 @@ async function main(): Promise<void> {
         homeHtml.includes('<meta name="google-site-verification" content="98b5tniFPFQAqwuPakgKydOEMr87i5Y1Nun7z7Z4OQI" />'),
         'SSR homepage HTML must preserve exact google-site-verification meta tag'
       );
+      assert.ok(homeHtml.includes('<title>NEXORA – Bangladesh Multi-Vendor Marketplace</title>'));
+      assert.ok(
+        homeHtml.includes(
+          '<meta name="description" content="Shop verified electronics, fashion, and lifestyle products in Bangladesh with NEXORA. Discover trusted sellers, competitive prices, and convenient payment options." />'
+        ),
+        'Homepage meta description must match official NEXORA SEO copy'
+      );
+      assert.ok(homeHtml.includes('<meta property="og:site_name" content="NEXORA" />'));
+      assert.ok(homeHtml.includes('<meta property="og:title" content="NEXORA – Bangladesh Multi-Vendor Marketplace" />'));
       assert.ok(homeHtml.includes(`<link rel="canonical" href="${CANONICAL_PRODUCTION_URL}/" />`));
+      assert.ok(homeHtml.includes(`<meta property="og:url" content="${CANONICAL_PRODUCTION_URL}/" />`));
+      assert.ok(homeHtml.includes(`<meta property="og:image" content="${CANONICAL_PRODUCTION_URL}/nexora-icon-512.png" />`));
+      assert.ok(homeHtml.includes(`<meta name="twitter:image" content="${CANONICAL_PRODUCTION_URL}/nexora-icon-512.png" />`));
+      assert.ok(homeHtml.includes('<link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />'));
+      assert.ok(homeHtml.includes(`"@type":"WebSite","name":"NEXORA","alternateName":"NEXORA Bangladesh","url":"${CANONICAL_PRODUCTION_URL}/"`));
       assert.ok(homeHtml.includes('"@type":"Organization"') && homeHtml.includes('"@type":"WebSite"') && homeHtml.includes('"@type":"WebPage"'));
+      const ldMatches = Array.from(homeHtml.matchAll(/<script\s+id="nexora-ld-json"[^>]*>([\s\S]*?)<\/script>/gi));
+      assert.equal(ldMatches.length, 1, 'Homepage must emit exactly one nexora-ld-json structured data script');
+      const parsedLd = JSON.parse(ldMatches[0][1]) as { '@graph'?: Array<{ '@type'?: string; name?: string; alternateName?: string; url?: string }> };
+      const websiteNodes = (parsedLd['@graph'] || []).filter((n) => n['@type'] === 'WebSite');
+      assert.equal(websiteNodes.length, 1, 'Homepage must not have duplicate WebSite schema nodes');
+      assert.equal(websiteNodes[0].name, 'NEXORA');
+      assert.equal(websiteNodes[0].alternateName, 'NEXORA Bangladesh');
+      assert.equal(websiteNodes[0].url, `${CANONICAL_PRODUCTION_URL}/`);
+      assert.ok(!/<title>[^<]*vercel[^<]*<\/title>/i.test(homeHtml), 'Homepage title must not contain Vercel branding');
+      assert.ok(!/property="og:site_name"\s+content="[^"]*vercel/i.test(homeHtml), 'og:site_name must not contain Vercel branding');
+      assert.ok(!/property="og:title"\s+content="[^"]*vercel/i.test(homeHtml), 'og:title must not contain Vercel branding');
+      const icoBuf = fs.readFileSync(path.join(ORIGINAL_CWD, 'public/favicon.ico'));
+      assert.ok(icoBuf.length > 100 && icoBuf[0] === 0x00 && icoBuf[1] === 0x00 && icoBuf[2] === 0x01 && icoBuf[3] === 0x00, 'public/favicon.ico must be a genuine ICO binary');
+      assert.ok(fs.existsSync(path.join(ORIGINAL_CWD, 'public/favicon-48x48.png')));
+      assert.ok(fs.existsSync(path.join(ORIGINAL_CWD, 'public/nexora-icon-512.png')));
       assert.ok(
         homeHtml.includes('<noscript id="nexora-seo-noscript">') &&
           homeHtml.includes(`/category/${encodeURIComponent(sampleProd.category_slug)}`) &&
@@ -2131,12 +2183,13 @@ async function main(): Promise<void> {
         'Homepage <noscript> must include real internal category/catalog links'
       );
 
-      // Verify SSR HTML for product page + Product/Offer JSON-LD
+      // Verify SSR HTML for product page + Product/Offer JSON-LD (and zero duplicate WebSite schema)
       const prodRes = await fetch(`${seoOrigin}/product/${encodeURIComponent(sampleProd.slug)}`, {
         headers: { Accept: 'text/html' },
       });
       assert.equal(prodRes.status, 200);
       const prodHtml = await prodRes.text();
+      assert.ok(!prodHtml.includes('"@type":"WebSite"'), 'Subpages must not duplicate homepage WebSite schema');
       assert.ok(prodHtml.includes('"@type":"Product"') && prodHtml.includes('"priceCurrency":"BDT"'));
       assert.ok(prodHtml.includes('"itemCondition":"https://schema.org/NewCondition"'));
       assert.ok(prodHtml.includes('"availability":"https://schema.org/'));

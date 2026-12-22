@@ -610,10 +610,12 @@ export default function App() {
 
     const siteName = settings?.site_name || 'NEXORA';
     const siteTagline = settings?.site_tagline || 'Shop Smart. Sell More. Grow Together.';
-    let title = `${siteName} – Online Shopping & Multi-Vendor Marketplace Bangladesh`;
+    let title = `${siteName} – Bangladesh Multi-Vendor Marketplace`;
     let desc =
-      settings?.site_description ||
-      'NEXORA is a multi-vendor marketplace in Bangladesh with verified domestic sellers, BDT pricing, Cash on Delivery, and bKash payments.';
+      view.name === 'home'
+        ? 'Shop verified electronics, fashion, and lifestyle products in Bangladesh with NEXORA. Discover trusted sellers, competitive prices, and convenient payment options.'
+        : settings?.site_description ||
+          'Shop verified electronics, fashion, and lifestyle products in Bangladesh with NEXORA. Discover trusted sellers, competitive prices, and convenient payment options.';
 
     const isNoIndexNoFollow =
       view.name === 'admin' ||
@@ -633,24 +635,12 @@ export default function App() {
       : 'index, follow';
 
     const canonicalProdOrigin = 'https://nexora-multi-vendor-marketplace-1-1.vercel.app';
-    const siteOrigin = (() => {
-      if (typeof window === 'undefined') return canonicalProdOrigin;
-      const host = window.location.hostname.toLowerCase();
-      if (
-        window.location.protocol !== 'https:' ||
-        host === 'localhost' ||
-        host === '127.0.0.1' ||
-        host.endsWith('.run.app') ||
-        host.includes('-git-')
-      ) {
-        return canonicalProdOrigin;
-      }
-      return window.location.origin;
-    })();
+    const siteOrigin = canonicalProdOrigin;
     const orgSchema = {
       '@type': 'Organization',
       name: siteName,
-      url: siteOrigin || '/',
+      url: `${siteOrigin}/`,
+      logo: `${siteOrigin}/nexora-icon-512.png`,
       description: siteTagline,
       contactPoint: settings?.support_phone
         ? {
@@ -663,29 +653,42 @@ export default function App() {
     };
 
     const canonicalUrl = `${siteOrigin}${viewToPath(view)}`;
+    let ogImageUrl = `${siteOrigin}/nexora-icon-512.png`;
     let ldJson: Record<string, unknown> = {
       '@context': 'https://schema.org',
-      '@graph': [
-        orgSchema,
-        {
-          '@type': 'WebSite',
-          name: siteName,
-          description: siteTagline,
-          url: siteOrigin || '/',
-          potentialAction: {
-            '@type': 'SearchAction',
-            target: `${siteOrigin}/catalog?q={search_term_string}`,
-            'query-input': 'required name=search_term_string',
-          },
-        },
-        {
-          '@type': 'WebPage',
-          name: title,
-          description: desc,
-          url: canonicalUrl,
-          inLanguage: activeLang === 'bn' ? 'bn-BD' : 'en-BD',
-        },
-      ],
+      '@graph':
+        view.name === 'home'
+          ? [
+              orgSchema,
+              {
+                '@type': 'WebSite',
+                name: siteName,
+                alternateName: 'NEXORA Bangladesh',
+                url: `${siteOrigin}/`,
+                potentialAction: {
+                  '@type': 'SearchAction',
+                  target: `${siteOrigin}/catalog?q={search_term_string}`,
+                  'query-input': 'required name=search_term_string',
+                },
+              },
+              {
+                '@type': 'WebPage',
+                name: title,
+                description: desc,
+                url: canonicalUrl,
+                inLanguage: activeLang === 'bn' ? 'bn-BD' : 'en-BD',
+              },
+            ]
+          : [
+              orgSchema,
+              {
+                '@type': 'WebPage',
+                name: title,
+                description: desc,
+                url: canonicalUrl,
+                inLanguage: activeLang === 'bn' ? 'bn-BD' : 'en-BD',
+              },
+            ],
     };
 
     if (view.name === 'catalog') {
@@ -767,9 +770,11 @@ export default function App() {
           },
         };
         if (matched.image_url) {
-          productSchema.image = [
-            matched.image_url.startsWith('http') ? matched.image_url : `${siteOrigin}${matched.image_url}`,
-          ];
+          const resolvedProdImg = matched.image_url.startsWith('http')
+            ? matched.image_url
+            : `${siteOrigin}${matched.image_url}`;
+          ogImageUrl = resolvedProdImg;
+          productSchema.image = [resolvedProdImg];
         }
         if (matched.review_count > 0 && matched.rating_avg > 0) {
           productSchema.aggregateRating = {
@@ -866,7 +871,7 @@ export default function App() {
       }
     }
 
-    const cleanDesc = desc.replace(/\s+/g, ' ').trim().slice(0, 160);
+    const cleanDesc = desc.replace(/\s+/g, ' ').trim().slice(0, 165);
 
     document.title = title;
     document.documentElement.lang = activeLang === 'bn' ? 'bn' : 'en';
@@ -882,12 +887,16 @@ export default function App() {
 
     setMeta('meta[name="description"]', 'name', 'description', cleanDesc);
     setMeta('meta[name="robots"]', 'name', 'robots', robotsDirective);
+    setMeta('meta[property="og:site_name"]', 'property', 'og:site_name', siteName);
     setMeta('meta[property="og:title"]', 'property', 'og:title', title);
     setMeta('meta[property="og:description"]', 'property', 'og:description', cleanDesc);
     setMeta('meta[property="og:url"]', 'property', 'og:url', canonicalUrl);
+    setMeta('meta[property="og:image"]', 'property', 'og:image', ogImageUrl);
     setMeta('meta[property="og:locale"]', 'property', 'og:locale', activeLang === 'bn' ? 'bn_BD' : 'en_US');
+    setMeta('meta[name="twitter:card"]', 'name', 'twitter:card', 'summary_large_image');
     setMeta('meta[name="twitter:title"]', 'name', 'twitter:title', title);
     setMeta('meta[name="twitter:description"]', 'name', 'twitter:description', cleanDesc);
+    setMeta('meta[name="twitter:image"]', 'name', 'twitter:image', ogImageUrl);
 
     let canonicalEl = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
     if (!canonicalEl) {

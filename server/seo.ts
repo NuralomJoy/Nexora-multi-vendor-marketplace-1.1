@@ -39,22 +39,8 @@ function isDisallowedCanonicalHost(hostname: string): boolean {
 }
 
 export function resolveCanonicalOrigin(): string {
-  if (String(process.env.VERCEL_ENV || '').trim().toLowerCase() === 'preview') {
-    return CANONICAL_PRODUCTION_URL;
-  }
-  const configured = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
-  if (!configured) {
-    return CANONICAL_PRODUCTION_URL;
-  }
-  try {
-    const parsed = new URL(configured);
-    if (parsed.protocol !== 'https:' || isDisallowedCanonicalHost(parsed.hostname)) {
-      return CANONICAL_PRODUCTION_URL;
-    }
-    return parsed.origin;
-  } catch {
-    return CANONICAL_PRODUCTION_URL;
-  }
+  // Keep the Vercel deployment URL as the only primary canonical origin until explicitly changed.
+  return CANONICAL_PRODUCTION_URL;
 }
 
 export function escapeXml(value: string): string {
@@ -83,7 +69,7 @@ function cleanDescription(raw: string, fallback: string): string {
   const text = String(raw || fallback || '')
     .replace(/\s+/g, ' ')
     .trim();
-  return text.length > 160 ? `${text.slice(0, 157).trimEnd()}...` : text;
+  return text.length > 165 ? `${text.slice(0, 162).trimEnd()}...` : text;
 }
 
 function getEffectivePrice(sellingPrice: number, discountPercent: number): number {
@@ -288,8 +274,13 @@ export function readSpaHtmlTemplate(): string {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     ${GOOGLE_SITE_VERIFICATION_META}
     <title>NEXORA – Bangladesh Multi-Vendor Marketplace</title>
-    <meta name="description" content="Shop verified electronics, fashion, and lifestyle products in BDT across Bangladesh with bKash, Nagad, Rocket, Bank Transfer, and Cash on Delivery." />
+    <meta name="description" content="Shop verified electronics, fashion, and lifestyle products in Bangladesh with NEXORA. Discover trusted sellers, competitive prices, and convenient payment options." />
     <meta name="robots" content="index, follow" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png" />
+    <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   </head>
   <body>
     <div id="root"></div>
@@ -308,18 +299,19 @@ export async function resolvePageSeo(
   const search = parsedUrl.searchParams;
 
   const defaultDesc =
-    'Shop verified electronics, fashion, home and lifestyle products in BDT across Bangladesh with bKash, Nagad, Rocket, Bank Transfer, and Cash on Delivery on NEXORA.';
+    'Shop verified electronics, fashion, and lifestyle products in Bangladesh with NEXORA. Discover trusted sellers, competitive prices, and convenient payment options.';
 
   const baseOrg = {
     '@type': 'Organization',
     name: 'NEXORA',
     url: `${origin}/`,
+    logo: `${origin}/nexora-icon-512.png`,
     description: 'Shop Smart. Sell More. Grow Together. Verified multi-vendor marketplace in Bangladesh.',
   };
   const baseWebsite = {
     '@type': 'WebSite',
     name: 'NEXORA',
-    alternateName: 'NEXORA Bangladesh Multi-Vendor Marketplace',
+    alternateName: 'NEXORA Bangladesh',
     url: `${origin}/`,
     potentialAction: {
       '@type': 'SearchAction',
@@ -387,11 +379,12 @@ export async function resolvePageSeo(
 
     return {
       status: 200,
-      title: 'NEXORA – Online Shopping & Multi-Vendor Marketplace Bangladesh',
+      title: 'NEXORA – Bangladesh Multi-Vendor Marketplace',
       description: cleanDescription(defaultDesc, defaultDesc),
       robots: 'index, follow',
       canonicalUrl: `${origin}/`,
       ogType: 'website',
+      ogImage: `${origin}/nexora-icon-512.png`,
       ldJson: {
         '@context': 'https://schema.org',
         '@graph': [
@@ -399,13 +392,13 @@ export async function resolvePageSeo(
           baseWebsite,
           {
             '@type': 'WebPage',
-            name: 'NEXORA – Online Shopping & Multi-Vendor Marketplace Bangladesh',
+            name: 'NEXORA – Bangladesh Multi-Vendor Marketplace',
             url: `${origin}/`,
             description: cleanDescription(defaultDesc, defaultDesc),
           },
         ],
       },
-      noscriptHtml: `<main><h1>NEXORA – Online Shopping &amp; Multi-Vendor Marketplace Bangladesh</h1><p>${escapeHtml(defaultDesc)}</p>${catLinks ? `<section><h2>Product Categories</h2><ul>${catLinks}</ul></section>` : ''}${prodLinks ? `<section><h2>Featured Products</h2><ul>${prodLinks}</ul></section>` : ''}<nav><a href="/catalog">Browse All Products</a> | <a href="/compare">Compare Products</a> | <a href="/about">About NEXORA</a> | <a href="/contact">Contact Support</a></nav></main>`,
+      noscriptHtml: `<main><h1>NEXORA – Bangladesh Multi-Vendor Marketplace</h1><p>${escapeHtml(defaultDesc)}</p>${catLinks ? `<section><h2>Product Categories</h2><ul>${catLinks}</ul></section>` : ''}${prodLinks ? `<section><h2>Featured Products</h2><ul>${prodLinks}</ul></section>` : ''}<nav><a href="/catalog">Browse All Products</a> | <a href="/compare">Compare Products</a> | <a href="/about">About NEXORA</a> | <a href="/contact">Contact Support</a></nav></main>`,
     };
   }
 
@@ -1041,6 +1034,11 @@ export function injectSeoIntoHtml(templateHtml: string, seo: PageSeoPayload): st
   );
   html = upsertMetaTag(
     html,
+    /<meta\s+property="og:site_name"[\s\S]*?\/?>/i,
+    `<meta property="og:site_name" content="NEXORA" />`
+  );
+  html = upsertMetaTag(
+    html,
     /<meta\s+property="og:title"[\s\S]*?\/?>/i,
     `<meta property="og:title" content="${safeTitle}" />`
   );
@@ -1069,19 +1067,23 @@ export function injectSeoIntoHtml(templateHtml: string, seo: PageSeoPayload): st
     /<meta\s+name="twitter:description"[\s\S]*?\/?>/i,
     `<meta name="twitter:description" content="${safeDesc}" />`
   );
-  if (seo.ogImage) {
-    const safeImg = escapeHtml(seo.ogImage);
-    html = upsertMetaTag(
-      html,
-      /<meta\s+property="og:image"[\s\S]*?\/?>/i,
-      `<meta property="og:image" content="${safeImg}" />`
-    );
-    html = upsertMetaTag(
-      html,
-      /<meta\s+name="twitter:image"[\s\S]*?\/?>/i,
-      `<meta name="twitter:image" content="${safeImg}" />`
-    );
-  }
+  const resolvedOgImage = seo.ogImage || `${CANONICAL_PRODUCTION_URL}/nexora-icon-512.png`;
+  const safeImg = escapeHtml(resolvedOgImage);
+  html = upsertMetaTag(
+    html,
+    /<meta\s+property="og:image"[\s\S]*?\/?>/i,
+    `<meta property="og:image" content="${safeImg}" />`
+  );
+  html = upsertMetaTag(
+    html,
+    /<meta\s+name="twitter:card"[\s\S]*?\/?>/i,
+    `<meta name="twitter:card" content="summary_large_image" />`
+  );
+  html = upsertMetaTag(
+    html,
+    /<meta\s+name="twitter:image"[\s\S]*?\/?>/i,
+    `<meta name="twitter:image" content="${safeImg}" />`
+  );
 
   const ldScript = `<script id="nexora-ld-json" type="application/ld+json">${safeJsonLd(seo.ldJson)}</script>`;
   if (/<script\s+id="nexora-ld-json"[\s\S]*?<\/script>/i.test(html)) {

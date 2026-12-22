@@ -1,7 +1,7 @@
 # Security Summary
 
-**Reviewed Files**: 14
-**Issues Resolved**: 4
+**Reviewed Files**: 22
+**Issues Resolved**: 6
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
@@ -10,6 +10,8 @@
 | Non-Portal Admin Login Bypass | `server/routes.ts` | 1107 | Submitting administrator email and password to `/api/auth/login` without specifying `portal: 'admin'` could bypass the Admin Passcode check. | High | Fixed | Restricted `/api/auth/login` so any account with `role = 'admin'` is denied (`403`) unless verified through the 3-factor Admin Login flow. |
 | Missing Per-Admin Brute-Force Lockout | `server/routes.ts` | 620 | Repeated invalid password or passcode attempts against an administrator account relied solely on IP-level rate limiting. | Medium | Fixed | Added per-admin failure tracking in `admin_security` (`failed_attempts`, `locked_until`) locking out targeted administrator sign-ins for 15 minutes after 5 consecutive invalid attempts (`429`). |
 | Admin Email Change & Credential Rotation Lifecycle | `server/routes.ts` | 6406 | Administrators lacked a dedicated self-service route requiring current-password confirmation before updating admin login email, rotating their hashed Admin Passcode, or revoking active sessions. | Medium | Fixed | Added `/api/admin/security/me`, `/api/admin/security/profile` (requiring `currentPassword` on email updates), `/api/admin/security/password`, `/api/admin/security/passcode`, and `/api/admin/security/revoke-sessions`, incrementing `token_version` and storing scrypt hashes in `admin_security`. |
+| Unimplemented Google OAuth Link Trigger | `server/routes.ts` | 721 | `/api/auth/me` returned `googleOAuthEnabled: true` when `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET` were set even though no `/api/auth/google` route exists, exposing a broken login link. | Low | Fixed | Set `googleOAuthEnabled` to `false` until a real server-verified OAuth flow is intentionally added. |
+| SSR HTML Template Replacement & DB-Failure Fallback | `server/seo.ts`, `server/serverlessApp.ts` | 1006, 169 | String replacement without callback functions could expand `$&` tokens in dynamic text, and running DB init before HTML rendering could expose JSON error responses on `/` during DB outages. | Low | Fixed | Switched all HTML meta/JSON-LD replacements to callback replacers, escaped HTML & `<` in JSON-LD (`\u003c`), and ordered HTML rendering ahead of API DB initialization so `/` degrades cleanly. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
@@ -19,6 +21,8 @@
 | Database Queries & Supabase RLS | `server/db.ts`, `supabase/admin_security_and_roles.sql`, `supabase/rls_hardening.sql` | All SQL queries use parameterized placeholders (`?` / `$1..$N`), and Row-Level Security is enabled on `admin_roles` and `admin_security` with no anonymous/public access policies. |
 | Session Cookies & CSRF Defense | `server/auth.ts`, `server/index.ts` | Administrator tokens are signed with HMAC-SHA256 including `token_version`, stored in `HttpOnly; SameSite=None; Partitioned` cookies (over HTTPS), and cookie mutations check Origin/Host headers. |
 | Role-Based Route Guards | `server/auth.ts`, `server/routes.ts` | Protected `/api/admin/*` endpoints verify `role = 'admin'`, active `admin_roles.is_active`, non-suspended account status, and granular feature permissions on every request. |
+| Private Receipts & Order Tracking | `server/routesExtended.ts`, `server/routes.ts` | Private payment receipts require admin `payments` permission, customer ownership, or a signed `previewToken`; order tracking requires owner sign-in or matching phone digits and rate limiting. |
+| Dead Asset & Bundle Hygiene | `public/`, `src/assets/images/` | Removed 5.2 MB of unreferenced screenshots from `public/assets/aistudio/` and converted oversized hero/promo JPGs to compressed WebP so production assets stay lean. |
 
 ---
 
@@ -68,4 +72,4 @@ Removed the active passcode-only login handler and closed the non-portal branch 
 | 3 | A 6th attempt using valid password + passcode arrives while locked (`server/routes.ts:626-635`) | `secState.locked_until > nowMs` rejects sign-in with HTTP `429` until cooldown expires. |
 
 #### Conclusion
-**Fix Verified** - Automated integration checks (`npm test`, Suite 14 — all 16 checks across 14 suites passing) confirmed 3-factor enforcement, session revocation, rotated passcode verification, secret redaction, and 5-attempt lockout behavior.
+**Fix Verified** - Automated integration checks (`npm test`, all 17 checks across 15 suites passing) confirmed 3-factor enforcement, session revocation, rotated passcode verification, secret redaction, 5-attempt lockout behavior, SSR SEO escaping, API mirror integrity, and HTTP 404 handling.
