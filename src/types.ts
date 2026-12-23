@@ -555,11 +555,20 @@ export interface SiteSettings {
   // Delivery policy
   return_shipping_policy?: string;
 
+  // SEO & Domain Canonical
+  seo_meta_title?: string;
+  seo_meta_description?: string;
+  seo_keywords?: string;
+  seo_og_image_url?: string;
+  seo_robots_index?: boolean;
+  canonical_base_url?: string;
+
   // Seller Management
   seller_registration_enabled?: boolean;
   seller_auto_approve?: boolean;
   seller_require_verification_badge?: boolean;
   platform_commission_rate?: string | number;
+  commission_calculation_mode?: 'per_order_item' | 'net_after_discount';
   seller_min_withdrawal?: number;
   seller_max_products?: number;
   seller_payout_rules?: string;

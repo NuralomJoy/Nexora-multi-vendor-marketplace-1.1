@@ -40,6 +40,7 @@ import {
 import { registerExtendedMarketplaceRoutes } from './routesExtended.ts';
 import { registerCourierAndAiRoutes } from './routesCourierAi.ts';
 import { invalidateAiReadCache } from './nexoraAi.ts';
+import { getPerformanceSnapshot, recordWebVitals } from './perfMonitor.ts';
 import { registerFacebookSyncRoutes } from './routesFacebookSync.ts';
 import { registerCommerceHubRoutes } from './routesCommerceHub.ts';
 import {
@@ -437,6 +438,7 @@ function setPublicCached(key: string, payload: unknown, ttlMs = PUBLIC_CACHE_TTL
 
 function invalidatePublicCache(): void {
   publicResponseCache.clear();
+  invalidateAiReadCache();
 }
 
 function setPublicCacheHeaders(res: express.Response, maxAge = 30, swr = 120): void {
@@ -457,7 +459,7 @@ export function createApiRouter() {
   const router = express.Router();
   const apiBurstLimiter = createRateLimiter({
     windowMs: 60_000,
-    max: 300,
+    max: 600,
     keyPrefix: 'api',
     message: 'Too many requests. Please slow down and try again shortly.',
   });
@@ -564,150 +566,135 @@ export function createApiRouter() {
     return { ok: false, unconfigured: true };
   }
 
-  async function ensurePrimaryAdminRowForEnvPasscode(): Promise<{
-    id: number;
-    email: string;
-    token_version?: number;
-    is_suspended?: number;
-  }> {
-    const existingAdmins = (await db.all(
-      `SELECT u.id, u.email, u.token_version, u.is_suspended, COALESCE(ar.is_active, 1) AS role_active
+  async function getRealAdminCount(
+    executor: { get: <T = Record<string, unknown>>(sql: string, ...params: unknown[]) => Promise<T | undefined> } = db
+  ): Promise<number> {
+    const row = await executor.get<{ c: number }>(
+      `SELECT COUNT(*) as c
        FROM users u
-       LEFT JOIN admin_roles ar ON ar.user_id = u.id
+       LEFT JOIN admin_security s ON s.user_id = u.id
        WHERE u.role = 'admin'
-       ORDER BY
-         CASE WHEN COALESCE(ar.role_name, u.admin_label) = 'Super Admin' OR u.admin_permissions LIKE '%"*"%' THEN 0 ELSE 1 END,
-         u.id ASC`
-    )) as Array<{
-      id: number;
-      email: string;
-      token_version?: number;
-      is_suspended?: number;
-      role_active?: number;
-    }>;
-
-    const activeAdmin = existingAdmins.find(
-      (a) => Number(a.is_suspended || 0) === 0 && Number(a.role_active ?? 1) === 1
+         AND NOT (u.email LIKE 'admin+%@nexora.local' AND COALESCE(s.password_updated_at, '') = '')`
     );
-    if (activeAdmin) {
-      return activeAdmin;
-    }
-    if (existingAdmins.length > 0) {
-      return existingAdmins[0];
-    }
-
-    const nowIso = new Date().toISOString();
-    const unreachableHash = hashPassword(crypto.randomBytes(32).toString('hex'));
-    let createdId = 0;
-    await db.transaction(async (tx) => {
-      if (db.dialect === 'postgres') {
-        await tx.get('SELECT pg_advisory_xact_lock(904201)');
-      }
-      const recheck = await tx.get<{ id: number; email: string; token_version?: number; is_suspended?: number }>(
-        "SELECT id, email, token_version, is_suspended FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1"
-      );
-      if (recheck) {
-        createdId = recheck.id;
-        return;
-      }
-      const placeholderEmail = `admin+${crypto.randomBytes(4).toString('hex')}@nexora.local`;
-      const result = await tx.run(
-        'INSERT INTO users (name, email, username, phone, password_hash, role, division, district, admin_label, admin_permissions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        'NEXORA Administrator',
-        placeholderEmail,
-        `admin_${crypto.randomBytes(3).toString('hex')}`,
-        '',
-        unreachableHash,
-        'admin',
-        'Dhaka',
-        'Dhaka',
-        'Super Admin',
-        '["*"]'
-      );
-      createdId = Number(result.lastInsertRowid);
-      await tx.run(
-        'INSERT INTO profiles (user_id, full_name, email, phone) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING',
-        createdId,
-        'NEXORA Administrator',
-        placeholderEmail,
-        ''
-      );
-      await tx.run(
-        `INSERT INTO admin_roles (user_id, role_name, permissions_json, is_active)
-         VALUES (?, 'Super Admin', '["*"]', 1)
-         ON CONFLICT(user_id) DO NOTHING`,
-        createdId
-      );
-      await tx.run(
-        `INSERT INTO admin_security (user_id, passcode_hash, passcode_source, last_login_at, updated_at)
-         VALUES (?, '', 'env', ?, ?)
-         ON CONFLICT(user_id) DO NOTHING`,
-        createdId,
-        nowIso,
-        nowIso
-      );
-    });
-    return (await db.get<{ id: number; email: string; token_version?: number; is_suspended?: number }>(
-      'SELECT id, email, token_version, is_suspended FROM users WHERE id = ?',
-      createdId
-    ))!;
+    return Number(row?.c || 0);
   }
 
-  async function performAdminPasscodeLogin(
+  async function performAdminLogin(
     req: express.Request,
     res: express.Response,
-    params: { passcode: string; rememberMe?: boolean }
+    params: { email?: string; identifier?: string; password?: string; passcode?: string; rememberMe?: boolean }
   ): Promise<void> {
+    const rawEmail = String(params.email || params.identifier || '').trim().toLowerCase();
+    const password = String(params.password || '');
     const passcode = String(params.passcode || '').trim();
+
+    if (!rawEmail || !EMAIL_REGEX.test(rawEmail)) {
+      res.status(400).json({ error: 'Valid Admin Email (Gmail) is required.' });
+      return;
+    }
+    if (!password || password.length > 128) {
+      res.status(400).json({ error: 'Admin Password is required.' });
+      return;
+    }
     if (!passcode || passcode.length > 128) {
       res.status(400).json({ error: 'Admin Passcode is required.' });
       return;
     }
 
-    const existingAdmins = (await db.all(
-      `SELECT u.id, u.email, u.token_version, u.is_suspended, COALESCE(ar.is_active, 1) AS role_active
-       FROM users u
-       LEFT JOIN admin_roles ar ON ar.user_id = u.id
-       WHERE u.role = 'admin'
-       ORDER BY
-         CASE WHEN COALESCE(ar.role_name, u.admin_label) = 'Super Admin' OR u.admin_permissions LIKE '%"*"%' THEN 0 ELSE 1 END,
-         u.id ASC`
-    )) as Array<{
+    type AdminCandidateRow = {
       id: number;
+      name: string;
       email: string;
+      password_hash: string;
+      role: 'customer' | 'seller' | 'admin';
       token_version?: number;
       is_suspended?: number;
       role_active?: number;
-    }>;
-    const primaryAdmin =
-      existingAdmins.find((a) => Number(a.is_suspended || 0) === 0 && Number(a.role_active ?? 1) === 1) ||
-      existingAdmins[0] ||
-      null;
+    };
+
+    const matchedUser = await db.get<AdminCandidateRow>(
+      `SELECT u.id, u.name, u.email, u.password_hash, u.role, u.token_version, u.is_suspended, COALESCE(ar.is_active, 1) AS role_active
+       FROM users u
+       LEFT JOIN admin_roles ar ON ar.user_id = u.id
+       WHERE LOWER(u.email) = ?
+       LIMIT 1`,
+      rawEmail
+    );
+
+    if (!matchedUser) {
+      await logActivity(null, rawEmail, 'guest', 'ADMIN_LOGIN_FAILED', 'auth', rawEmail, 'Unknown admin email');
+      res.status(401).json({ error: 'Invalid Admin Email or Password.' });
+      return;
+    }
+
+    if (matchedUser.role !== 'admin') {
+      await logActivity(matchedUser.id, matchedUser.name, matchedUser.role, 'ADMIN_LOGIN_DENIED', 'auth', String(matchedUser.id), 'Non-admin account attempted admin login');
+      res.status(403).json({ error: 'Access denied. Only authorized Administrator accounts can sign in here.' });
+      return;
+    }
 
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
-    const secState = primaryAdmin
-      ? await db.get<{ failed_attempts?: number; locked_until?: string }>(
-          'SELECT failed_attempts, locked_until FROM admin_security WHERE user_id = ? LIMIT 1',
-          primaryAdmin.id
-        )
-      : undefined;
+    const secState = await db.get<{ failed_attempts?: number; locked_until?: string }>(
+      'SELECT failed_attempts, locked_until FROM admin_security WHERE user_id = ? LIMIT 1',
+      matchedUser.id
+    );
 
     if (secState?.locked_until) {
       const lockMs = Date.parse(secState.locked_until);
       if (Number.isFinite(lockMs) && lockMs > nowMs) {
         const retryMins = Math.max(1, Math.ceil((lockMs - nowMs) / 60000));
-        if (primaryAdmin) {
-          await logActivity(primaryAdmin.id, 'Admin', 'admin', 'ADMIN_LOGIN_LOCKED', 'user', String(primaryAdmin.id), `Locked for ${retryMins}m`);
-        }
+        await logActivity(matchedUser.id, matchedUser.name, 'admin', 'ADMIN_LOGIN_LOCKED', 'user', String(matchedUser.id), `Locked for ${retryMins}m`);
         res.status(429).json({
-          error: `Too many failed admin passcode attempts. Try again in ${retryMins} minute${retryMins === 1 ? '' : 's'}.`,
+          error: `Too many failed admin login attempts. Try again in ${retryMins} minute${retryMins === 1 ? '' : 's'}.`,
         });
         return;
       }
     }
 
-    const passcodeCheck = await verifyAdminPasscodeForUser(primaryAdmin?.id ?? null, passcode);
+    const recordAdminFailure = async (reason: string, responseStatus: number, responseMessage: string): Promise<void> => {
+      const prevLockExpired = secState?.locked_until && Date.parse(secState.locked_until) <= nowMs;
+      const prevFails = prevLockExpired ? 0 : Number(secState?.failed_attempts || 0);
+      const nextFails = prevFails + 1;
+      const nextLockedUntil = nextFails >= 5 ? new Date(nowMs + 15 * 60 * 1000).toISOString() : '';
+
+      await db.run(
+        `INSERT INTO admin_security (user_id, failed_attempts, locked_until, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           failed_attempts = excluded.failed_attempts,
+           locked_until = excluded.locked_until,
+           updated_at = excluded.updated_at`,
+        matchedUser.id,
+        nextFails,
+        nextLockedUntil,
+        nowIso
+      );
+      await logActivity(matchedUser.id, matchedUser.name, 'admin', 'ADMIN_LOGIN_FAILED', 'user', String(matchedUser.id), reason);
+      if (nextLockedUntil) {
+        res.status(429).json({
+          error: 'Too many failed admin login attempts. Admin login has been locked for 15 minutes.',
+        });
+        return;
+      }
+      res.status(responseStatus).json({ error: responseMessage });
+    };
+
+    if (!verifyPassword(password, matchedUser.password_hash)) {
+      await recordAdminFailure('Invalid admin password', 401, 'Invalid Admin Email or Password.');
+      return;
+    }
+
+    if (Number(matchedUser.is_suspended || 0) === 1) {
+      res.status(403).json({ error: 'The administrator account is currently suspended.' });
+      return;
+    }
+    if (Number(matchedUser.role_active ?? 1) === 0) {
+      res.status(403).json({ error: 'Administrator role access is currently disabled.' });
+      return;
+    }
+
+    const passcodeCheck = await verifyAdminPasscodeForUser(matchedUser.id, passcode);
     if (passcodeCheck.unconfigured) {
       res.status(503).json({
         error: 'Admin Passcode is not configured on the server. Set ADMIN_PASSCODE in server environment variables.',
@@ -716,49 +703,7 @@ export function createApiRouter() {
     }
 
     if (!passcodeCheck.ok) {
-      if (primaryAdmin) {
-        const prevLockExpired = secState?.locked_until && Date.parse(secState.locked_until) <= nowMs;
-        const prevFails = prevLockExpired ? 0 : Number(secState?.failed_attempts || 0);
-        const nextFails = prevFails + 1;
-        const nextLockedUntil = nextFails >= 5 ? new Date(nowMs + 15 * 60 * 1000).toISOString() : '';
-
-        await db.run(
-          `INSERT INTO admin_security (user_id, failed_attempts, locked_until, updated_at)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(user_id) DO UPDATE SET
-             failed_attempts = excluded.failed_attempts,
-             locked_until = excluded.locked_until,
-             updated_at = excluded.updated_at`,
-          primaryAdmin.id,
-          nextFails,
-          nextLockedUntil,
-          nowIso
-        );
-        await logActivity(primaryAdmin.id, 'Admin', 'admin', 'ADMIN_LOGIN_FAILED', 'user', String(primaryAdmin.id), 'Invalid admin passcode');
-        if (nextLockedUntil) {
-          res.status(429).json({
-            error: 'Too many failed admin passcode attempts. Admin login has been locked for 15 minutes.',
-          });
-          return;
-        }
-      } else {
-        await logActivity(null, 'Anonymous', 'guest', 'ADMIN_LOGIN_FAILED', 'auth', 'passcode', 'Invalid admin passcode');
-      }
-      res.status(401).json({ error: 'Invalid Admin Passcode.' });
-      return;
-    }
-
-    const targetAdmin = primaryAdmin || (await ensurePrimaryAdminRowForEnvPasscode());
-    if (Number(targetAdmin.is_suspended || 0) === 1) {
-      res.status(403).json({ error: 'The administrator account is currently suspended.' });
-      return;
-    }
-    const roleRow = await db.get<{ is_active?: number }>(
-      'SELECT is_active FROM admin_roles WHERE user_id = ? LIMIT 1',
-      targetAdmin.id
-    );
-    if (roleRow && Number(roleRow.is_active ?? 1) === 0) {
-      res.status(403).json({ error: 'Administrator role access is currently disabled.' });
+      await recordAdminFailure('Invalid admin passcode', 401, 'Invalid Admin Passcode.');
       return;
     }
 
@@ -772,24 +717,25 @@ export function createApiRouter() {
          last_login_at = excluded.last_login_at,
          last_login_ip = excluded.last_login_ip,
          updated_at = excluded.updated_at`,
-      targetAdmin.id,
+      matchedUser.id,
       nowIso,
       clientIp,
       nowIso
     );
 
-    const user = (await loadUserById(targetAdmin.id))!;
+    const user = (await loadUserById(matchedUser.id))!;
     const adminHours = await getAdminSessionHours();
     const sessionHours = params.rememberMe === false ? Math.min(12, adminHours) : adminHours;
-    const token = await signToken(user.id, 'admin', sessionHours, targetAdmin.token_version ?? 1);
+    const token = await signToken(user.id, 'admin', sessionHours, matchedUser.token_version ?? 1);
     setSessionCookie(req, res, token, sessionHours);
-    await logActivity(user.id, user.name, 'admin', 'ADMIN_PASSCODE_LOGIN', 'user', String(user.id), 'Signed in via Admin Passcode');
+    await logActivity(user.id, user.name, 'admin', 'ADMIN_LOGIN', 'user', String(user.id), 'Signed in via 3-factor Admin Email + Password + Passcode');
     res.json({ token, user });
   }
 
   // ==================== AUTH ROUTES ====================
   router.get('/auth/me', asyncHandler(async (req, res) => {
-    const adminExists = ((await db.get("SELECT COUNT(*) as c FROM users WHERE role = 'admin'")) as { c: number }).c > 0;
+    const realAdminCount = await getRealAdminCount();
+    const realAdminExists = realAdminCount > 0;
     const hasEnvPasscode = Boolean(getAppConfig().adminPasscode);
     const dbPasscodeRow = await db.get<{ c: number }>(
       "SELECT COUNT(*) as c FROM admin_security WHERE passcode_hash <> ''"
@@ -800,7 +746,8 @@ export function createApiRouter() {
     const googleOAuthEnabled = false;
     res.json({
       user: req.user || null,
-      adminNeedsClaim: !adminExists && !hasEnvPasscode && !strictAdminInit,
+      adminNeedsClaim: !realAdminExists && !hasEnvPasscode && !strictAdminInit,
+      adminNeedsSetup: !realAdminExists && (hasEnvPasscode || !strictAdminInit),
       adminHasEnvPasscode: hasEnvPasscode,
       adminPasscodeConfigured,
       googleOAuthEnabled,
@@ -808,17 +755,16 @@ export function createApiRouter() {
   }));
 
   router.post('/auth/admin-claim', authLimiter, asyncHandler(async (req, res) => {
-    const hasEnvPasscode = Boolean(getAppConfig().adminPasscode);
-    if (hasEnvPasscode) {
-      res.status(403).json({ error: 'Admin passcode is managed via server environment.' });
-      return;
-    }
-    if (isProductionRuntime() || isServerlessRuntime()) {
+    const envPass = getAppConfig().adminPasscode;
+    const hasEnvPasscode = Boolean(envPass);
+    const strictAdminInit = isProductionRuntime() || isServerlessRuntime();
+    if (!hasEnvPasscode && strictAdminInit) {
       res.status(403).json({
-        error: 'Unauthenticated first-admin claim is disabled in production. Configure ADMIN_PASSCODE in server environment variables.',
+        error: 'Unauthenticated first-admin setup is disabled in production. Configure ADMIN_PASSCODE in server environment variables.',
       });
       return;
     }
+
     const { name, email, password, passcode } = req.body as {
       name?: string;
       email?: string;
@@ -826,51 +772,95 @@ export function createApiRouter() {
       passcode?: string;
     };
     const cleanEmail = String(email || '').trim().toLowerCase();
-    const cleanPasscode = String(passcode || '');
+    const cleanPasscode = String(passcode || '').trim();
     if (
       !name?.trim() ||
       !EMAIL_REGEX.test(cleanEmail) ||
       !password ||
-      password.length < 6 ||
+      password.length < 8 ||
       password.length > 128 ||
       cleanPasscode.length < 8 ||
       cleanPasscode.length > 128
     ) {
       res.status(400).json({
-        error: 'Name, valid email, password (6-128 chars), and initial Admin Passcode (8-128 chars) are required.',
+        error: 'Name, valid email, password (8-128 chars), and Admin Passcode (8-128 chars) are required.',
       });
       return;
     }
+
+    if (hasEnvPasscode && !timingSafePasscodeEqual(cleanPasscode, envPass)) {
+      res.status(401).json({ error: 'Invalid Admin Passcode.' });
+      return;
+    }
+
     const pwHash = hashPassword(password);
-    const passcodeHash = hashPassword(cleanPasscode);
+    const passcodeHash = hasEnvPasscode ? '' : hashPassword(cleanPasscode);
+    const passcodeSource = hasEnvPasscode ? 'env' : 'claim';
     const nowIso = new Date().toISOString();
     let userId = 0;
+
     await db.transaction(async (tx) => {
       if (db.dialect === 'postgres') {
         await tx.get('SELECT pg_advisory_xact_lock(904201)');
       }
-      const adminExists = ((await tx.get("SELECT COUNT(*) as c FROM users WHERE role = 'admin'")) as { c: number }).c > 0;
-      if (adminExists) {
+      const realAdmins = await getRealAdminCount(tx);
+      if (realAdmins > 0) {
         throw new HttpError(409, 'Primary admin account has already been claimed.');
       }
-      const existing = await tx.get('SELECT id FROM users WHERE email = ?', cleanEmail);
-      if (existing) {
+      const existingByEmail = await tx.get<{ id: number }>(
+        'SELECT id FROM users WHERE LOWER(email) = ?',
+        cleanEmail
+      );
+      if (existingByEmail) {
         throw new HttpError(409, 'Email is already registered.');
       }
-      const result = await tx.run(
-        'INSERT INTO users (name, email, username, phone, password_hash, role, division, district) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        name.trim(),
-        cleanEmail,
-        'admin',
-        '',
-        pwHash,
-        'admin',
-        'Dhaka',
-        'Dhaka'
+
+      const placeholderAdmin = await tx.get<{ id: number }>(
+        `SELECT u.id
+         FROM users u
+         LEFT JOIN admin_security s ON s.user_id = u.id
+         WHERE u.role = 'admin'
+           AND u.email LIKE 'admin+%@nexora.local'
+           AND COALESCE(s.password_updated_at, '') = ''
+         ORDER BY u.id ASC
+         LIMIT 1`
       );
-      userId = Number(result.lastInsertRowid);
+
+      if (placeholderAdmin) {
+        userId = placeholderAdmin.id;
+        await tx.run(
+          'UPDATE users SET name = ?, email = ?, username = ?, password_hash = ?, division = ?, district = ? WHERE id = ?',
+          name.trim(),
+          cleanEmail,
+          'admin',
+          pwHash,
+          'Dhaka',
+          'Dhaka',
+          userId
+        );
+      } else {
+        const result = await tx.run(
+          'INSERT INTO users (name, email, username, phone, password_hash, role, division, district, admin_label, admin_permissions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          name.trim(),
+          cleanEmail,
+          'admin',
+          '',
+          pwHash,
+          'admin',
+          'Dhaka',
+          'Dhaka',
+          'Super Admin',
+          '["*"]'
+        );
+        userId = Number(result.lastInsertRowid);
+      }
+
       await tx.run(
-        'INSERT INTO profiles (user_id, full_name, email, phone) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO NOTHING',
+        `INSERT INTO profiles (user_id, full_name, email, phone)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           full_name = excluded.full_name,
+           email = excluded.email`,
         userId,
         name.trim(),
         cleanEmail,
@@ -883,47 +873,63 @@ export function createApiRouter() {
         userId
       );
       await tx.run(
-        `INSERT INTO admin_security (user_id, passcode_hash, passcode_source, passcode_updated_at, password_updated_at, last_login_at)
-         VALUES (?, ?, 'claim', ?, ?, ?)
+        `INSERT INTO admin_security (user_id, passcode_hash, passcode_source, passcode_updated_at, password_updated_at, last_login_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            passcode_hash = excluded.passcode_hash,
            passcode_source = excluded.passcode_source,
            passcode_updated_at = excluded.passcode_updated_at,
            password_updated_at = excluded.password_updated_at,
-           last_login_at = excluded.last_login_at`,
+           last_login_at = excluded.last_login_at,
+           updated_at = excluded.updated_at`,
         userId,
         passcodeHash,
+        passcodeSource,
+        hasEnvPasscode ? '' : nowIso,
         nowIso,
         nowIso,
         nowIso
       );
     });
+
     const user = (await loadUserById(userId))!;
     const adminHours = await getAdminSessionHours();
     const token = await signToken(userId, 'admin', adminHours);
     setSessionCookie(req, res, token, adminHours);
-    await logActivity(userId, user.name, 'admin', 'ADMIN_CLAIMED', 'user', String(userId), 'Primary admin account initialized with passcode');
+    await logActivity(userId, user.name, 'admin', 'ADMIN_CLAIMED', 'user', String(userId), `Primary admin initialized (${cleanEmail})`);
     res.status(201).json({ token, user });
   }));
 
   router.post('/auth/admin-login', authLimiter, asyncHandler(async (req, res) => {
-    const { passcode, rememberMe } = (req.body || {}) as {
+    const { email, identifier, password, passcode, rememberMe } = (req.body || {}) as {
+      email?: string;
+      identifier?: string;
+      password?: string;
       passcode?: string;
       rememberMe?: boolean;
     };
-    await performAdminPasscodeLogin(req, res, {
-      passcode: String(passcode || ''),
+    await performAdminLogin(req, res, {
+      email,
+      identifier,
+      password,
+      passcode,
       rememberMe,
     });
   }));
 
   router.post('/auth/admin-passcode-login', authLimiter, asyncHandler(async (req, res) => {
-    const { passcode, rememberMe } = (req.body || {}) as {
+    const { email, identifier, password, passcode, rememberMe } = (req.body || {}) as {
+      email?: string;
+      identifier?: string;
+      password?: string;
       passcode?: string;
       rememberMe?: boolean;
     };
-    await performAdminPasscodeLogin(req, res, {
-      passcode: String(passcode || ''),
+    await performAdminLogin(req, res, {
+      email,
+      identifier,
+      password,
+      passcode,
       rememberMe,
     });
   }));
@@ -1544,21 +1550,44 @@ export function createApiRouter() {
          ORDER BY r.created_at DESC LIMIT 6`),
       includeProducts
         ? (async () => {
-            const baseQuery = `SELECT p.*, c.name as category_name, c.slug as category_slug,
-                s.name as store_name, s.slug as store_slug, s.verified as store_verified,
-                COALESCE(sc.sold_qty, 0) as sold_count
-              FROM products p
-              JOIN categories c ON c.id = p.category_id
-              JOIN stores s ON s.id = p.store_id
-              ${SOLD_COUNT_SUBQUERY}
-              WHERE p.status IN ('approved', 'published') AND c.is_visible = 1 AND s.status = 'active'`;
-            const [featuredRows, flashRows, newRows, trendingRows, topRatedRows] = await Promise.all([
-              db.all(`${baseQuery} ORDER BY p.is_featured DESC, p.is_best_seller DESC, p.id ASC LIMIT 30`) as Promise<Array<Record<string, unknown>>>,
-              db.all(`${baseQuery} AND (p.is_flash_sale = 1 OR p.discount_percent >= 8) ORDER BY p.discount_percent DESC, p.id DESC LIMIT 12`) as Promise<Array<Record<string, unknown>>>,
-              db.all(`${baseQuery} ORDER BY p.is_new_arrival DESC, p.id DESC LIMIT 12`) as Promise<Array<Record<string, unknown>>>,
-              db.all(`${baseQuery} ORDER BY p.is_trending DESC, sold_count DESC, p.id DESC LIMIT 12`) as Promise<Array<Record<string, unknown>>>,
-              db.all(`${baseQuery} ORDER BY p.rating_avg DESC, p.review_count DESC, p.id ASC LIMIT 12`) as Promise<Array<Record<string, unknown>>>,
-            ]);
+            const rows = (await db.all(
+              `SELECT p.*, c.name as category_name, c.slug as category_slug,
+                      s.name as store_name, s.slug as store_slug, s.verified as store_verified,
+                      COALESCE(sc.sold_qty, 0) as sold_count
+               FROM products p
+               JOIN categories c ON c.id = p.category_id
+               JOIN stores s ON s.id = p.store_id
+               ${SOLD_COUNT_SUBQUERY}
+               WHERE p.status IN ('approved', 'published') AND c.is_visible = 1 AND s.status = 'active'
+               ORDER BY p.is_featured DESC, p.is_best_seller DESC, p.is_flash_sale DESC, p.is_new_arrival DESC, p.is_trending DESC, p.rating_avg DESC, p.id DESC
+               LIMIT 140`
+            )) as Array<Record<string, unknown>>;
+
+            const featuredRows = rows.slice(0, 30);
+            const flashRows = rows
+              .filter((r) => Number(r.is_flash_sale || 0) === 1 || Number(r.discount_percent || 0) >= 8)
+              .sort((a, b) => Number(b.discount_percent || 0) - Number(a.discount_percent || 0) || Number(b.id) - Number(a.id))
+              .slice(0, 12);
+            const newRows = [...rows]
+              .sort((a, b) => Number(b.is_new_arrival || 0) - Number(a.is_new_arrival || 0) || Number(b.id) - Number(a.id))
+              .slice(0, 12);
+            const trendingRows = [...rows]
+              .sort(
+                (a, b) =>
+                  Number(b.is_trending || 0) - Number(a.is_trending || 0) ||
+                  Number(b.sold_count || 0) - Number(a.sold_count || 0) ||
+                  Number(b.id) - Number(a.id)
+              )
+              .slice(0, 12);
+            const topRatedRows = [...rows]
+              .sort(
+                (a, b) =>
+                  Number(b.rating_avg || 0) - Number(a.rating_avg || 0) ||
+                  Number(b.review_count || 0) - Number(a.review_count || 0) ||
+                  Number(a.id) - Number(b.id)
+              )
+              .slice(0, 12);
+
             const byId = new Map<number, Record<string, unknown>>();
             for (const list of [featuredRows, flashRows, newRows, trendingRows, topRatedRows]) {
               for (const item of list) {
@@ -4159,6 +4188,54 @@ export function createApiRouter() {
       };
     }
 
+    const lowStockThreshold = Math.max(1, Number((settings as Record<string, unknown>).product_low_stock_threshold ?? 5));
+    const lowStockProducts = (products as Array<Record<string, unknown>>)
+      .filter((p) => String(p.status || '') !== 'archived' && Number(p.stock_qty ?? 0) <= lowStockThreshold)
+      .sort((a, b) => Number(a.stock_qty ?? 0) - Number(b.stock_qty ?? 0))
+      .slice(0, 20)
+      .map((p) => ({
+        id: Number(p.id),
+        name: String(p.name || ''),
+        brand: String(p.brand || ''),
+        category_name: String(p.category_name || ''),
+        store_name: String(p.store_name || ''),
+        stock_qty: Number(p.stock_qty ?? 0),
+        selling_price: Number(p.selling_price ?? 0),
+        status: String(p.status || ''),
+      }));
+
+    const pendingOrdersCount = orders.filter((o) =>
+      ['pending', 'processing'].includes(String(o.order_status || ''))
+    ).length;
+
+    const submissionTx = (paymentSubmissions as Array<Record<string, unknown>>).slice(0, 15).map((ps) => ({
+      id: `sub-${ps.id}`,
+      order_number: String(ps.order_number || ''),
+      customer_name: String(ps.customer_name || ''),
+      payment_method: String(ps.payment_method || ''),
+      amount: Number(ps.submitted_amount || ps.expected_amount || 0),
+      status: String(ps.status || 'pending'),
+      trx_id: String(ps.trx_id || ''),
+      created_at: String(ps.created_at || ''),
+    }));
+    const seenOrderNums = new Set(submissionTx.map((t) => t.order_number));
+    const orderFallbackTx = orders
+      .filter((o) => !seenOrderNums.has(String(o.order_number || '')))
+      .slice(0, 15)
+      .map((o) => ({
+        id: `ord-${o.id}`,
+        order_number: String(o.order_number || ''),
+        customer_name: String(o.customer_name || ''),
+        payment_method: String(o.payment_method || ''),
+        amount: Number(o.total_amount || 0),
+        status: String(o.payment_status || 'pending'),
+        trx_id: String(o.bkash_tx_id || ''),
+        created_at: String(o.created_at || ''),
+      }));
+    const recentTransactions = [...submissionTx, ...orderFallbackTx]
+      .sort((a, b) => (parseDbTimestampMs(b.created_at) ?? 0) - (parseDbTimestampMs(a.created_at) ?? 0))
+      .slice(0, 10);
+
     res.json({
       kpis: {
         totalOrderValue,
@@ -4172,10 +4249,13 @@ export function createApiRouter() {
         codTotal,
         bkashTotal,
         totalOrders: orders.length,
+        pendingOrders: pendingOrdersCount,
         totalCustomers: customers.length,
         totalSellers: stores.length,
         pendingSellers: stores.filter((s) => s.status === 'pending').length,
         totalProducts: products.length,
+        lowStockCount: lowStockProducts.length,
+        lowStockThreshold,
         openFraudAlerts: fraudAlerts.filter((f) => (f as { status?: string }).status === 'open').length,
       },
       orders,
@@ -4204,6 +4284,8 @@ export function createApiRouter() {
       paymentSubmissions,
       paymentAuditLogs,
       courierShipments,
+      lowStockProducts,
+      recentTransactions,
       courierMode: 'manual',
       aiPendingOrderCount: Number(aiPendingOrderRow?.c || 0),
     });
@@ -6177,11 +6259,33 @@ export function createApiRouter() {
     }
     for (const [k, v] of filteredEntries) {
       if (
-        (k === 'site_logo_url' || k === 'site_favicon_url' || k === 'facebook_page' || k === 'telegram_link') &&
+        (k === 'site_logo_url' || k === 'site_favicon_url' || k === 'seo_og_image_url' || k === 'facebook_page' || k === 'telegram_link') &&
         v &&
         !isSafeAssetOrHttpUrl(String(v).trim())
       ) {
         res.status(400).json({ error: `Invalid URL protocol for ${k}.` });
+        return;
+      }
+      if (k === 'canonical_base_url' && String(v || '').trim()) {
+        try {
+          const parsedCanonical = new URL(String(v).trim());
+          const host = parsedCanonical.hostname.toLowerCase();
+          if (
+            parsedCanonical.protocol !== 'https:' ||
+            host === 'localhost' ||
+            host === '127.0.0.1' ||
+            host.endsWith('.local')
+          ) {
+            res.status(400).json({ error: 'Canonical base URL must be a valid public https:// origin.' });
+            return;
+          }
+        } catch {
+          res.status(400).json({ error: 'Canonical base URL must be a valid https:// URL.' });
+          return;
+        }
+      }
+      if (k === 'commission_calculation_mode' && !['per_order_item', 'net_after_discount'].includes(String(v))) {
+        res.status(400).json({ error: 'Invalid commission calculation mode.' });
         return;
       }
       if (k === 'platform_commission_rate') {
@@ -7111,6 +7215,53 @@ export function createApiRouter() {
     asyncHandler,
     parsePositiveIntId,
   });
+
+  // Public anonymized Core Web Vitals telemetry beacon (strictly no PII)
+  router.post('/perf/vitals', (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const recorded = recordWebVitals(body);
+    res.status(recorded ? 202 : 200).json({ ok: true });
+  });
+
+  // Admin Performance Monitoring Dashboard snapshot (zero API keys or PII exposed)
+  router.get('/admin/performance', requireAdmin, asyncHandler(async (_req, res) => {
+    const snapshot = getPerformanceSnapshot();
+    const cutoffExpr =
+      db.dialect === 'postgres'
+        ? `created_at >= NOW() - INTERVAL '1 day'`
+        : `created_at >= datetime('now', '-1 day')`;
+    const dbAiAgg = (await db.get<{
+      turns24h: number;
+      cacheHits24h: number;
+      avgLatencyMs24h: number | null;
+      avgTokens24h: number | null;
+    }>(
+      `SELECT
+         COUNT(*) as turns24h,
+         COALESCE(SUM(CASE WHEN cache_hit = 1 THEN 1 ELSE 0 END), 0) as cacheHits24h,
+         AVG(latency_ms) as avgLatencyMs24h,
+         AVG(CASE WHEN cache_hit = 0 THEN output_tokens ELSE NULL END) as avgTokens24h
+       FROM ai_usage_logs
+       WHERE ${cutoffExpr}`
+    ).catch(() => null)) || null;
+
+    res.json({
+      ...snapshot,
+      environment: {
+        dbDialect: db.dialect,
+        compression: 'gzip',
+        nodeVersion: process.version,
+      },
+      aiHistorical24h: dbAiAgg
+        ? {
+            turns: Number(dbAiAgg.turns24h || 0),
+            cacheHits: Number(dbAiAgg.cacheHits24h || 0),
+            avgLatencyMs: Math.round(Number(dbAiAgg.avgLatencyMs24h || 0) * 10) / 10,
+            avgTokens: Math.round(Number(dbAiAgg.avgTokens24h || 0)),
+          }
+        : null,
+    });
+  }));
 
   router.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (res.headersSent) return;

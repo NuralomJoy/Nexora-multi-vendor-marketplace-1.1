@@ -1,28 +1,36 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowUp,
   Bell,
+  Bot,
   CheckCircle2,
   CreditCard,
+  Database,
   Download,
   Eye,
   EyeOff,
+  FolderTree,
   Globe,
   HelpCircle,
-  History,
+  Image as ImageIcon,
   KeyRound,
+  LayoutTemplate,
+  Link2,
   Lock,
-  Megaphone,
   MessageSquare,
   Palette,
+  Percent,
   Plus,
+  Receipt,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
+  Server,
   ShieldCheck,
   ShoppingBag,
   Store as StoreIcon,
@@ -31,6 +39,7 @@ import {
   Upload,
   User as UserIcon,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -39,6 +48,7 @@ import {
   type AdminSecuritySummary,
   type AdminUserSummary,
   type Campaign,
+  type Category,
   type DeliveryZone,
   type FaqItem,
   type FooterConfig,
@@ -55,16 +65,25 @@ import { apiFetch, BD_DIVISIONS, fetchAuthorizedBlobUrl, isManualPaymentConfigur
 
 type SettingsSectionId =
   | 'general'
-  | 'appearance'
+  | 'branding'
+  | 'logo_favicon'
+  | 'seo'
+  | 'domain_canonical'
+  | 'homepage'
+  | 'products'
+  | 'categories'
+  | 'sellers'
+  | 'commissions'
+  | 'orders'
   | 'payments'
   | 'delivery'
-  | 'contact_support'
-  | 'sellers'
-  | 'products_orders'
-  | 'marketing'
+  | 'customers'
+  | 'ai_support'
   | 'notifications'
   | 'security'
-  | 'history';
+  | 'database_backup'
+  | 'activity_logs'
+  | 'system_health';
 
 interface AdminSettingsCenterProps {
   currentUser?: User;
@@ -76,6 +95,31 @@ interface AdminSettingsCenterProps {
   campaigns: Campaign[];
   settingsHistory: SettingsHistoryEntry[];
   admins: AdminUserSummary[];
+  categories?: Category[];
+  activityLogs?: Array<{
+    id: number;
+    actor_name: string;
+    actor_role: string;
+    action: string;
+    target_type: string;
+    target_id: string;
+    details: string;
+    created_at: string;
+  }>;
+  sysHealth?: {
+    ok: boolean;
+    database: string;
+    dbLatencyMs?: number;
+    migrationVersion?: string;
+    storage: string;
+    runtime: string;
+    realtime: string;
+    geminiConfigured?: boolean;
+    paymentMode?: string;
+    envWarnings?: number;
+    envErrors?: number;
+  } | null;
+  onReloadHealth?: () => void;
   onReload: (silent?: boolean) => Promise<void>;
   onRefreshBootstrap: () => void;
   onUserUpdated?: (user: User) => void;
@@ -93,80 +137,143 @@ const SECTION_META: Array<{
 }> = [
   {
     id: 'general',
-    label: 'General Website',
-    description: 'Brand identity, logo, favicon, currency, language, timezone & maintenance mode',
-    keywords: 'name logo favicon tagline description domain bdt currency language bangla english timezone maintenance',
+    label: '1. General Settings',
+    description: 'Marketplace name, tagline, currency, default language, timezone & maintenance mode',
+    keywords: 'general name tagline description bdt currency language bangla english timezone maintenance announcements',
     icon: Globe,
   },
   {
-    id: 'appearance',
-    label: 'Appearance & Layout',
-    description: 'Light/dark mode, colors, typography, hero CTAs, header, footer & homepage sections',
-    keywords: 'theme dark light color primary secondary accent font hero header footer navigation sections order menu',
+    id: 'branding',
+    label: '2. Website Branding',
+    description: 'Theme mode (light/dark), brand palette colors, font family, header & footer copy',
+    keywords: 'branding theme dark light color primary secondary accent font header footer',
     icon: Palette,
   },
   {
+    id: 'logo_favicon',
+    label: '3. Logo & Favicon',
+    description: 'Upload and preview custom marketplace header logo and browser tab favicon',
+    keywords: 'logo favicon icon brand image upload',
+    icon: ImageIcon,
+  },
+  {
+    id: 'seo',
+    label: '4. SEO & Search Engine Settings',
+    description: 'Meta title, meta description, keywords, OpenGraph share image & search indexing rules',
+    keywords: 'seo meta title description keywords og image social card robots index noindex google',
+    icon: Search,
+  },
+  {
+    id: 'domain_canonical',
+    label: '5. Domain & Canonical Settings',
+    description: 'Primary domain, canonical base URL, dynamic sitemap.xml & robots.txt configuration',
+    keywords: 'domain canonical url vercel custom domain sitemap robots ssl https',
+    icon: Link2,
+  },
+  {
+    id: 'homepage',
+    label: '6. Homepage Management',
+    description: 'Hero deal banner, CTA buttons, section visibility/ordering, nav menu & campaigns',
+    keywords: 'homepage hero deal cta sections reorder navigation links banners campaigns',
+    icon: LayoutTemplate,
+  },
+  {
+    id: 'products',
+    label: '7. Product Settings',
+    description: 'Seller upload toggle, mandatory admin approval, max gallery images & low-stock alerts',
+    keywords: 'product upload approval images low stock inventory threshold',
+    icon: ShoppingBag,
+  },
+  {
+    id: 'categories',
+    label: '8. Category Management',
+    description: 'Create, edit, sort, toggle visibility/featured flags, and remove storefront categories',
+    keywords: 'category categories tree parent slug sort visible featured',
+    icon: FolderTree,
+  },
+  {
+    id: 'sellers',
+    label: '9. Seller Management',
+    description: 'Vendor onboarding, auto-approval, verification badge, store limits & payout policies',
+    keywords: 'seller vendor registration approval verification badge withdrawal max products terms policy',
+    icon: StoreIcon,
+  },
+  {
+    id: 'commissions',
+    label: '10. Commission Settings',
+    description: 'Global marketplace commission rate (%) and net/gross calculation method',
+    keywords: 'commission rate percentage platform fee calculation deduction seller earnings',
+    icon: Percent,
+  },
+  {
+    id: 'orders',
+    label: '11. Order Management Settings',
+    description: 'Customer cancellation rules, min/max BDT order limits, return window & invoice notes',
+    keywords: 'order cancel min max amount return refund window invoice header footer tax vat',
+    icon: Receipt,
+  },
+  {
     id: 'payments',
-    label: 'Payment Methods',
-    description: 'Cash on Delivery (COD) and bKash accounts, instructions & gateway configuration',
-    keywords: 'cod bkash payment merchant verification instructions manual gateway tokenized',
+    label: '12. Payment Settings',
+    description: 'Manual bKash, Nagad, Rocket, Bank Transfer, COD & transaction proof workflow',
+    keywords: 'payment bkash nagad rocket bank cod manual transaction trxid verification receipt',
     icon: CreditCard,
   },
   {
     id: 'delivery',
-    label: 'Delivery & Courier',
-    description: 'Bangladesh zones, charges, free shipping threshold, couriers & area rules',
-    keywords: 'delivery shipping division zone charge express courier tracking return window threshold',
+    label: '13. Delivery Settings',
+    description: '64-district Bangladesh zones, standard/express charges, courier partners & free shipping',
+    keywords: 'delivery shipping division zone charge express courier tracking free threshold',
     icon: Truck,
   },
   {
-    id: 'contact_support',
-    label: 'Contact, FAQ & Tickets',
-    description: 'Hotline, WhatsApp, social links, business hours, FAQs & customer support inbox',
-    keywords: 'contact support phone email whatsapp facebook messenger telegram address hours faq tickets reply',
-    icon: MessageSquare,
+    id: 'customers',
+    label: '14. Customer Account Settings',
+    description: 'Customer signups, guest checkout, loyalty points earning/redemption & referral bonus',
+    keywords: 'customer registration guest checkout loyalty points referral bonus redeem',
+    icon: Users,
   },
   {
-    id: 'sellers',
-    label: 'Seller Policies',
-    description: 'Commission rate, auto-approval, verification rules, payout minimum & vendor terms',
-    keywords: 'seller vendor registration approval commission withdrawal payout policy terms limit products',
-    icon: StoreIcon,
-  },
-  {
-    id: 'products_orders',
-    label: 'Products, Orders & Invoice',
-    description: 'Product approval, stock alerts, order limits, cancel/return rules & invoice notes',
-    keywords: 'product approval images low stock order min max cancel return window invoice header footer tax',
-    icon: ShoppingBag,
-  },
-  {
-    id: 'marketing',
-    label: 'Marketing & Campaigns',
-    description: 'Announcement bar, promo text, free shipping promo & scheduled marketplace campaigns',
-    keywords: 'announcements banner promotion campaign flash sale free shipping discount schedule coupon',
-    icon: Megaphone,
+    id: 'ai_support',
+    label: '15. AI Support Settings',
+    description: 'NEXORA AI assistant flags, Bangla/Banglish welcome, voice, support channels & FAQs',
+    keywords: 'ai support assistant bangla english banglish voice contact whatsapp hotline faq tickets',
+    icon: Bot,
   },
   {
     id: 'notifications',
-    label: 'Notifications & Alerts',
-    description: 'In-app admin/seller triggers and optional external email/SMS integration flags',
+    label: '16. Notification Settings',
+    description: 'In-app admin/seller alert triggers and optional external email/SMS flags',
     keywords: 'notifications alerts order seller bkash ticket low stock email sms smtp',
     icon: Bell,
   },
   {
     id: 'security',
-    label: 'Security & Admin Roles',
-    description: 'Session timeout, guest checkout control, confirmation prompts & admin team accounts',
-    keywords: 'security session hours confirm critical guest checkout registration admin role team create',
+    label: '17. Security Settings',
+    description: '3-factor Admin email/password/passcode rotation, session expiry, revocation & RBAC',
+    keywords: 'security session hours passcode password email revoke rbac admin roles team',
     icon: Lock,
   },
   {
-    id: 'history',
-    label: 'History & Reset',
-    description: 'Audit trail of settings changes and safe reset-to-defaults tools',
-    keywords: 'history audit reset default backup restore',
-    icon: History,
+    id: 'database_backup',
+    label: '18. Database & Backup Settings',
+    description: 'JSON database snapshot export/restore, factory default reset & config change history',
+    keywords: 'database backup export restore json snapshot reset history',
+    icon: Database,
+  },
+  {
+    id: 'activity_logs',
+    label: '19. Activity Logs',
+    description: 'Real-time audit trail of admin, seller, order, payment & security actions',
+    keywords: 'activity audit logs security trail actor action details',
+    icon: Activity,
+  },
+  {
+    id: 'system_health',
+    label: '20. System Health',
+    description: 'Live database latency, migration status, storage mode, runtime & diagnostics',
+    keywords: 'system health status postgres database latency migration storage gemini runtime',
+    icon: Server,
   },
 ];
 
@@ -175,65 +282,55 @@ const SECTION_KEYS: Record<SettingsSectionId, Array<keyof SiteSettings>> = {
     'site_name',
     'site_tagline',
     'site_description',
-    'site_logo_url',
-    'site_favicon_url',
-    'site_domain',
     'currency_code',
     'currency_symbol',
     'default_language',
     'timezone',
     'maintenance_mode',
     'maintenance_message',
+    'announcements',
+    'promo_banner_text',
   ],
-  appearance: [
+  branding: [
     'theme_mode',
     'primary_color',
     'secondary_color',
     'accent_color',
     'bg_color',
     'font_family',
+    'header_config',
+    'footer_config',
+  ],
+  logo_favicon: ['site_logo_url', 'site_favicon_url'],
+  seo: ['seo_meta_title', 'seo_meta_description', 'seo_keywords', 'seo_og_image_url', 'seo_robots_index'],
+  domain_canonical: ['site_domain', 'canonical_base_url'],
+  homepage: [
     'hero_deal_product_slug',
     'hero_cta_primary_label',
     'hero_cta_secondary_label',
     'hero_show_featured_deal',
     'homepage_sections',
     'nav_links',
-    'header_config',
-    'footer_config',
   ],
-  payments: ['bkash_merchant_number'],
-  delivery: ['return_shipping_policy'],
-  contact_support: [
-    'support_phone',
-    'support_email',
-    'whatsapp_number',
-    'facebook_page',
-    'messenger_link',
-    'telegram_link',
-    'instagram_link',
-    'youtube_link',
-    'site_address',
-    'business_hours',
-    'live_support_enabled',
-    'contact_page_intro',
-    'support_categories',
+  products: [
+    'seller_product_upload_enabled',
+    'product_require_admin_approval',
+    'product_max_images',
+    'product_low_stock_threshold',
   ],
+  categories: [],
   sellers: [
     'seller_registration_enabled',
     'seller_auto_approve',
     'seller_require_verification_badge',
-    'platform_commission_rate',
     'seller_min_withdrawal',
     'seller_max_products',
     'seller_payout_rules',
     'seller_store_policy',
     'seller_terms',
   ],
-  products_orders: [
-    'seller_product_upload_enabled',
-    'product_require_admin_approval',
-    'product_max_images',
-    'product_low_stock_threshold',
+  commissions: ['platform_commission_rate', 'commission_calculation_mode'],
+  orders: [
     'order_allow_customer_cancel',
     'order_min_amount',
     'order_max_amount',
@@ -243,7 +340,40 @@ const SECTION_KEYS: Record<SettingsSectionId, Array<keyof SiteSettings>> = {
     'invoice_footer_note',
     'invoice_show_tax',
   ],
-  marketing: ['announcements', 'free_shipping_promo_enabled', 'free_shipping_promo_min', 'promo_banner_text'],
+  payments: ['bkash_merchant_number', 'payment_receipt_upload_enabled'],
+  delivery: ['return_shipping_policy', 'free_shipping_promo_enabled', 'free_shipping_promo_min'],
+  customers: [
+    'allow_customer_registration',
+    'allow_guest_checkout',
+    'loyalty_enabled',
+    'loyalty_points_per_100_bdt',
+    'loyalty_point_value_bdt',
+    'loyalty_max_redeem_percent',
+    'referral_bonus_points',
+  ],
+  ai_support: [
+    'ai_assistant_enabled',
+    'ai_text_enabled',
+    'ai_voice_enabled',
+    'ai_default_language',
+    'ai_reasoning_mode',
+    'ai_cache_enabled',
+    'ai_voice_auto_read_default',
+    'ai_response_tone',
+    'ai_auto_escalate_disputes',
+    'ai_welcome_message_en',
+    'ai_welcome_message_bn',
+    'support_phone',
+    'support_email',
+    'whatsapp_number',
+    'facebook_page',
+    'messenger_link',
+    'telegram_link',
+    'site_address',
+    'business_hours',
+    'live_support_enabled',
+    'contact_page_intro',
+  ],
   notifications: [
     'notify_new_order',
     'notify_new_seller',
@@ -254,8 +384,10 @@ const SECTION_KEYS: Record<SettingsSectionId, Array<keyof SiteSettings>> = {
     'external_email_enabled',
     'external_sms_enabled',
   ],
-  security: ['admin_session_hours', 'admin_require_confirm_critical', 'allow_guest_checkout', 'allow_customer_registration'],
-  history: [],
+  security: ['admin_session_hours', 'admin_require_confirm_critical'],
+  database_backup: [],
+  activity_logs: [],
+  system_health: [],
 };
 
 export function AdminSettingsCenter({
@@ -268,6 +400,10 @@ export function AdminSettingsCenter({
   campaigns,
   settingsHistory,
   admins,
+  categories = [],
+  activityLogs = [],
+  sysHealth,
+  onReloadHealth,
   onReload,
   onRefreshBootstrap,
   onUserUpdated,
@@ -349,6 +485,20 @@ export function AdminSettingsCenter({
   const [showNewPasscodeVal, setShowNewPasscodeVal] = useState(false);
   const [secPasscodeBusy, setSecPasscodeBusy] = useState(false);
   const [revokeBusy, setRevokeBusy] = useState(false);
+
+  // Category Management module state
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatDesc, setNewCatDesc] = useState('');
+  const [newCatParentId, setNewCatParentId] = useState('');
+  const [editingCatId, setEditingCatId] = useState<number | null>(null);
+  const [editCatName, setEditCatName] = useState('');
+  const [editCatDesc, setEditCatDesc] = useState('');
+  const [editCatSortOrder, setEditCatSortOrder] = useState('0');
+  const [catBusy, setCatBusy] = useState(false);
+
+  // Activity Logs filter state
+  const [logSearch, setLogSearch] = useState('');
+  const [logRoleFilter, setLogRoleFilter] = useState<'all' | 'admin' | 'seller' | 'customer' | 'system'>('all');
 
   useEffect(() => {
     setDraft({ ...settings });
@@ -781,7 +931,7 @@ export function AdminSettingsCenter({
             )}
           </div>
 
-          {/* 1. GENERAL WEBSITE */}
+          {/* 1. GENERAL SETTINGS */}
           {activeSection === 'general' && (
             <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -802,62 +952,12 @@ export function AdminSettingsCenter({
                   />
                 </div>
                 <div className="md:col-span-2">
-                  <label className="block text-xs font-semibold text-[#344054] mb-1">Website Description (Meta & SEO)</label>
+                  <label className="block text-xs font-semibold text-[#344054] mb-1">Storefront Overview Copy</label>
                   <textarea
                     rows={2}
                     value={String(draft.site_description || '')}
                     onChange={(e) => setField('site_description', e.target.value)}
                     className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#344054] mb-1">Website Logo URL or Upload</label>
-                  <div className="flex gap-2">
-                    <input
-                      value={String(draft.site_logo_url || '')}
-                      onChange={(e) => setField('site_logo_url', e.target.value)}
-                      placeholder="/uploads/... or https://... (blank = NEXORA wordmark)"
-                      className="flex-1 px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
-                    />
-                    <label className="px-3 py-2 rounded-lg border border-[#E4E7EC] bg-[#F8FAFC] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:border-[#1746A2] shrink-0">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{uploadingAsset === 'logo' ? '...' : 'Upload'}</span>
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        className="hidden"
-                        onChange={(e) => handleAssetUpload(e.target.files?.[0], 'logo')}
-                      />
-                    </label>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#344054] mb-1">Favicon URL or Upload</label>
-                  <div className="flex gap-2">
-                    <input
-                      value={String(draft.site_favicon_url || '')}
-                      onChange={(e) => setField('site_favicon_url', e.target.value)}
-                      placeholder="/favicon.ico or /uploads/..."
-                      className="flex-1 px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
-                    />
-                    <label className="px-3 py-2 rounded-lg border border-[#E4E7EC] bg-[#F8FAFC] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:border-[#1746A2] shrink-0">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{uploadingAsset === 'favicon' ? '...' : 'Upload'}</span>
-                      <input
-                        type="file"
-                        accept="image/png,image/x-icon,image/jpeg,image/webp"
-                        className="hidden"
-                        onChange={(e) => handleAssetUpload(e.target.files?.[0], 'favicon')}
-                      />
-                    </label>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#344054] mb-1">Website Domain</label>
-                  <input
-                    value={String(draft.site_domain || '')}
-                    onChange={(e) => setField('site_domain', e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs font-mono"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-3">
@@ -878,27 +978,47 @@ export function AdminSettingsCenter({
                     />
                   </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#344054] mb-1">Default Storefront Language</label>
-                  <select
-                    value={draft.default_language || 'en'}
-                    onChange={(e) => setField('default_language', e.target.value as 'en' | 'bn')}
-                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs bg-white"
-                  >
-                    <option value="en">English (International)</option>
-                    <option value="bn">বাংলা / Bangla + English</option>
-                  </select>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#344054] mb-1">Default Storefront Language</label>
+                    <select
+                      value={draft.default_language || 'en'}
+                      onChange={(e) => setField('default_language', e.target.value as 'en' | 'bn')}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs bg-white"
+                    >
+                      <option value="en">English (International)</option>
+                      <option value="bn">বাংলা / Bangla + English</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#344054] mb-1">Timezone</label>
+                    <select
+                      value={String(draft.timezone || 'Asia/Dhaka')}
+                      onChange={(e) => setField('timezone', e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs bg-white"
+                    >
+                      <option value="Asia/Dhaka">Asia/Dhaka (BST, UTC+6)</option>
+                      <option value="UTC">UTC</option>
+                    </select>
+                  </div>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-[#344054] mb-1">Timezone</label>
-                  <select
-                    value={String(draft.timezone || 'Asia/Dhaka')}
-                    onChange={(e) => setField('timezone', e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs bg-white"
-                  >
-                    <option value="Asia/Dhaka">Asia/Dhaka (BST, UTC+6)</option>
-                    <option value="UTC">UTC</option>
-                  </select>
+                  <label className="block text-xs font-semibold text-[#344054] mb-1">Homepage Promo Strip Text</label>
+                  <input
+                    value={String(draft.promo_banner_text || '')}
+                    onChange={(e) => setField('promo_banner_text', e.target.value)}
+                    placeholder="e.g. Eid Super Sale Live Nationwide"
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#344054] mb-1">Top Announcement Ticker (one per line)</label>
+                  <textarea
+                    rows={2}
+                    value={(draft.announcements || []).join('\n')}
+                    onChange={(e) => setField('announcements', e.target.value.split('\n'))}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                  />
                 </div>
               </div>
 
@@ -930,11 +1050,11 @@ export function AdminSettingsCenter({
             </div>
           )}
 
-          {/* 2. APPEARANCE & LAYOUT */}
-          {activeSection === 'appearance' && (
+          {/* 2. WEBSITE BRANDING */}
+          {activeSection === 'branding' && (
             <div className="space-y-5">
               <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-[#344054] mb-1">Theme Mode</label>
                     <select
@@ -958,25 +1078,16 @@ export function AdminSettingsCenter({
                       <option value="DM Sans">DM Sans + Noto Sans Bengali</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#344054] mb-1">Deal of the Day Product Slug</label>
-                    <input
-                      value={String(draft.hero_deal_product_slug || '')}
-                      onChange={(e) => setField('hero_deal_product_slug', e.target.value)}
-                      placeholder="auto-pick highest discount if empty"
-                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs font-mono"
-                    />
-                  </div>
                 </div>
 
                 {/* Color Palette Controls */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   {(
                     [
-                      ['primary_color', 'Primary Brand Color', '#1746A2'],
-                      ['secondary_color', 'Secondary Electric Blue', '#2563EB'],
+                      ['primary_color', 'Primary Brand Color', '#0755E9'],
+                      ['secondary_color', 'Secondary Navy Blue', '#071B42'],
                       ['accent_color', 'Accent / Promo Orange', '#F97316'],
-                      ['bg_color', 'Light Canvas Background', '#F7F8FA'],
+                      ['bg_color', 'Light Canvas Background', '#F7F9FD'],
                     ] as const
                   ).map(([key, label, def]) => (
                     <div key={key} className="p-3 rounded-xl border border-[#E4E7EC] bg-[#F8FAFC]">
@@ -998,98 +1109,376 @@ export function AdminSettingsCenter({
                   ))}
                 </div>
 
-                {/* Hero CTAs */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-[#E4E7EC]">
+                <div className="pt-2 border-t border-[#E4E7EC] space-y-4">
+                  <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Header &amp; Footer Branding Controls</h4>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    {[
+                      ['show_announcements', 'Announcement Bar'],
+                      ['show_category_bar', 'Category Strip'],
+                      ['show_seller_cta', 'Become a Seller Button'],
+                      ['sticky_header', 'Sticky Top Header'],
+                    ].map(([k, lbl]) => (
+                      <label key={k} className="flex items-center gap-2 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E4E7EC] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(headerCfg[k as keyof HeaderConfig])}
+                          onChange={(e) => setField('header_config', { ...headerCfg, [k]: e.target.checked })}
+                          className="accent-[#1746A2]"
+                        />
+                        <span>{lbl}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#344054] mb-1">Footer Brand Summary</label>
+                      <textarea
+                        rows={2}
+                        value={footerCfg.about_text}
+                        onChange={(e) => setField('footer_config', { ...footerCfg, about_text: e.target.value })}
+                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                      />
+                    </div>
+                    <div className="space-y-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#344054] mb-1">Copyright Line</label>
+                        <input
+                          value={footerCfg.copyright_text}
+                          onChange={(e) => setField('footer_config', { ...footerCfg, copyright_text: e.target.value })}
+                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                        />
+                      </div>
+                      <div className="flex gap-4 text-xs">
+                        <label className="inline-flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={footerCfg.show_social_links !== false}
+                            onChange={(e) => setField('footer_config', { ...footerCfg, show_social_links: e.target.checked })}
+                            className="accent-[#1746A2]"
+                          />
+                          <span>Show Social Links</span>
+                        </label>
+                        <label className="inline-flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={footerCfg.show_payment_badges !== false}
+                            onChange={(e) => setField('footer_config', { ...footerCfg, show_payment_badges: e.target.checked })}
+                            className="accent-[#1746A2]"
+                          />
+                          <span>Show Payment Badges</span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 3. LOGO & FAVICON */}
+          {activeSection === 'logo_favicon' && (
+            <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5 text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <p className="font-bold text-[#0B1F3A]">Marketplace Header Logo</p>
+                    {draft.site_logo_url && (
+                      <button
+                        type="button"
+                        onClick={() => setField('site_logo_url', '')}
+                        className="text-rose-600 hover:underline cursor-pointer"
+                      >
+                        Reset to Wordmark
+                      </button>
+                    )}
+                  </div>
+                  <div className="h-20 rounded-xl bg-white border border-[#E4E7EC] flex items-center justify-center p-3">
+                    {draft.site_logo_url ? (
+                      <img src={String(draft.site_logo_url)} alt="Site Logo Preview" className="max-h-14 object-contain" />
+                    ) : (
+                      <span style={{ color: String(draft.primary_color || '#0755E9') }} className="font-display font-extrabold text-2xl tracking-tight">
+                        {draft.site_name || 'NEXORA'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      value={String(draft.site_logo_url || '')}
+                      onChange={(e) => setField('site_logo_url', e.target.value)}
+                      placeholder="/uploads/... or https://... (blank = NEXORA wordmark)"
+                      className="flex-1 px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white"
+                    />
+                    <label className="px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:border-[#1746A2] shrink-0">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingAsset === 'logo' ? '...' : 'Upload'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="hidden"
+                        onChange={(e) => handleAssetUpload(e.target.files?.[0], 'logo')}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <p className="font-bold text-[#0B1F3A]">Browser Favicon Icon</p>
+                    <button
+                      type="button"
+                      onClick={() => setField('site_favicon_url', '/favicon.ico')}
+                      className="text-[#1746A2] hover:underline cursor-pointer"
+                    >
+                      Use Default /favicon.ico
+                    </button>
+                  </div>
+                  <div className="h-20 rounded-xl bg-white border border-[#E4E7EC] flex items-center justify-center gap-3 p-3">
+                    <img
+                      src={String(draft.site_favicon_url || '/favicon.ico')}
+                      alt="Favicon Preview"
+                      className="w-10 h-10 rounded-lg border border-[#E4E7EC] object-contain p-1"
+                    />
+                    <div className="text-left">
+                      <p className="font-semibold text-[#0B1F3A]">{draft.seo_meta_title || `${draft.site_name || 'NEXORA'} – Storefront`}</p>
+                      <p className="text-[11px] text-[#667085] font-mono">{draft.site_favicon_url || '/favicon.ico'}</p>
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      value={String(draft.site_favicon_url || '')}
+                      onChange={(e) => setField('site_favicon_url', e.target.value)}
+                      placeholder="/favicon.ico or /uploads/..."
+                      className="flex-1 px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white"
+                    />
+                    <label className="px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:border-[#1746A2] shrink-0">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingAsset === 'favicon' ? '...' : 'Upload'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/x-icon,image/jpeg,image/webp"
+                        className="hidden"
+                        onChange={(e) => handleAssetUpload(e.target.files?.[0], 'favicon')}
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4. SEO & SEARCH ENGINE SETTINGS */}
+          {activeSection === 'seo' && (
+            <div className="space-y-5 text-xs">
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="md:col-span-2">
+                    <label className="block font-semibold text-[#344054] mb-1">Homepage Meta Title (leave empty for NEXORA default)</label>
+                    <input
+                      value={String(draft.seo_meta_title || '')}
+                      onChange={(e) => setField('seo_meta_title', e.target.value)}
+                      placeholder="NEXORA – Bangladesh Multi-Vendor Marketplace"
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block font-semibold text-[#344054] mb-1">Homepage Meta Description (up to 165 chars recommended)</label>
+                    <textarea
+                      rows={2}
+                      value={String(draft.seo_meta_description || '')}
+                      onChange={(e) => setField('seo_meta_description', e.target.value)}
+                      placeholder="Shop verified electronics, fashion, and lifestyle products in Bangladesh with NEXORA..."
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]"
+                    />
+                  </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#344054] mb-1">Hero Primary CTA Text</label>
+                    <label className="block font-semibold text-[#344054] mb-1">Meta Keywords</label>
+                    <input
+                      value={String(draft.seo_keywords || '')}
+                      onChange={(e) => setField('seo_keywords', e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#344054] mb-1">Default OpenGraph Social Share Image URL</label>
+                    <input
+                      value={String(draft.seo_og_image_url || '')}
+                      onChange={(e) => setField('seo_og_image_url', e.target.value)}
+                      placeholder="/nexora-icon-512.png or https://..."
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] cursor-pointer">
+                  <div>
+                    <p className="font-bold text-[#0B1F3A]">Allow Search Engine Indexing (robots: index, follow)</p>
+                    <p className="text-[11px] text-[#667085]">
+                      Turn off only when staging/privatizing the entire storefront; private routes (/admin, /seller, /checkout) are always noindex.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draft.seo_robots_index !== false}
+                    onChange={(e) => setField('seo_robots_index', e.target.checked)}
+                    className="w-4 h-4 accent-[#1746A2]"
+                  />
+                </label>
+
+                <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] space-y-1">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#667085]">Google SERP Preview</p>
+                  <p className="text-[11px] text-emerald-700 font-mono">
+                    {(String(draft.canonical_base_url || '').trim() || `https://${draft.site_domain || 'nexora-multi-vendor-marketplace-1-1.vercel.app'}`).replace(/\/+$/, '')}/
+                  </p>
+                  <p className="text-sm font-bold text-[#1746A2]">
+                    {String(draft.seo_meta_title || '').trim() || `${draft.site_name || 'NEXORA'} – Bangladesh Multi-Vendor Marketplace`}
+                  </p>
+                  <p className="text-xs text-[#475467]">
+                    {String(draft.seo_meta_description || '').trim() ||
+                      'Shop verified electronics, fashion, and lifestyle products in Bangladesh with NEXORA. Discover trusted sellers, competitive prices, and convenient payment options.'}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 5. DOMAIN & CANONICAL SETTINGS */}
+          {activeSection === 'domain_canonical' && (
+            <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4 text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Primary Display Domain</label>
+                  <input
+                    value={String(draft.site_domain || '')}
+                    onChange={(e) => setField('site_domain', e.target.value)}
+                    placeholder="nexora-multi-vendor-marketplace-1-1.vercel.app"
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Canonical Base URL (HTTPS custom domain override, optional)</label>
+                  <input
+                    value={String(draft.canonical_base_url || '')}
+                    onChange={(e) => setField('canonical_base_url', e.target.value)}
+                    placeholder="https://nexora-multi-vendor-marketplace-1-1.vercel.app"
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] font-mono"
+                  />
+                </div>
+              </div>
+              <div className="p-4 rounded-xl bg-[#EFF6FF] border border-[#1746A2]/20 space-y-2 text-[#0B1F3A]">
+                <p className="font-bold">Live Crawler Endpoints &amp; Domain Protection</p>
+                <p className="text-[#475467]">
+                  Localhost, preview branches, and HTTP origins are automatically rejected to prevent canonical URL poisoning.
+                </p>
+                <div className="flex flex-wrap gap-3 pt-1">
+                  <a href="/sitemap.xml" target="_blank" rel="noopener noreferrer" className="px-3 py-1.5 rounded-lg bg-white border border-[#DCE5F5] text-[#1746A2] font-semibold hover:underline">
+                    Inspect /sitemap.xml
+                  </a>
+                  <a href="/robots.txt" target="_blank" rel="noopener noreferrer" className="px-3 py-1.5 rounded-lg bg-white border border-[#DCE5F5] text-[#1746A2] font-semibold hover:underline">
+                    Inspect /robots.txt
+                  </a>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 6. HOMEPAGE MANAGEMENT */}
+          {activeSection === 'homepage' && (
+            <div className="space-y-5 text-xs">
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div>
+                    <label className="block font-semibold text-[#344054] mb-1">Deal of the Day Product Slug</label>
+                    <input
+                      value={String(draft.hero_deal_product_slug || '')}
+                      onChange={(e) => setField('hero_deal_product_slug', e.target.value)}
+                      placeholder="auto-pick highest discount if empty"
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#344054] mb-1">Hero Primary CTA Text</label>
                     <input
                       value={String(draft.hero_cta_primary_label || 'Shop Now')}
                       onChange={(e) => setField('hero_cta_primary_label', e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#344054] mb-1">Hero Secondary CTA Text</label>
+                    <label className="block font-semibold text-[#344054] mb-1">Hero Secondary CTA Text</label>
                     <input
                       value={String(draft.hero_cta_secondary_label || 'Explore Categories')}
                       onChange={(e) => setField('hero_cta_secondary_label', e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]"
                     />
                   </div>
-                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] text-xs font-semibold cursor-pointer self-end">
+                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer self-end">
                     <input
                       type="checkbox"
                       checked={draft.hero_show_featured_deal !== false}
                       onChange={(e) => setField('hero_show_featured_deal', e.target.checked)}
                       className="accent-[#1746A2]"
                     />
-                    <span>Show "Deals Hot of the Day" Box</span>
+                    <span>Show Deals Box</span>
                   </label>
                 </div>
+
+                {onJumpTab && (
+                  <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E4E7EC]">
+                    <button type="button" onClick={() => onJumpTab('banners')} className="px-3 py-1.5 rounded-lg border border-[#E4E7EC] text-[#1746A2] font-semibold cursor-pointer">
+                      Manage Hero Banners
+                    </button>
+                    <button type="button" onClick={() => onJumpTab('coupons')} className="px-3 py-1.5 rounded-lg border border-[#E4E7EC] text-[#1746A2] font-semibold cursor-pointer">
+                      Manage Discount Coupons
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {/* Homepage Sections Reorder & Toggle */}
-              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-3">
-                <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Homepage Sections Order & Visibility</h4>
-                <div className="space-y-2">
-                  {homepageSections.map((sec, idx) => (
-                    <div
-                      key={sec.key}
-                      className="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] flex flex-wrap items-center justify-between gap-3 text-xs"
-                    >
-                      <label className="flex items-center gap-2.5 font-semibold text-[#101828] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={sec.enabled}
-                          onChange={(e) => {
-                            const next = [...homepageSections];
-                            next[idx] = { ...sec, enabled: e.target.checked };
-                            setField('homepage_sections', next);
-                          }}
-                          className="accent-[#1746A2]"
-                        />
-                        <input
-                          value={sec.label}
-                          onChange={(e) => {
-                            const next = [...homepageSections];
-                            next[idx] = { ...sec, label: e.target.value };
-                            setField('homepage_sections', next);
-                          }}
-                          className="px-2 py-1 rounded border border-[#E4E7EC] bg-white text-xs font-semibold"
-                        />
-                      </label>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => moveHomepageSection(idx, -1)}
-                          disabled={idx === 0}
-                          className="p-1.5 rounded border border-[#E4E7EC] bg-white disabled:opacity-40 cursor-pointer"
-                          title="Move Up"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => moveHomepageSection(idx, 1)}
-                          disabled={idx === homepageSections.length - 1}
-                          className="p-1.5 rounded border border-[#E4E7EC] bg-white disabled:opacity-40 cursor-pointer"
-                          title="Move Down"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Navigation Menu & Header / Footer */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-3">
+                  <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Homepage Sections Order &amp; Visibility</h4>
+                  <div className="space-y-2">
+                    {homepageSections.map((sec, idx) => (
+                      <div key={sec.key} className="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-2 font-semibold text-[#101828] cursor-pointer flex-1 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={sec.enabled}
+                            onChange={(e) => {
+                              const next = [...homepageSections];
+                              next[idx] = { ...sec, enabled: e.target.checked };
+                              setField('homepage_sections', next);
+                            }}
+                            className="accent-[#1746A2]"
+                          />
+                          <input
+                            value={sec.label}
+                            onChange={(e) => {
+                              const next = [...homepageSections];
+                              next[idx] = { ...sec, label: e.target.value };
+                              setField('homepage_sections', next);
+                            }}
+                            className="w-full px-2 py-1 rounded border border-[#E4E7EC] bg-white font-semibold"
+                          />
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <button type="button" onClick={() => moveHomepageSection(idx, -1)} disabled={idx === 0} className="p-1.5 rounded border border-[#E4E7EC] bg-white disabled:opacity-40 cursor-pointer">
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button type="button" onClick={() => moveHomepageSection(idx, 1)} disabled={idx === homepageSections.length - 1} className="p-1.5 rounded border border-[#E4E7EC] bg-white disabled:opacity-40 cursor-pointer">
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-3">
                   <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Header Navigation Links</h4>
                   <div className="space-y-2">
                     {navLinks.map((lnk, idx) => (
-                      <div key={lnk.id} className="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] flex items-center justify-between gap-2 text-xs">
+                      <div key={lnk.id} className="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] flex items-center justify-between gap-2">
                         <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
                           <input
                             type="checkbox"
@@ -1108,24 +1497,14 @@ export function AdminSettingsCenter({
                               next[idx] = { ...lnk, label: e.target.value };
                               setField('nav_links', next);
                             }}
-                            className="w-full px-2 py-1 rounded border border-[#E4E7EC] bg-white text-xs font-medium"
+                            className="w-full px-2 py-1 rounded border border-[#E4E7EC] bg-white font-medium"
                           />
                         </label>
                         <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => moveNavLink(idx, -1)}
-                            disabled={idx === 0}
-                            className="p-1 rounded border border-[#E4E7EC] bg-white disabled:opacity-40 cursor-pointer"
-                          >
+                          <button type="button" onClick={() => moveNavLink(idx, -1)} disabled={idx === 0} className="p-1 rounded border border-[#E4E7EC] bg-white disabled:opacity-40 cursor-pointer">
                             <ArrowUp className="w-3 h-3" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => moveNavLink(idx, 1)}
-                            disabled={idx === navLinks.length - 1}
-                            className="p-1 rounded border border-[#E4E7EC] bg-white disabled:opacity-40 cursor-pointer"
-                          >
+                          <button type="button" onClick={() => moveNavLink(idx, 1)} disabled={idx === navLinks.length - 1} className="p-1 rounded border border-[#E4E7EC] bg-white disabled:opacity-40 cursor-pointer">
                             <ArrowDown className="w-3 h-3" />
                           </button>
                         </div>
@@ -1133,45 +1512,312 @@ export function AdminSettingsCenter({
                     ))}
                   </div>
                 </div>
+              </div>
 
-                <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-4">
-                  <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Header & Footer Visibility</h4>
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    {[
-                      ['show_announcements', 'Announcement Bar'],
-                      ['show_category_bar', 'Category Strip'],
-                      ['show_seller_cta', 'Become a Seller Button'],
-                      ['sticky_header', 'Sticky Top Header'],
-                    ].map(([k, lbl]) => (
-                      <label key={k} className="flex items-center gap-2 p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E4E7EC] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(headerCfg[k as keyof HeaderConfig])}
-                          onChange={(e) => setField('header_config', { ...headerCfg, [k]: e.target.checked })}
-                          className="accent-[#1746A2]"
-                        />
-                        <span>{lbl}</span>
-                      </label>
+              {/* Scheduled Campaigns CRUD */}
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-4">
+                <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Scheduled Flash Sale &amp; Promotional Campaigns</h4>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    try {
+                      await apiFetch('/admin/campaigns', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          title: campTitle,
+                          subtitle: campSubtitle,
+                          badgeText: campBadge,
+                          discountLabel: campDiscount,
+                          targetFlag: campFlag,
+                          startAt: campStart,
+                          endAt: campEnd,
+                        }),
+                      });
+                      setCampTitle('');
+                      setCampSubtitle('');
+                      onNotify('Campaign created.');
+                      await onReload(true);
+                      onRefreshBootstrap();
+                    } catch (err) {
+                      onNotify(err instanceof Error ? err.message : 'Unable to create campaign.');
+                    }
+                  }}
+                  className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
+                >
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold mb-1">Campaign Title *</label>
+                    <input required value={campTitle} onChange={(e) => setCampTitle(e.target.value)} placeholder="Winter Tech Fest" className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold mb-1">Subtitle</label>
+                    <input value={campSubtitle} onChange={(e) => setCampSubtitle(e.target.value)} placeholder="Verified gadgets & lifestyle deals" className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Discount Label</label>
+                    <input value={campDiscount} onChange={(e) => setCampDiscount(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Target Flag</label>
+                    <select value={campFlag} onChange={(e) => setCampFlag(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white">
+                      <option value="flash">Flash Sale</option>
+                      <option value="special">Special Offers</option>
+                      <option value="featured">Featured</option>
+                      <option value="new">New Arrivals</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold mb-1">Start Date/Time</label>
+                    <input type="datetime-local" value={campStart} onChange={(e) => setCampStart(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold mb-1">End Date/Time</label>
+                    <input type="datetime-local" value={campEnd} onChange={(e) => setCampEnd(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <button type="submit" className="sm:col-span-2 py-2 px-4 rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer">
+                    + Launch Campaign
+                  </button>
+                </form>
+
+                <div className="space-y-2">
+                  {campaigns.map((cp) => (
+                    <div key={cp.id} className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-bold text-[#0B1F3A]">{cp.title} · <span className="text-[#1746A2]">{cp.discount_label}</span></p>
+                        <p className="text-[#667085]">{cp.subtitle || `Targets ${cp.target_flag} catalog`}</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch(`/admin/campaigns/${cp.id}`, {
+                              method: 'PUT',
+                              body: JSON.stringify({ isActive: cp.is_active === 0 }),
+                            });
+                            await onReload(true);
+                            onRefreshBootstrap();
+                          }}
+                          className="px-3 py-1 rounded border border-[#E4E7EC] bg-white font-semibold cursor-pointer"
+                        >
+                          {cp.is_active ? 'Active' : 'Paused'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch(`/admin/campaigns/${cp.id}`, { method: 'DELETE' });
+                            onNotify('Campaign deleted.');
+                            await onReload(true);
+                            onRefreshBootstrap();
+                          }}
+                          className="text-red-600 hover:underline cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 7. PRODUCT SETTINGS */}
+          {activeSection === 'products' && (
+            <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex items-center gap-2.5 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.seller_product_upload_enabled !== false}
+                    onChange={(e) => setField('seller_product_upload_enabled', e.target.checked)}
+                    className="accent-[#1746A2]"
+                  />
+                  <span>Allow Authorized Sellers to Upload Products</span>
+                </label>
+                <label className="flex items-center gap-2.5 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.product_require_admin_approval !== false}
+                    onChange={(e) => setField('product_require_admin_approval', e.target.checked)}
+                    className="accent-[#1746A2]"
+                  />
+                  <span>Require Mandatory Admin Approval Before Publishing</span>
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Max Gallery Images Per Product</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={12}
+                    value={Number(draft.product_max_images ?? 6)}
+                    onChange={(e) => setField('product_max_images', Math.min(12, Math.max(1, Number(e.target.value) || 6)))}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Low Stock Alert Threshold (Units)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={Number(draft.product_low_stock_threshold ?? 5)}
+                    onChange={(e) => setField('product_low_stock_threshold', Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 8. CATEGORY MANAGEMENT */}
+          {activeSection === 'categories' && (
+            <div className="space-y-5 text-xs">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setCatBusy(true);
+                  try {
+                    await apiFetch('/admin/categories', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        name: newCatName.trim(),
+                        description: newCatDesc.trim(),
+                        parentId: newCatParentId ? Number(newCatParentId) : null,
+                      }),
+                    });
+                    setNewCatName('');
+                    setNewCatDesc('');
+                    setNewCatParentId('');
+                    onNotify('Storefront category added.');
+                    await onReload(true);
+                    onRefreshBootstrap();
+                  } catch (err) {
+                    onNotify(err instanceof Error ? err.message : 'Unable to create category.');
+                  } finally {
+                    setCatBusy(false);
+                  }
+                }}
+                className="bg-white border border-[#E4E7EC] rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
+              >
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold mb-1">Category Name *</label>
+                  <input required value={newCatName} onChange={(e) => setNewCatName(e.target.value)} placeholder="e.g. Smart Home Devices" className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold mb-1">Description</label>
+                  <input value={newCatDesc} onChange={(e) => setNewCatDesc(e.target.value)} placeholder="SEO & catalog description" className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                </div>
+                <div>
+                  <label className="block font-semibold mb-1">Parent Category</label>
+                  <select value={newCatParentId} onChange={(e) => setNewCatParentId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white">
+                    <option value="">Top Level</option>
+                    {categories.filter((c) => !c.parent_id).map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <button type="submit" disabled={catBusy} className="py-2 px-3 rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer disabled:opacity-50">
+                  + Add Category
+                </button>
+              </form>
+
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-2.5">
+                <p className="font-bold text-[#0B1F3A]">Marketplace Categories ({categories.length})</p>
+                {categories.length === 0 ? (
+                  <p className="text-[#667085] py-4">No categories available.</p>
+                ) : (
+                  <div className="divide-y divide-[#E4E7EC]">
+                    {categories.map((c) => (
+                      <div key={c.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                        {editingCatId === c.id ? (
+                          <div className="flex-1 flex flex-wrap items-center gap-2">
+                            <input value={editCatName} onChange={(e) => setEditCatName(e.target.value)} className="px-2.5 py-1.5 rounded border border-[#E4E7EC] font-semibold" />
+                            <input value={editCatDesc} onChange={(e) => setEditCatDesc(e.target.value)} placeholder="Description" className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded border border-[#E4E7EC]" />
+                            <input type="number" value={editCatSortOrder} onChange={(e) => setEditCatSortOrder(e.target.value)} className="w-16 px-2 py-1.5 rounded border border-[#E4E7EC]" />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiFetch(`/admin/categories/${c.id}`, {
+                                  method: 'PUT',
+                                  body: JSON.stringify({
+                                    name: editCatName.trim(),
+                                    description: editCatDesc.trim(),
+                                    sortOrder: Number(editCatSortOrder) || 0,
+                                  }),
+                                });
+                                setEditingCatId(null);
+                                onNotify('Category updated.');
+                                await onReload(true);
+                                onRefreshBootstrap();
+                              }}
+                              className="px-3 py-1.5 rounded bg-[#1746A2] text-white font-semibold cursor-pointer"
+                            >
+                              Save
+                            </button>
+                            <button type="button" onClick={() => setEditingCatId(null)} className="px-2.5 py-1.5 rounded border border-[#E4E7EC] cursor-pointer">
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="min-w-0">
+                              <p className="font-bold text-[#0B1F3A]">
+                                {c.name} <span className="font-mono font-normal text-[#667085]">/{c.slug}</span>
+                              </p>
+                              <p className="text-[#667085] truncate">{c.description || 'No description'} · Sort #{c.sort_order}</p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await apiFetch(`/admin/categories/${c.id}`, {
+                                    method: 'PUT',
+                                    body: JSON.stringify({ isVisible: c.is_visible === 0 }),
+                                  });
+                                  await onReload(true);
+                                  onRefreshBootstrap();
+                                }}
+                                className={`px-2.5 py-1 rounded border font-semibold cursor-pointer ${
+                                  c.is_visible !== 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-slate-50 border-slate-200 text-slate-500'
+                                }`}
+                              >
+                                {c.is_visible !== 0 ? 'Visible' : 'Hidden'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingCatId(c.id);
+                                  setEditCatName(c.name);
+                                  setEditCatDesc(c.description || '');
+                                  setEditCatSortOrder(String(c.sort_order ?? 0));
+                                }}
+                                className="px-2.5 py-1 rounded border border-[#E4E7EC] text-[#1746A2] font-semibold cursor-pointer"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await apiFetch(`/admin/categories/${c.id}`, { method: 'DELETE' });
+                                    onNotify(`Category "${c.name}" deleted.`);
+                                    await onReload(true);
+                                    onRefreshBootstrap();
+                                  } catch (err) {
+                                    onNotify(err instanceof Error ? err.message : 'Cannot delete category with assigned products.');
+                                  }
+                                }}
+                                className="text-red-600 hover:underline cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
                     ))}
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#344054] mb-1">Footer Brand Summary</label>
-                    <textarea
-                      rows={2}
-                      value={footerCfg.about_text}
-                      onChange={(e) => setField('footer_config', { ...footerCfg, about_text: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#344054] mb-1">Copyright Line</label>
-                    <input
-                      value={footerCfg.copyright_text}
-                      onChange={(e) => setField('footer_config', { ...footerCfg, copyright_text: e.target.value })}
-                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
-                    />
-                  </div>
-                </div>
+                )}
               </div>
             </div>
           )}
@@ -1452,17 +2098,40 @@ export function AdminSettingsCenter({
             </div>
           )}
 
-          {/* 4. DELIVERY & TRACKING */}
+          {/* 13. DELIVERY SETTINGS */}
           {activeSection === 'delivery' && (
             <div className="space-y-5">
-              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-3">
-                <label className="block text-xs font-semibold text-[#344054]">Global Return & Shipping Policy</label>
-                <textarea
-                  rows={2}
-                  value={String(draft.return_shipping_policy || '')}
-                  onChange={(e) => setField('return_shipping_policy', e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
-                />
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-4 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.free_shipping_promo_enabled)}
+                      onChange={(e) => setField('free_shipping_promo_enabled', e.target.checked)}
+                      className="accent-[#1746A2]"
+                    />
+                    <span>Global Free Shipping Promo</span>
+                  </label>
+                  <div>
+                    <label className="block font-semibold text-[#344054] mb-1">Global Free Shipping Minimum Subtotal (৳)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={Number(draft.free_shipping_promo_min ?? 3000)}
+                      onChange={(e) => setField('free_shipping_promo_min', Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#344054] mb-1">Global Return &amp; Shipping Policy</label>
+                  <textarea
+                    rows={2}
+                    value={String(draft.return_shipping_policy || '')}
+                    onChange={(e) => setField('return_shipping_policy', e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] text-xs"
+                  />
+                </div>
               </div>
 
               {/* Add Delivery Zone */}
@@ -1655,10 +2324,125 @@ export function AdminSettingsCenter({
             </div>
           )}
 
-          {/* 5. CONTACT, FAQ & SUPPORT TICKETS */}
-          {activeSection === 'contact_support' && (
-            <div className="space-y-5">
-              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          {/* 14. CUSTOMER ACCOUNT SETTINGS */}
+          {activeSection === 'customers' && (
+            <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="flex items-center gap-2.5 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.allow_customer_registration !== false}
+                    onChange={(e) => setField('allow_customer_registration', e.target.checked)}
+                    className="accent-[#1746A2]"
+                  />
+                  <span>Allow Customer Registration</span>
+                </label>
+                <label className="flex items-center gap-2.5 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.allow_guest_checkout !== false}
+                    onChange={(e) => setField('allow_guest_checkout', e.target.checked)}
+                    className="accent-[#1746A2]"
+                  />
+                  <span>Allow Guest Checkout</span>
+                </label>
+                <label className="flex items-center gap-2.5 p-3.5 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.loyalty_enabled !== false}
+                    onChange={(e) => setField('loyalty_enabled', e.target.checked)}
+                    className="accent-[#1746A2]"
+                  />
+                  <span>Enable Loyalty Rewards Program</span>
+                </label>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Points Earned / ৳100 Spent</label>
+                  <input type="number" min={0} value={Number(draft.loyalty_points_per_100_bdt ?? 2)} onChange={(e) => setField('loyalty_points_per_100_bdt', Math.max(0, Number(e.target.value) || 0))} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">1 Point Value (৳ BDT)</label>
+                  <input type="number" min={0.1} step={0.5} value={Number(draft.loyalty_point_value_bdt ?? 1)} onChange={(e) => setField('loyalty_point_value_bdt', Math.max(0.1, Number(e.target.value) || 1))} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Max Redeemable (% of Order)</label>
+                  <input type="number" min={0} max={100} value={Number(draft.loyalty_max_redeem_percent ?? 25)} onChange={(e) => setField('loyalty_max_redeem_percent', Math.min(100, Math.max(0, Number(e.target.value) || 0)))} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Referral Bonus Points</label>
+                  <input type="number" min={0} value={Number(draft.referral_bonus_points ?? 50)} onChange={(e) => setField('referral_bonus_points', Math.max(0, Number(e.target.value) || 0))} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 15. AI SUPPORT SETTINGS & HELPDESK */}
+          {activeSection === 'ai_support' && (
+            <div className="space-y-5 text-xs">
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4">
+                <h4 className="font-display font-bold text-sm text-[#0B1F3A] flex items-center gap-2">
+                  <Bot className="w-4 h-4 text-[#1746A2]" />
+                  <span>NEXORA AI Assistant Configuration</span>
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {[
+                    ['ai_assistant_enabled', 'Enable Website AI Support Widget'],
+                    ['ai_text_enabled', 'Enable Text Chat & Product Match'],
+                    ['ai_voice_enabled', 'Enable Voice / Bangla TTS Support'],
+                    ['ai_cache_enabled', 'Enable Semantic Response Cache'],
+                    ['ai_voice_auto_read_default', 'Auto-Read Replies by Default'],
+                    ['ai_auto_escalate_disputes', 'Auto-Escalate Order/Payment Disputes'],
+                  ].map(([k, lbl]) => (
+                    <label key={k} className="flex items-center gap-2 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(draft[k as keyof SiteSettings])}
+                        onChange={(e) => setField(k as keyof SiteSettings, e.target.checked as never)}
+                        className="accent-[#1746A2]"
+                      />
+                      <span>{lbl}</span>
+                    </label>
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block font-semibold text-[#344054] mb-1">Default AI Language</label>
+                    <select value={String(draft.ai_default_language || 'en')} onChange={(e) => setField('ai_default_language', e.target.value as 'en' | 'bn')} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white">
+                      <option value="en">English</option>
+                      <option value="bn">বাংলা (Bangla)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#344054] mb-1">AI Reasoning Mode</label>
+                    <select value={String(draft.ai_reasoning_mode || 'advanced')} onChange={(e) => setField('ai_reasoning_mode', e.target.value as 'fast' | 'balanced' | 'advanced')} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white">
+                      <option value="fast">Fast Deterministic</option>
+                      <option value="balanced">Balanced Commerce</option>
+                      <option value="advanced">Advanced Multi-Turn</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#344054] mb-1">Response Tone</label>
+                    <select value={String(draft.ai_response_tone || 'friendly')} onChange={(e) => setField('ai_response_tone', e.target.value as 'friendly' | 'concise' | 'detailed')} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white">
+                      <option value="friendly">Friendly &amp; Helpful</option>
+                      <option value="concise">Short &amp; Direct</option>
+                      <option value="detailed">Detailed &amp; Informative</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block font-semibold text-[#344054] mb-1">English Welcome Message</label>
+                    <textarea rows={2} value={String(draft.ai_welcome_message_en || '')} onChange={(e) => setField('ai_welcome_message_en', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#344054] mb-1">Bangla Welcome Message</label>
+                    <textarea rows={2} value={String(draft.ai_welcome_message_bn || '')} onChange={(e) => setField('ai_welcome_message_bn', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-semibold text-[#344054] mb-1">Support Phone</label>
                   <input value={String(draft.support_phone || '')} onChange={(e) => setField('support_phone', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
@@ -1692,12 +2476,12 @@ export function AdminSettingsCenter({
                   <input value={String(draft.site_address || '')} onChange={(e) => setField('site_address', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
                 </div>
                 <div className="md:col-span-2">
-                  <label className="block font-semibold text-[#344054] mb-1">Contact & Support Page Intro</label>
+                  <label className="block font-semibold text-[#344054] mb-1">Contact &amp; Support Page Intro</label>
                   <textarea rows={2} value={String(draft.contact_page_intro || '')} onChange={(e) => setField('contact_page_intro', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
                 </div>
                 <label className="md:col-span-2 flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] cursor-pointer">
                   <input type="checkbox" checked={draft.live_support_enabled !== false} onChange={(e) => setField('live_support_enabled', e.target.checked)} className="accent-[#1746A2]" />
-                  <span className="font-semibold text-[#0B1F3A]">Enable Customer Support Center & Ticket Submission</span>
+                  <span className="font-semibold text-[#0B1F3A]">Enable Customer Support Center &amp; Ticket Submission</span>
                 </label>
               </div>
 
@@ -1724,7 +2508,7 @@ export function AdminSettingsCenter({
                       onNotify(err instanceof Error ? err.message : 'Unable to add FAQ.');
                     }
                   }}
-                  className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end text-xs"
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
                 >
                   <div className="sm:col-span-3">
                     <label className="block font-semibold mb-1">Category</label>
@@ -1745,7 +2529,7 @@ export function AdminSettingsCenter({
 
                 <div className="divide-y divide-[#E4E7EC]">
                   {faqs.map((f) => (
-                    <div key={f.id} className="py-3 flex items-start justify-between gap-3 text-xs">
+                    <div key={f.id} className="py-3 flex items-start justify-between gap-3">
                       <div>
                         <p className="font-bold text-[#0B1F3A]">[{f.category}] {f.question}</p>
                         <p className="text-[#667085] mt-0.5">{f.answer}</p>
@@ -1771,13 +2555,13 @@ export function AdminSettingsCenter({
               <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-3">
                 <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Customer Support Tickets ({supportTickets.length})</h4>
                 {supportTickets.length === 0 ? (
-                  <p className="text-xs text-[#667085]">No customer support tickets opened yet.</p>
+                  <p className="text-[#667085]">No customer support tickets opened yet.</p>
                 ) : (
                   <div className="space-y-3">
                     {supportTickets.map((t) => {
                       const state = ticketReplies[t.id] || { status: t.status, reply: t.admin_reply || '' };
                       return (
-                        <div key={t.id} className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] space-y-2.5 text-xs">
+                        <div key={t.id} className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] space-y-2.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <p className="font-bold text-[#0B1F3A]">
                               #{t.id} · {t.subject} <span className="font-normal text-[#667085]">({t.category})</span>
@@ -1837,7 +2621,7 @@ export function AdminSettingsCenter({
             </div>
           )}
 
-          {/* 6. SELLER POLICIES */}
+          {/* 9. SELLER MANAGEMENT */}
           {activeSection === 'sellers' && (
             <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1857,19 +2641,7 @@ export function AdminSettingsCenter({
                   </label>
                 ))}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block font-semibold text-[#344054] mb-1">Global Commission Rate (%)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    step={0.5}
-                    value={Math.round(Number(draft.platform_commission_rate ?? 0.1) * 1000) / 10}
-                    onChange={(e) => setField('platform_commission_rate', Math.max(0.01, Math.min(0.5, Number(e.target.value) / 100)))}
-                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums"
-                  />
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-semibold text-[#344054] mb-1">Minimum Payout Withdrawal (৳)</label>
                   <input
@@ -1906,28 +2678,50 @@ export function AdminSettingsCenter({
             </div>
           )}
 
-          {/* 7. PRODUCTS, ORDERS & INVOICE */}
-          {activeSection === 'products_orders' && (
+          {/* 10. COMMISSION SETTINGS */}
+          {activeSection === 'commissions' && (
             <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Global Platform Commission Rate (%)</label>
                   <input
-                    type="checkbox"
-                    checked={draft.seller_product_upload_enabled !== false}
-                    onChange={(e) => setField('seller_product_upload_enabled', e.target.checked)}
-                    className="accent-[#1746A2]"
+                    type="number"
+                    min={0}
+                    max={50}
+                    step={0.5}
+                    value={Math.round(Number(draft.platform_commission_rate ?? 0.1) * 1000) / 10}
+                    onChange={(e) => setField('platform_commission_rate', Math.max(0, Math.min(0.5, Number(e.target.value) / 100)))}
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums"
                   />
-                  <span>Allow Authorized Sellers to Upload Products</span>
-                </label>
-                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={draft.product_require_admin_approval !== false}
-                    onChange={(e) => setField('product_require_admin_approval', e.target.checked)}
-                    className="accent-[#1746A2]"
-                  />
-                  <span>Require Admin Approval for Seller Products</span>
-                </label>
+                </div>
+                <div>
+                  <label className="block font-semibold text-[#344054] mb-1">Commission Calculation Basis</label>
+                  <select
+                    value={String(draft.commission_calculation_mode || 'per_order_item')}
+                    onChange={(e) =>
+                      setField('commission_calculation_mode', e.target.value as 'per_order_item' | 'net_after_discount')
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white"
+                  >
+                    <option value="per_order_item">Per Order Item Gross Subtotal (Default)</option>
+                    <option value="net_after_discount">Net Item Total After Coupon Discounts</option>
+                  </select>
+                </div>
+              </div>
+              <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] space-y-1.5">
+                <p className="font-bold text-[#0B1F3A]">Live Commission Example (৳1,000 Sale)</p>
+                <p className="text-[#475467] tabular-nums">
+                  Platform Fee: <strong>৳{Math.round(1000 * Number(draft.platform_commission_rate ?? 0.1))}</strong> ({Math.round(Number(draft.platform_commission_rate ?? 0.1) * 1000) / 10}%) · Seller Net Payout:{' '}
+                  <strong>৳{1000 - Math.round(1000 * Number(draft.platform_commission_rate ?? 0.1))}</strong>
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* 11. ORDER MANAGEMENT SETTINGS */}
+          {activeSection === 'orders' && (
+            <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
                   <input
                     type="checkbox"
@@ -1935,7 +2729,7 @@ export function AdminSettingsCenter({
                     onChange={(e) => setField('order_allow_customer_cancel', e.target.checked)}
                     className="accent-[#1746A2]"
                   />
-                  <span>Allow Customer Order Cancellation</span>
+                  <span>Allow Customer Order Cancellation (Before Shipping)</span>
                 </label>
                 <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
                   <input
@@ -1944,30 +2738,22 @@ export function AdminSettingsCenter({
                     onChange={(e) => setField('invoice_show_tax', e.target.checked)}
                     className="accent-[#1746A2]"
                   />
-                  <span>Show VAT/Tax Breakdown on Invoices</span>
+                  <span>Show VAT/Tax Breakdown on Customer Invoices</span>
                 </label>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-semibold mb-1">Max Product Images</label>
-                  <input type="number" min={1} max={12} value={Number(draft.product_max_images ?? 6)} onChange={(e) => setField('product_max_images', Number(e.target.value) || 6)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                  <label className="block font-semibold mb-1">Min Order Amount (৳)</label>
+                  <input type="number" min={0} value={Number(draft.order_min_amount ?? 0)} onChange={(e) => setField('order_min_amount', Math.max(0, Number(e.target.value) || 0))} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">Low Stock Threshold</label>
-                  <input type="number" min={0} value={Number(draft.product_low_stock_threshold ?? 5)} onChange={(e) => setField('product_low_stock_threshold', Number(e.target.value) || 0)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">Min Order (৳)</label>
-                  <input type="number" min={0} value={Number(draft.order_min_amount ?? 0)} onChange={(e) => setField('order_min_amount', Number(e.target.value) || 0)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
-                </div>
-                <div>
-                  <label className="block font-semibold mb-1">Max Order (৳)</label>
-                  <input type="number" min={0} value={Number(draft.order_max_amount ?? 500000)} onChange={(e) => setField('order_max_amount', Number(e.target.value) || 0)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                  <label className="block font-semibold mb-1">Max Order Amount (৳)</label>
+                  <input type="number" min={0} value={Number(draft.order_max_amount ?? 500000)} onChange={(e) => setField('order_max_amount', Math.max(0, Number(e.target.value) || 0))} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
                 </div>
                 <div>
                   <label className="block font-semibold mb-1">Return Window (Days)</label>
-                  <input type="number" min={0} value={Number(draft.order_return_window_days ?? 7)} onChange={(e) => setField('order_return_window_days', Number(e.target.value) || 0)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
+                  <input type="number" min={0} value={Number(draft.order_return_window_days ?? 7)} onChange={(e) => setField('order_return_window_days', Math.max(0, Number(e.target.value) || 0))} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums" />
                 </div>
               </div>
 
@@ -1981,169 +2767,8 @@ export function AdminSettingsCenter({
                   <input value={String(draft.invoice_footer_note || '')} onChange={(e) => setField('invoice_footer_note', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block font-semibold mb-1">Order Return & Refund Policy</label>
+                  <label className="block font-semibold mb-1">Order Return &amp; Refund Policy</label>
                   <textarea rows={2} value={String(draft.order_return_policy || '')} onChange={(e) => setField('order_return_policy', e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* 8. MARKETING & CAMPAIGNS */}
-          {activeSection === 'marketing' && (
-            <div className="space-y-5">
-              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4 text-xs">
-                <div>
-                  <label className="block font-semibold mb-1">Top Announcement Ticker Messages (one per line)</label>
-                  <textarea
-                    rows={3}
-                    value={(draft.announcements || []).join('\n')}
-                    onChange={(e) => setField('announcements', e.target.value.split('\n'))}
-                    className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]"
-                  />
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
-                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(draft.free_shipping_promo_enabled)}
-                      onChange={(e) => setField('free_shipping_promo_enabled', e.target.checked)}
-                      className="accent-[#1746A2]"
-                    />
-                    <span>Global Free Shipping Promo</span>
-                  </label>
-                  <div>
-                    <label className="block font-semibold mb-1">Promo Minimum Subtotal (৳)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={Number(draft.free_shipping_promo_min ?? 3000)}
-                      onChange={(e) => setField('free_shipping_promo_min', Number(e.target.value) || 0)}
-                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold mb-1">Homepage Promo Strip Text</label>
-                    <input
-                      value={String(draft.promo_banner_text || '')}
-                      onChange={(e) => setField('promo_banner_text', e.target.value)}
-                      placeholder="e.g. Eid Super Sale Live Nationwide"
-                      className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]"
-                    />
-                  </div>
-                </div>
-                {onJumpTab && (
-                  <div className="flex flex-wrap gap-2 pt-2">
-                    <button type="button" onClick={() => onJumpTab('banners')} className="px-3 py-1.5 rounded-lg border border-[#E4E7EC] text-[#1746A2] font-semibold cursor-pointer">
-                      Manage Hero Banners
-                    </button>
-                    <button type="button" onClick={() => onJumpTab('coupons')} className="px-3 py-1.5 rounded-lg border border-[#E4E7EC] text-[#1746A2] font-semibold cursor-pointer">
-                      Manage Discount Coupons
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Scheduled Campaigns CRUD */}
-              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 space-y-4 text-xs">
-                <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Scheduled Flash Sale & Promotional Campaigns</h4>
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    try {
-                      await apiFetch('/admin/campaigns', {
-                        method: 'POST',
-                        body: JSON.stringify({
-                          title: campTitle,
-                          subtitle: campSubtitle,
-                          badgeText: campBadge,
-                          discountLabel: campDiscount,
-                          targetFlag: campFlag,
-                          startAt: campStart,
-                          endAt: campEnd,
-                        }),
-                      });
-                      setCampTitle('');
-                      setCampSubtitle('');
-                      onNotify('Campaign created.');
-                      await onReload(true);
-                      onRefreshBootstrap();
-                    } catch (err) {
-                      onNotify(err instanceof Error ? err.message : 'Unable to create campaign.');
-                    }
-                  }}
-                  className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end"
-                >
-                  <div className="sm:col-span-2">
-                    <label className="block font-semibold mb-1">Campaign Title *</label>
-                    <input required value={campTitle} onChange={(e) => setCampTitle(e.target.value)} placeholder="Winter Tech Fest" className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block font-semibold mb-1">Subtitle</label>
-                    <input value={campSubtitle} onChange={(e) => setCampSubtitle(e.target.value)} placeholder="Verified gadgets & lifestyle deals" className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
-                  </div>
-                  <div>
-                    <label className="block font-semibold mb-1">Discount Label</label>
-                    <input value={campDiscount} onChange={(e) => setCampDiscount(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
-                  </div>
-                  <div>
-                    <label className="block font-semibold mb-1">Target Flag</label>
-                    <select value={campFlag} onChange={(e) => setCampFlag(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white">
-                      <option value="flash">Flash Sale</option>
-                      <option value="special">Special Offers</option>
-                      <option value="featured">Featured</option>
-                      <option value="new">New Arrivals</option>
-                    </select>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block font-semibold mb-1">Start Date/Time (optional)</label>
-                    <input type="datetime-local" value={campStart} onChange={(e) => setCampStart(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block font-semibold mb-1">End Date/Time (optional)</label>
-                    <input type="datetime-local" value={campEnd} onChange={(e) => setCampEnd(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC]" />
-                  </div>
-                  <button type="submit" className="sm:col-span-2 py-2 px-4 rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer">
-                    + Launch Campaign
-                  </button>
-                </form>
-
-                <div className="space-y-2">
-                  {campaigns.map((cp) => (
-                    <div key={cp.id} className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="font-bold text-[#0B1F3A]">{cp.title} · <span className="text-[#1746A2]">{cp.discount_label}</span></p>
-                        <p className="text-[#667085]">{cp.subtitle || `Targets ${cp.target_flag} catalog`}</p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await apiFetch(`/admin/campaigns/${cp.id}`, {
-                              method: 'PUT',
-                              body: JSON.stringify({ isActive: cp.is_active === 0 }),
-                            });
-                            await onReload(true);
-                            onRefreshBootstrap();
-                          }}
-                          className="px-3 py-1 rounded border border-[#E4E7EC] bg-white font-semibold cursor-pointer"
-                        >
-                          {cp.is_active ? 'Active' : 'Paused'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await apiFetch(`/admin/campaigns/${cp.id}`, { method: 'DELETE' });
-                            onNotify('Campaign deleted.');
-                            await onReload(true);
-                            onRefreshBootstrap();
-                          }}
-                          className="text-red-600 hover:underline cursor-pointer"
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </div>
-                  ))}
                 </div>
               </div>
             </div>
@@ -2559,7 +3184,7 @@ export function AdminSettingsCenter({
               </div>
 
               <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block font-semibold text-[#344054] mb-1">Admin Session Lifetime (Hours, max 168)</label>
                     <input
@@ -2571,23 +3196,14 @@ export function AdminSettingsCenter({
                       className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] tabular-nums"
                     />
                   </div>
-                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer self-end">
                     <input
                       type="checkbox"
-                      checked={draft.allow_guest_checkout !== false}
-                      onChange={(e) => setField('allow_guest_checkout', e.target.checked)}
+                      checked={draft.admin_require_confirm_critical !== false}
+                      onChange={(e) => setField('admin_require_confirm_critical', e.target.checked)}
                       className="accent-[#1746A2]"
                     />
-                    <span>Allow Guest Checkout</span>
-                  </label>
-                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={draft.allow_customer_registration !== false}
-                      onChange={(e) => setField('allow_customer_registration', e.target.checked)}
-                      className="accent-[#1746A2]"
-                    />
-                    <span>Allow Customer Registration</span>
+                    <span>Require Confirmation Before Critical Security / DB Actions</span>
                   </label>
                 </div>
               </div>
@@ -2803,8 +3419,8 @@ export function AdminSettingsCenter({
             </div>
           )}
 
-          {/* 11. CHANGE HISTORY, BACKUP & RESET */}
-          {activeSection === 'history' && (
+          {/* 18. DATABASE & BACKUP SETTINGS */}
+          {activeSection === 'database_backup' && (
             <div className="space-y-5 text-xs">
               <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2942,6 +3558,152 @@ export function AdminSettingsCenter({
                   )}
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* 19. ACTIVITY LOGS */}
+          {activeSection === 'activity_logs' && (() => {
+            const q = logSearch.trim().toLowerCase();
+            const filteredLogs = activityLogs.filter((l) => {
+              if (logRoleFilter !== 'all' && String(l.actor_role || '').toLowerCase() !== logRoleFilter) return false;
+              if (!q) return true;
+              return (
+                l.action.toLowerCase().includes(q) ||
+                l.actor_name.toLowerCase().includes(q) ||
+                l.details.toLowerCase().includes(q) ||
+                l.target_type.toLowerCase().includes(q)
+              );
+            });
+            return (
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search className="w-3.5 h-3.5 text-[#667085] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={logSearch}
+                      onChange={(e) => setLogSearch(e.target.value)}
+                      placeholder="Filter logs by actor, action, target, or details..."
+                      className="w-full pl-8 pr-3 py-2 rounded-lg border border-[#E4E7EC]"
+                    />
+                  </div>
+                  <select
+                    value={logRoleFilter}
+                    onChange={(e) => setLogRoleFilter(e.target.value as typeof logRoleFilter)}
+                    className="px-3 py-2 rounded-lg border border-[#E4E7EC] bg-white"
+                  >
+                    <option value="all">All Roles</option>
+                    <option value="admin">Admin Only</option>
+                    <option value="seller">Seller Only</option>
+                    <option value="customer">Customer Only</option>
+                    <option value="system">System Only</option>
+                  </select>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead className="border-b border-[#E4E7EC] text-[#475467]">
+                      <tr>
+                        <th className="py-2 pr-3 font-semibold">Timestamp</th>
+                        <th className="py-2 pr-3 font-semibold">Actor</th>
+                        <th className="py-2 pr-3 font-semibold">Action</th>
+                        <th className="py-2 pr-3 font-semibold">Target</th>
+                        <th className="py-2 font-semibold">Details</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E4E7EC]">
+                      {filteredLogs.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-6 text-center text-[#667085]">
+                            No activity logs match your filter.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredLogs.slice(0, 80).map((l) => (
+                          <tr key={l.id}>
+                            <td className="py-2.5 pr-3 font-mono text-[11px] text-[#667085] whitespace-nowrap">{l.created_at}</td>
+                            <td className="py-2.5 pr-3 whitespace-nowrap">
+                              <span className="font-semibold text-[#0B1F3A]">{l.actor_name}</span>{' '}
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#F8FAFC] border border-[#E4E7EC] uppercase">{l.actor_role}</span>
+                            </td>
+                            <td className="py-2.5 pr-3 font-mono text-[11px] text-[#1746A2] whitespace-nowrap">{l.action}</td>
+                            <td className="py-2.5 pr-3 font-mono text-[11px] text-[#475467] whitespace-nowrap">
+                              {l.target_type}#{l.target_id}
+                            </td>
+                            <td className="py-2.5 text-[#344054]">{l.details}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* 20. SYSTEM HEALTH */}
+          {activeSection === 'system_health' && (
+            <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h4 className="font-display font-bold text-sm text-[#0B1F3A]">Live Infrastructure &amp; Runtime Diagnostics</h4>
+                  <p className="text-[#667085] mt-0.5">Real-time health check across PostgreSQL, schema migrations, file storage, and serverless API runtime.</p>
+                </div>
+                {onReloadHealth && (
+                  <button
+                    type="button"
+                    onClick={onReloadHealth}
+                    className="px-3.5 py-2 rounded-xl border border-[#E4E7EC] hover:border-[#1746A2] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Run Health Check</span>
+                  </button>
+                )}
+              </div>
+
+              {sysHealth ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC]">
+                    <p className="text-[11px] text-[#667085]">Database Status</p>
+                    <p className={`font-bold text-sm mt-1 ${sysHealth.ok ? 'text-emerald-700' : 'text-rose-600'}`}>
+                      {sysHealth.ok ? 'Healthy & Connected' : 'Connection Alert'} ({sysHealth.database.toUpperCase()})
+                    </p>
+                    <p className="text-[11px] text-[#667085] mt-0.5 tabular-nums">
+                      Query Latency: {sysHealth.dbLatencyMs ?? '—'} ms
+                    </p>
+                  </div>
+                  <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC]">
+                    <p className="text-[11px] text-[#667085]">Applied Migration Version</p>
+                    <p className="font-mono font-bold text-sm text-[#0B1F3A] mt-1">{sysHealth.migrationVersion || 'untracked'}</p>
+                    <p className="text-[11px] text-[#667085] mt-0.5">Schema automatically verified on boot</p>
+                  </div>
+                  <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC]">
+                    <p className="text-[11px] text-[#667085]">Media &amp; Upload Storage</p>
+                    <p className="font-bold text-sm text-[#0B1F3A] mt-1">{sysHealth.storage}</p>
+                    <p className="text-[11px] text-[#667085] mt-0.5">Runtime: {sysHealth.runtime}</p>
+                  </div>
+                  <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC]">
+                    <p className="text-[11px] text-[#667085]">Payment Verification Mode</p>
+                    <p className="font-bold text-sm text-[#0B1F3A] mt-1">{sysHealth.paymentMode || 'Manual (bKash / Nagad / Rocket / Bank / COD)'}</p>
+                    <p className="text-[11px] text-[#667085] mt-0.5">Immutable order snapshot enforcement active</p>
+                  </div>
+                  <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC]">
+                    <p className="text-[11px] text-[#667085]">Realtime Transport</p>
+                    <p className="font-bold text-sm text-[#0B1F3A] mt-1">{sysHealth.realtime}</p>
+                    <p className="text-[11px] text-[#667085] mt-0.5">Live catalog, order &amp; settings sync</p>
+                  </div>
+                  <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC]">
+                    <p className="text-[11px] text-[#667085]">Environment Diagnostics</p>
+                    <p className="font-bold text-sm text-[#0B1F3A] mt-1">
+                      {sysHealth.envErrors ? `${sysHealth.envErrors} Errors` : '0 Errors'} · {sysHealth.envWarnings || 0} Warnings
+                    </p>
+                    <p className="text-[11px] text-[#667085] mt-0.5">
+                      AI Engine: {sysHealth.geminiConfigured ? 'Gemini Connected' : 'Deterministic Commerce Mode'}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[#667085] py-4">Click "Run Health Check" to inspect live infrastructure telemetry.</p>
+              )}
             </div>
           )}
         </div>

@@ -117,6 +117,9 @@ const AdminAiControlCenter = React.lazy(() =>
 const AdminCommerceHub = React.lazy(() =>
   import('./AdminCommerceHub.tsx').then((m) => ({ default: m.AdminCommerceHub }))
 );
+const AdminPerformanceMonitor = React.lazy(() =>
+  import('./AdminPerformanceMonitor.tsx').then((m) => ({ default: m.AdminPerformanceMonitor }))
+);
 import type { AdminAiAnalyticsData, AdminAiOverviewData } from './AdminAiControlCenter.tsx';
 
 function formatRelativeTime(raw: string): string {
@@ -259,6 +262,7 @@ type AdminTab =
   | 'homepage'
   | 'reports'
   | 'notifications'
+  | 'performance'
   | 'settings';
 
 interface AdminPayload {
@@ -274,12 +278,35 @@ interface AdminPayload {
     codTotal: number;
     bkashTotal: number;
     totalOrders: number;
+    pendingOrders?: number;
     totalCustomers: number;
     totalSellers: number;
     pendingSellers?: number;
     totalProducts: number;
+    lowStockCount?: number;
+    lowStockThreshold?: number;
     openFraudAlerts?: number;
   };
+  lowStockProducts?: Array<{
+    id: number;
+    name: string;
+    brand: string;
+    category_name: string;
+    store_name: string;
+    stock_qty: number;
+    selling_price: number;
+    status: string;
+  }>;
+  recentTransactions?: Array<{
+    id: string;
+    order_number: string;
+    customer_name: string;
+    payment_method: string;
+    amount: number;
+    status: string;
+    trx_id: string;
+    created_at: string;
+  }>;
   orders: Order[];
   products: Product[];
   categories: Category[];
@@ -955,6 +982,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
       badge: openMessagesCount > 0 ? openMessagesCount : (data?.notifications?.length || 0),
     },
     { id: 'reports', label: isBn ? 'রিপোর্ট' : 'Reports', icon: FileSpreadsheet, perm: 'reports' },
+    { id: 'performance', label: isBn ? 'পারফরম্যান্স' : 'Performance', icon: Activity, perm: 'settings' },
     { id: 'settings', label: isBn ? 'সেটিংস' : 'Settings', icon: Settings, perm: ['settings', 'admins', 'content', 'support', 'payments', 'delivery'] },
     {
       id: 'commissions',
@@ -2147,7 +2175,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                             </button>
                           </div>
 
-                          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4 gap-3">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 gap-3">
                             {[
                               {
                                 label: isBn ? 'মোট পণ্য' : 'Total Products',
@@ -2156,6 +2184,17 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                                 iconColor: 'text-purple-400 bg-purple-500/20',
                                 icon: Package,
                                 targetTab: 'products' as AdminTab,
+                              },
+                              {
+                                label: isBn ? 'অপেক্ষমাণ অর্ডার' : 'Pending Orders',
+                                val: Number(
+                                  data.kpis.pendingOrders ??
+                                    data.orders.filter((o) => o.order_status === 'pending' || o.payment_status === 'pending').length
+                                ).toLocaleString(),
+                                bg: 'from-sky-500/20 to-[#050D25]/80 border-sky-400/25',
+                                iconColor: 'text-sky-400 bg-sky-500/20',
+                                icon: ShoppingCart,
+                                targetTab: 'orders' as AdminTab,
                               },
                               {
                                 label: isBn ? 'অপেক্ষমাণ সেলার' : 'Pending Sellers',
@@ -2168,6 +2207,17 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                                 targetTab: 'sellers' as AdminTab,
                               },
                               {
+                                label: isBn ? 'কম স্টক পণ্য' : 'Low Stock SKUs',
+                                val: Number(
+                                  data.kpis.lowStockCount ??
+                                    data.products.filter((p) => Number(p.stock_qty) <= Number(data.kpis.lowStockThreshold ?? data.settings?.product_low_stock_threshold ?? 5)).length
+                                ).toLocaleString(),
+                                bg: 'from-rose-500/20 to-[#050D25]/80 border-rose-400/25',
+                                iconColor: 'text-rose-400 bg-rose-500/20',
+                                icon: AlertTriangle,
+                                targetTab: 'products' as AdminTab,
+                              },
+                              {
                                 label: isBn ? 'মোট অর্ডার' : 'All-Time Orders',
                                 val: (k?.allTimeOrders ?? data.kpis.totalOrders).toLocaleString(),
                                 bg: 'from-emerald-500/20 to-[#050D25]/80 border-emerald-400/25',
@@ -2178,8 +2228,8 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                               {
                                 label: isBn ? 'গড় রেটিং' : 'Avg Rating',
                                 val: avgRating > 0 ? avgRating.toFixed(1) : '—',
-                                bg: 'from-sky-500/20 to-[#050D25]/80 border-sky-400/25',
-                                iconColor: 'text-sky-400 bg-sky-500/20',
+                                bg: 'from-indigo-500/20 to-[#050D25]/80 border-indigo-400/25',
+                                iconColor: 'text-indigo-400 bg-indigo-500/20',
                                 icon: Star,
                                 targetTab: 'reviews' as AdminTab,
                               },
@@ -2256,6 +2306,136 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                             )}
                           </div>
                         </div>
+                      </div>
+                    </div>
+
+                    {/* Low Stock Alerts & Recent Financial Transactions */}
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                      <div className="lg:col-span-6 nx-admin-card p-5 sm:p-6 space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-8 h-8 rounded-lg bg-rose-500/20 border border-rose-400/35 flex items-center justify-center text-rose-300">
+                              <AlertTriangle className="w-4 h-4" />
+                            </div>
+                            <div>
+                              <h2 className="font-display font-bold text-base text-white">
+                                {isBn ? 'কম স্টক সতর্কতা' : 'Low Stock Products'}
+                              </h2>
+                              <p className="text-[11px] text-slate-400">
+                                SKUs at or below threshold ({data.kpis.lowStockThreshold ?? data.settings?.product_low_stock_threshold ?? 5} units)
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openAdminTab('products')}
+                            className="text-xs font-semibold text-[#38BDF8] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <span>Manage Inventory</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        {(data.lowStockProducts || []).length === 0 ? (
+                          <div className="rounded-xl bg-emerald-500/10 border border-emerald-400/25 p-4 text-xs text-emerald-300 flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            <span>All active catalog SKUs are comfortably stocked above threshold.</span>
+                          </div>
+                        ) : (
+                          <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
+                            {(data.lowStockProducts || []).slice(0, 8).map((lp) => (
+                              <div
+                                key={lp.id}
+                                className="flex items-center justify-between gap-3 p-3 rounded-xl bg-white/[0.03] border border-white/10 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-white truncate">{lp.name}</p>
+                                  <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                                    {lp.store_name || 'NEXORA Official'} · {lp.category_name} · {formatBDT(lp.selling_price)}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`px-2.5 py-1 rounded-full border text-[11px] font-bold tabular-nums shrink-0 ${
+                                    lp.stock_qty <= 0
+                                      ? 'bg-rose-500/20 text-rose-300 border-rose-400/35'
+                                      : 'bg-amber-500/20 text-amber-300 border-amber-400/35'
+                                  }`}
+                                >
+                                  {lp.stock_qty <= 0 ? 'Out of Stock' : `${lp.stock_qty} left`}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="lg:col-span-6 nx-admin-card p-5 sm:p-6 space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-400/35 flex items-center justify-center text-emerald-300">
+                              <CreditCard className="w-4 h-4" />
+                            </div>
+                            <div>
+                              <h2 className="font-display font-bold text-base text-white">
+                                {isBn ? 'সাম্প্রতিক লেনদেন' : 'Recent Transactions'}
+                              </h2>
+                              <p className="text-[11px] text-slate-400">
+                                Latest manual bKash/Nagad/Rocket/Bank submissions &amp; settlements
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openAdminTab('payments')}
+                            className="text-xs font-semibold text-[#38BDF8] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <span>Payment Desk</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        {(data.recentTransactions || []).length === 0 ? (
+                          <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 text-xs text-slate-400 text-center">
+                            No payment transactions recorded yet.
+                          </div>
+                        ) : (
+                          <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
+                            {(data.recentTransactions || []).slice(0, 8).map((tx) => {
+                              const st = tx.status.toLowerCase();
+                              const badgeCls =
+                                st === 'verified' || st === 'paid'
+                                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30'
+                                  : st === 'rejected' || st === 'refunded'
+                                    ? 'bg-rose-500/20 text-rose-300 border-rose-400/30'
+                                    : 'bg-amber-500/20 text-amber-300 border-amber-400/30';
+                              return (
+                                <div
+                                  key={tx.id}
+                                  className="flex items-center justify-between gap-3 p-3 rounded-xl bg-white/[0.03] border border-white/10 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-mono font-bold text-[#38BDF8]">{tx.order_number}</span>
+                                      <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-bold uppercase text-slate-200">
+                                        {tx.payment_method}
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                                      {tx.customer_name}
+                                      {tx.trx_id ? ` · TrxID ${tx.trx_id}` : ''} · {formatRelativeTime(tx.created_at)}
+                                    </p>
+                                  </div>
+                                  <div className="text-right shrink-0 space-y-1">
+                                    <p className="font-bold text-white tabular-nums">{formatBDT(tx.amount)}</p>
+                                    <span className={`inline-flex px-2 py-0.5 rounded-full border text-[10px] font-bold capitalize ${badgeCls}`}>
+                                      {tx.status.replace(/_/g, ' ')}
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -6600,6 +6780,13 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
               </Suspense>
             )}
 
+            {/* 17B. PERFORMANCE MONITORING DASHBOARD */}
+            {tab === 'performance' && (
+              <Suspense fallback={<div className="p-6 text-xs text-slate-300">Loading performance monitoring metrics...</div>}>
+                <AdminPerformanceMonitor lang={lang} onNotify={notify} />
+              </Suspense>
+            )}
+
             {/* 18. WEBSITE SETTINGS & CONTROL CENTER */}
             {tab === 'settings' && (
               <Suspense fallback={<div className="p-6 text-xs text-[#475467] dark:text-slate-400">Loading website settings center...</div>}>
@@ -6613,6 +6800,10 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                   campaigns={data.campaigns || []}
                   settingsHistory={data.settingsHistory || []}
                   admins={data.admins || []}
+                  categories={data.categories || []}
+                  activityLogs={data.activityLogs || []}
+                  sysHealth={sysHealth}
+                  onReloadHealth={loadSysHealth}
                   onReload={loadAdmin}
                   onRefreshBootstrap={onRefreshBootstrap}
                   onUserUpdated={onUserUpdated}

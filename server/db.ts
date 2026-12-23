@@ -9,6 +9,7 @@ import {
   isProductionRuntime,
   isServerlessEnv,
 } from './env.ts';
+import { recordDbQueryPerf } from './perfMonitor.ts';
 
 export interface DbRunResult {
   changes: number;
@@ -438,23 +439,50 @@ async function getSqliteDb(): Promise<import('better-sqlite3').Database> {
 function makePgExecutor(client: { query: PgPoolClient['query'] }): DbExecutor {
   return {
     async get<T = Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T | undefined> {
-      const translated = translateSqlForPostgres(sql);
-      const res = await client.query(translated, params);
-      return res.rows[0] as T | undefined;
+      const t0 = performance.now();
+      let ok = true;
+      try {
+        const translated = translateSqlForPostgres(sql);
+        const res = await client.query(translated, params);
+        return res.rows[0] as T | undefined;
+      } catch (err) {
+        ok = false;
+        throw err;
+      } finally {
+        recordDbQueryPerf(sql, performance.now() - t0, ok);
+      }
     },
     async all<T = Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T[]> {
-      const translated = translateSqlForPostgres(sql);
-      const res = await client.query(translated, params);
-      return res.rows as T[];
+      const t0 = performance.now();
+      let ok = true;
+      try {
+        const translated = translateSqlForPostgres(sql);
+        const res = await client.query(translated, params);
+        return res.rows as T[];
+      } catch (err) {
+        ok = false;
+        throw err;
+      } finally {
+        recordDbQueryPerf(sql, performance.now() - t0, ok);
+      }
     },
     async run(sql: string, ...params: unknown[]): Promise<DbRunResult> {
-      const translated = translateSqlForPostgres(sql, { forRun: true });
-      const res = await client.query(translated, params);
-      const firstRow = res.rows[0] as { id?: number | string } | undefined;
-      return {
-        changes: res.rowCount ?? 0,
-        lastInsertRowid: firstRow?.id !== undefined ? Number(firstRow.id) : 0,
-      };
+      const t0 = performance.now();
+      let ok = true;
+      try {
+        const translated = translateSqlForPostgres(sql, { forRun: true });
+        const res = await client.query(translated, params);
+        const firstRow = res.rows[0] as { id?: number | string } | undefined;
+        return {
+          changes: res.rowCount ?? 0,
+          lastInsertRowid: firstRow?.id !== undefined ? Number(firstRow.id) : 0,
+        };
+      } catch (err) {
+        ok = false;
+        throw err;
+      } finally {
+        recordDbQueryPerf(sql, performance.now() - t0, ok);
+      }
     },
   };
 }
@@ -462,17 +490,44 @@ function makePgExecutor(client: { query: PgPoolClient['query'] }): DbExecutor {
 function makeSqliteExecutor(instance: import('better-sqlite3').Database): DbExecutor {
   return {
     async get<T = Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T | undefined> {
-      return instance.prepare(sql).get(...params) as T | undefined;
+      const t0 = performance.now();
+      let ok = true;
+      try {
+        return instance.prepare(sql).get(...params) as T | undefined;
+      } catch (err) {
+        ok = false;
+        throw err;
+      } finally {
+        recordDbQueryPerf(sql, performance.now() - t0, ok);
+      }
     },
     async all<T = Record<string, unknown>>(sql: string, ...params: unknown[]): Promise<T[]> {
-      return instance.prepare(sql).all(...params) as T[];
+      const t0 = performance.now();
+      let ok = true;
+      try {
+        return instance.prepare(sql).all(...params) as T[];
+      } catch (err) {
+        ok = false;
+        throw err;
+      } finally {
+        recordDbQueryPerf(sql, performance.now() - t0, ok);
+      }
     },
     async run(sql: string, ...params: unknown[]): Promise<DbRunResult> {
-      const info = instance.prepare(sql).run(...params);
-      return {
-        changes: info.changes,
-        lastInsertRowid: Number(info.lastInsertRowid || 0),
-      };
+      const t0 = performance.now();
+      let ok = true;
+      try {
+        const info = instance.prepare(sql).run(...params);
+        return {
+          changes: info.changes,
+          lastInsertRowid: Number(info.lastInsertRowid || 0),
+        };
+      } catch (err) {
+        ok = false;
+        throw err;
+      } finally {
+        recordDbQueryPerf(sql, performance.now() - t0, ok);
+      }
     },
   };
 }
@@ -1388,6 +1443,11 @@ const POSTGRES_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_fb_sync_items_page ON facebook_sync_items(fb_page_id, status);
   CREATE INDEX IF NOT EXISTS idx_fb_sync_logs_created ON facebook_sync_logs(created_at);
   CREATE INDEX IF NOT EXISTS idx_fb_manual_posts_product ON facebook_manual_posts(product_id, created_at);
+  CREATE INDEX IF NOT EXISTS idx_products_home_active ON products(status, is_featured, is_best_seller, rating_avg);
+  CREATE INDEX IF NOT EXISTS idx_order_items_prod_qty ON order_items(product_id, order_id, quantity);
+  CREATE INDEX IF NOT EXISTS idx_ai_conv_guest_mode ON ai_conversations(guest_session_id, mode, updated_at);
+  CREATE INDEX IF NOT EXISTS idx_ai_conv_user_mode ON ai_conversations(user_id, mode, updated_at);
+  CREATE INDEX IF NOT EXISTS idx_categories_visible_sort ON categories(is_visible, sort_order);
 `;
 
 async function initPostgresSchema(): Promise<void> {
@@ -1840,6 +1900,48 @@ async function initPostgresSchema(): Promise<void> {
       last_activity_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
       created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
     );
+
+    CREATE TABLE IF NOT EXISTS customer_followups (
+      id SERIAL PRIMARY KEY,
+      conversation_id INTEGER REFERENCES conversations(id) ON DELETE CASCADE,
+      customer_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      customer_phone TEXT DEFAULT '',
+      trigger_reason TEXT NOT NULL DEFAULT 'price_inquiry',
+      message_text TEXT NOT NULL,
+      channel TEXT NOT NULL DEFAULT 'website',
+      status TEXT NOT NULL DEFAULT 'pending',
+      scheduled_at TEXT NOT NULL,
+      sent_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS notification_delivery_logs (
+      id SERIAL PRIMARY KEY,
+      order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE,
+      order_number TEXT NOT NULL,
+      courier_code TEXT NOT NULL DEFAULT 'steadfast',
+      event_status TEXT NOT NULL,
+      channel TEXT NOT NULL DEFAULT 'sms',
+      message_text TEXT NOT NULL,
+      dedup_hash TEXT NOT NULL UNIQUE,
+      sent_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS facebook_comment_automations (
+      id SERIAL PRIMARY KEY,
+      social_page_id INTEGER REFERENCES social_pages(id) ON DELETE SET NULL,
+      post_id TEXT NOT NULL,
+      comment_id TEXT NOT NULL UNIQUE,
+      customer_name TEXT DEFAULT '',
+      customer_id TEXT DEFAULT '',
+      comment_text TEXT NOT NULL,
+      intent TEXT DEFAULT '',
+      public_reply_text TEXT DEFAULT '',
+      private_reply_text TEXT DEFAULT '',
+      public_sent INTEGER NOT NULL DEFAULT 0,
+      private_sent INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
   `);
 
   const pgMigrations: Array<[string, string]> = [
@@ -1856,6 +1958,7 @@ async function initPostgresSchema(): Promise<void> {
     ['011_ai_support_assistant', 'Add support_agents, ai_feedback, customer_ai_preferences, and enhanced AI conversation/ticket tracking columns'],
     ['012_manual_fb_import_page_name', 'Add products.fb_page_name and fb_post_url index for zero-budget Manual Facebook Product Import Center'],
     ['013_ai_commerce_hub', 'Add Unified Inbox, Social Pages, AI Settings, Automation Rules, Product Import Jobs/Logs, Order Invoices, 6 Courier Accounts, Shipment Tracking Events, Integration Logs, and Customer Support Sessions'],
+    ['014_ai_sales_assistant_automation', 'Add customer_followups, notification_delivery_logs, and facebook_comment_automations tables'],
   ];
   for (const [ver, desc] of pgMigrations) {
     await pool.query(
@@ -2695,6 +2798,11 @@ async function initSqliteSchema(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_fb_sync_items_page ON facebook_sync_items(fb_page_id, status);
     CREATE INDEX IF NOT EXISTS idx_fb_sync_logs_created ON facebook_sync_logs(created_at);
     CREATE INDEX IF NOT EXISTS idx_fb_manual_posts_product ON facebook_manual_posts(product_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_products_home_active ON products(status, is_featured, is_best_seller, rating_avg);
+    CREATE INDEX IF NOT EXISTS idx_order_items_prod_qty ON order_items(product_id, order_id, quantity);
+    CREATE INDEX IF NOT EXISTS idx_ai_conv_guest_mode ON ai_conversations(guest_session_id, mode, updated_at);
+    CREATE INDEX IF NOT EXISTS idx_ai_conv_user_mode ON ai_conversations(user_id, mode, updated_at);
+    CREATE INDEX IF NOT EXISTS idx_categories_visible_sort ON categories(is_visible, sort_order);
   `);
 
   const cols = sqlite.prepare('PRAGMA table_info(products)').all() as Array<{ name: string }>;
@@ -3539,8 +3647,51 @@ async function initSqliteSchema(): Promise<void> {
       last_activity_at TEXT NOT NULL DEFAULT (datetime('now')),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS customer_followups (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id INTEGER REFERENCES conversations(id) ON DELETE CASCADE,
+      customer_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      customer_phone TEXT DEFAULT '',
+      trigger_reason TEXT NOT NULL DEFAULT 'price_inquiry',
+      message_text TEXT NOT NULL,
+      channel TEXT NOT NULL DEFAULT 'website',
+      status TEXT NOT NULL DEFAULT 'pending',
+      scheduled_at TEXT NOT NULL,
+      sent_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS notification_delivery_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE,
+      order_number TEXT NOT NULL,
+      courier_code TEXT NOT NULL DEFAULT 'steadfast',
+      event_status TEXT NOT NULL,
+      channel TEXT NOT NULL DEFAULT 'sms',
+      message_text TEXT NOT NULL,
+      dedup_hash TEXT NOT NULL UNIQUE,
+      sent_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS facebook_comment_automations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      social_page_id INTEGER REFERENCES social_pages(id) ON DELETE SET NULL,
+      post_id TEXT NOT NULL,
+      comment_id TEXT NOT NULL UNIQUE,
+      customer_name TEXT DEFAULT '',
+      customer_id TEXT DEFAULT '',
+      comment_text TEXT NOT NULL,
+      intent TEXT DEFAULT '',
+      public_reply_text TEXT DEFAULT '',
+      private_reply_text TEXT DEFAULT '',
+      public_sent INTEGER NOT NULL DEFAULT 0,
+      private_sent INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
   insertMig.run('013_ai_commerce_hub', 'Add Unified Inbox, Social Pages, AI Settings, Automation Rules, Product Import Jobs/Logs, Order Invoices, 6 Courier Accounts, Shipment Tracking Events, Integration Logs, and Customer Support Sessions');
+  insertMig.run('014_ai_sales_assistant_automation', 'Add customer_followups, notification_delivery_logs, and facebook_comment_automations tables');
 }
 
 let schemaInitialized = false;

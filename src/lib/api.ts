@@ -24,11 +24,89 @@ export function getGuestSessionId(): string {
 
 export interface ApiFetchOptions extends RequestInit {
   cacheMode?: RequestCache;
+  timeoutMs?: number;
+}
+
+const PUBLIC_CACHEABLE_PREFIXES = ['/api/bootstrap', '/api/products', '/api/categories'];
+const PUBLIC_CACHE_TTL_MS = 15_000;
+const inflightGetMap = new Map<string, Promise<unknown>>();
+const publicGetCache = new Map<string, { data: unknown; expiresAt: number }>();
+
+export function invalidateApiCache(): void {
+  publicGetCache.clear();
+}
+
+const BOOT_CACHE_KEY = 'nexora_boot_swr_v1';
+const BOOT_CACHE_MAX_AGE_MS = 5 * 60_000;
+
+export function readCachedBootstrap<T = unknown>(): T | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(BOOT_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { ts?: number; data?: T };
+    if (!parsed || typeof parsed.ts !== 'number' || !parsed.data) return null;
+    if (Date.now() - parsed.ts > BOOT_CACHE_MAX_AGE_MS) return null;
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedBootstrap(data: unknown): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage || !data || typeof data !== 'object') return;
+    const d = data as Record<string, unknown>;
+    const sanitized = {
+      categories: Array.isArray(d.categories) ? d.categories : [],
+      banners: Array.isArray(d.banners) ? d.banners : [],
+      stores: Array.isArray(d.stores) ? d.stores : [],
+      deliveryZones: Array.isArray(d.deliveryZones) ? d.deliveryZones : [],
+      paymentMethods: Array.isArray(d.paymentMethods) ? d.paymentMethods : [],
+      faqs: Array.isArray(d.faqs) ? d.faqs : [],
+      campaigns: Array.isArray(d.campaigns) ? d.campaigns : [],
+      settings: d.settings || {},
+      stats: d.stats || { total_products: 0, verified_count: 0, awaiting_count: 0 },
+      recentReviews: Array.isArray(d.recentReviews) ? d.recentReviews : [],
+      homeProducts: Array.isArray(d.homeProducts) ? d.homeProducts.slice(0, 32) : undefined,
+    };
+    window.localStorage.setItem(BOOT_CACHE_KEY, JSON.stringify({ ts: Date.now(), data: sanitized }));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export async function apiFetch<T = unknown>(path: string, options: ApiFetchOptions = {}): Promise<T> {
-  const { cacheMode = 'no-store', ...fetchOptions } = options;
+  const { cacheMode = 'no-store', timeoutMs = 12_000, ...fetchOptions } = options;
   const method = String(fetchOptions.method || 'GET').toUpperCase();
+
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const fullPath = normalizedPath.startsWith('/api/') || normalizedPath === '/api'
+    ? normalizedPath
+    : `/api${normalizedPath}`;
+
+  if (method !== 'GET' && method !== 'HEAD') {
+    publicGetCache.clear();
+  }
+
+  const isPublicGet =
+    method === 'GET' &&
+    cacheMode !== 'no-store' &&
+    PUBLIC_CACHEABLE_PREFIXES.some((p) => fullPath.startsWith(p));
+
+  if (isPublicGet) {
+    const cached = publicGetCache.get(fullPath);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data as T;
+    }
+  }
+
+  const dedupeKey = method === 'GET' && !fetchOptions.signal ? `${authToken ? 'u' : 'g'}:${fullPath}` : '';
+  if (dedupeKey && cacheMode !== 'no-store') {
+    const inflight = inflightGetMap.get(dedupeKey);
+    if (inflight) return inflight as Promise<T>;
+  }
+
   const headers: Record<string, string> = {
     'X-Requested-With': 'XMLHttpRequest',
     'x-guest-session': guestSessionId,
@@ -41,25 +119,50 @@ export async function apiFetch<T = unknown>(path: string, options: ApiFetchOptio
     headers['Authorization'] = `Bearer ${authToken}`;
   }
 
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  const fullPath = normalizedPath.startsWith('/api/') || normalizedPath === '/api'
-    ? normalizedPath
-    : `/api${normalizedPath}`;
+  const runFetch = async (): Promise<T> => {
+    const ctrl = new AbortController();
+    const timer = timeoutMs > 0 ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    const callerSignal = fetchOptions.signal;
+    const onCallerAbort = () => ctrl.abort();
+    if (callerSignal) {
+      if (callerSignal.aborted) ctrl.abort();
+      else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+    try {
+      const res = await fetch(fullPath, {
+        cache: cacheMode,
+        credentials: 'include',
+        ...fetchOptions,
+        signal: ctrl.signal,
+        headers,
+      });
 
-  const res = await fetch(fullPath, {
-    cache: cacheMode,
-    credentials: 'include',
-    ...fetchOptions,
-    headers,
-  });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          (data as { error?: string }).error || `Request failed (${res.status}) for ${fullPath}`
+        );
+      }
+      if (isPublicGet) {
+        if (publicGetCache.size > 40) {
+          const oldest = publicGetCache.keys().next().value;
+          if (oldest) publicGetCache.delete(oldest);
+        }
+        publicGetCache.set(fullPath, { data, expiresAt: Date.now() + PUBLIC_CACHE_TTL_MS });
+      }
+      return data as T;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+      if (dedupeKey) inflightGetMap.delete(dedupeKey);
+    }
+  };
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(
-      (data as { error?: string }).error || `Request failed (${res.status}) for ${fullPath}`
-    );
+  const promise = runFetch();
+  if (dedupeKey) {
+    inflightGetMap.set(dedupeKey, promise);
   }
-  return data as T;
+  return promise;
 }
 
 export async function uploadPaymentReceipt(file: File): Promise<{ url: string; previewUrl: string; fileName: string }> {

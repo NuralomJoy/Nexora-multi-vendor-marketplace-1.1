@@ -1,7 +1,16 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { GitCompareArrows, Info, Wrench, X } from 'lucide-react';
+import { GitCompareArrows, Info, Sparkles, Wrench, X } from 'lucide-react';
 import type { AppView, AuthModalMode, BootstrapData, CartItem, Product, User } from './types.ts';
-import { apiFetch, getAuthToken, getEffectivePrice, setAuthToken, spaLinkHandler } from './lib/api.ts';
+import {
+  apiFetch,
+  getAuthToken,
+  getEffectivePrice,
+  invalidateApiCache,
+  readCachedBootstrap,
+  setAuthToken,
+  spaLinkHandler,
+  writeCachedBootstrap,
+} from './lib/api.ts';
 import { type AppLanguage, getUiCopy, resolveLanguage } from './lib/i18n.ts';
 import { realtimeClient } from './lib/realtime.ts';
 import { HeaderAndNav } from './components/HeaderAndNav.tsx';
@@ -272,11 +281,20 @@ const FALLBACK_BOOTSTRAP: BootstrapData = {
 
 export default function App() {
   const [view, setView] = useState<AppView>(() => parseLocationToView());
-  const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
+  const [bootstrap, setBootstrap] = useState<BootstrapData>(() => {
+    const cached = readCachedBootstrap<BootstrapData>();
+    return cached && cached.settings ? { ...FALLBACK_BOOTSTRAP, ...cached, settings: { ...FALLBACK_BOOTSTRAP.settings, ...cached.settings } } : FALLBACK_BOOTSTRAP;
+  });
   const [backendNotice, setBackendNotice] = useState('');
-  const [homeProducts, setHomeProducts] = useState<Product[]>([]);
+  const [homeProducts, setHomeProducts] = useState<Product[]>(() => {
+    const cached = readCachedBootstrap<BootstrapData>();
+    return Array.isArray(cached?.homeProducts) ? cached.homeProducts : [];
+  });
+  const [aiChatRequested, setAiChatRequested] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const [adminNeedsClaim, setAdminNeedsClaim] = useState(false);
+  const [adminNeedsSetup, setAdminNeedsSetup] = useState(false);
   const [adminHasEnvPasscode, setAdminHasEnvPasscode] = useState(false);
   const [googleOAuthEnabled, setGoogleOAuthEnabled] = useState(false);
 
@@ -320,6 +338,7 @@ export default function App() {
       }
 
       setBootstrap(boot);
+      writeCachedBootstrap(boot);
       if (Array.isArray(boot.homeProducts)) {
         setHomeProducts(boot.homeProducts);
       } else {
@@ -384,11 +403,13 @@ export default function App() {
       const res = await apiFetch<{
         user: User | null;
         adminNeedsClaim: boolean;
+        adminNeedsSetup?: boolean;
         adminHasEnvPasscode: boolean;
         googleOAuthEnabled?: boolean;
       }>('/auth/me');
       setUser(res.user);
       setAdminNeedsClaim(res.adminNeedsClaim);
+      setAdminNeedsSetup(Boolean(res.adminNeedsSetup));
       setAdminHasEnvPasscode(res.adminHasEnvPasscode);
       setGoogleOAuthEnabled(Boolean(res.googleOAuthEnabled));
       await loadWishlist(Boolean(res.user));
@@ -400,6 +421,8 @@ export default function App() {
     } catch {
       setUser(null);
       setUnreadNotificationCount(0);
+    } finally {
+      setAuthChecked(true);
     }
   }, [loadUnreadNotifications]);
 
@@ -443,6 +466,7 @@ export default function App() {
     let cartTimer: ReturnType<typeof setTimeout> | null = null;
 
     const scheduleBootstrap = () => {
+      invalidateApiCache();
       if (bootstrapTimer) clearTimeout(bootstrapTimer);
       bootstrapTimer = setTimeout(() => {
         bootstrapTimer = null;
@@ -610,14 +634,21 @@ export default function App() {
 
     const siteName = settings?.site_name || 'NEXORA';
     const siteTagline = settings?.site_tagline || 'Shop Smart. Sell More. Grow Together.';
-    let title = `${siteName} – Bangladesh Multi-Vendor Marketplace`;
+    const customHomeTitle = settings?.seo_meta_title?.trim();
+    const customHomeDesc = settings?.seo_meta_description?.trim();
+    let title =
+      view.name === 'home' && customHomeTitle
+        ? customHomeTitle
+        : `${siteName} – Bangladesh Multi-Vendor Marketplace`;
     let desc =
       view.name === 'home'
-        ? 'Shop verified electronics, fashion, and lifestyle products in Bangladesh with NEXORA. Discover trusted sellers, competitive prices, and convenient payment options.'
+        ? customHomeDesc ||
+          'Shop verified electronics, fashion, and lifestyle products in Bangladesh with NEXORA. Discover trusted sellers, competitive prices, and convenient payment options.'
         : settings?.site_description ||
           'Shop verified electronics, fashion, and lifestyle products in Bangladesh with NEXORA. Discover trusted sellers, competitive prices, and convenient payment options.';
 
     const isNoIndexNoFollow =
+      settings?.seo_robots_index === false ||
       view.name === 'admin' ||
       view.name === 'seller' ||
       view.name === 'checkout' ||
@@ -635,7 +666,19 @@ export default function App() {
       : 'index, follow';
 
     const canonicalProdOrigin = 'https://nexora-multi-vendor-marketplace-1-1.vercel.app';
-    const siteOrigin = canonicalProdOrigin;
+    let siteOrigin = canonicalProdOrigin;
+    const rawCanonicalOverride = settings?.canonical_base_url?.trim().replace(/\/+$/, '');
+    if (rawCanonicalOverride) {
+      try {
+        const parsedCanonical = new URL(rawCanonicalOverride);
+        const h = parsedCanonical.hostname.toLowerCase();
+        if (parsedCanonical.protocol === 'https:' && h && h !== 'localhost' && h !== '127.0.0.1' && !h.endsWith('.local')) {
+          siteOrigin = parsedCanonical.origin;
+        }
+      } catch {
+        // ignore invalid canonical override
+      }
+    }
     const orgSchema = {
       '@type': 'Organization',
       name: siteName,
@@ -653,7 +696,13 @@ export default function App() {
     };
 
     const canonicalUrl = `${siteOrigin}${viewToPath(view)}`;
-    let ogImageUrl = `${siteOrigin}/nexora-icon-512.png`;
+    const rawCustomOg = settings?.seo_og_image_url?.trim();
+    let ogImageUrl =
+      rawCustomOg && (rawCustomOg.startsWith('https://') || (rawCustomOg.startsWith('/') && !rawCustomOg.startsWith('//')))
+        ? rawCustomOg.startsWith('/')
+          ? `${siteOrigin}${rawCustomOg}`
+          : rawCustomOg
+        : `${siteOrigin}/nexora-icon-512.png`;
     let ldJson: Record<string, unknown> = {
       '@context': 'https://schema.org',
       '@graph':
@@ -887,6 +936,9 @@ export default function App() {
     };
 
     setMeta('meta[name="description"]', 'name', 'description', cleanDesc);
+    if (settings?.seo_keywords?.trim()) {
+      setMeta('meta[name="keywords"]', 'name', 'keywords', settings.seo_keywords.trim());
+    }
     setMeta('meta[name="robots"]', 'name', 'robots', robotsDirective);
     setMeta('meta[property="og:site_name"]', 'property', 'og:site_name', siteName);
     setMeta('meta[property="og:title"]', 'property', 'og:title', title);
@@ -1156,6 +1208,7 @@ export default function App() {
               open={authModalOpen}
               initialMode={authModalMode}
               adminNeedsClaim={adminNeedsClaim}
+              adminNeedsSetup={adminNeedsSetup}
               adminHasEnvPasscode={adminHasEnvPasscode}
               googleOAuthEnabled={googleOAuthEnabled}
               settings={liveSettings}
@@ -1191,6 +1244,7 @@ export default function App() {
           variant="page"
           initialMode={view.mode}
           adminNeedsClaim={adminNeedsClaim}
+          adminNeedsSetup={adminNeedsSetup}
           adminHasEnvPasscode={adminHasEnvPasscode}
           googleOAuthEnabled={googleOAuthEnabled}
           settings={liveSettings}
@@ -1205,6 +1259,9 @@ export default function App() {
 
   // Full-screen Dashboards (Admin / Seller)
   if (view.name === 'admin') {
+    if (!authChecked) {
+      return <RouteFallback />;
+    }
     if (!user || user.role !== 'admin') {
       return (
         <Suspense fallback={<RouteFallback />}>
@@ -1212,6 +1269,7 @@ export default function App() {
             variant="page"
             initialMode="admin"
             adminNeedsClaim={adminNeedsClaim}
+            adminNeedsSetup={adminNeedsSetup}
             adminHasEnvPasscode={adminHasEnvPasscode}
             googleOAuthEnabled={googleOAuthEnabled}
             settings={liveSettings}
@@ -1245,6 +1303,9 @@ export default function App() {
   }
 
   if (view.name === 'seller') {
+    if (!authChecked) {
+      return <RouteFallback />;
+    }
     if (!user || user.role !== 'seller') {
       return (
         <Suspense fallback={<RouteFallback />}>
@@ -1252,6 +1313,7 @@ export default function App() {
             variant="page"
             initialMode="seller-login"
             adminNeedsClaim={adminNeedsClaim}
+            adminNeedsSetup={adminNeedsSetup}
             adminHasEnvPasscode={adminHasEnvPasscode}
             googleOAuthEnabled={googleOAuthEnabled}
             settings={liveSettings}
@@ -1328,16 +1390,7 @@ export default function App() {
       )}
 
       <main className="flex-1">
-        {!bootstrap ? (
-          <div className="max-w-[1320px] mx-auto px-4 lg:px-6 py-4 sm:py-5 space-y-6">
-            <div className="min-h-[260px] sm:min-h-[300px] lg:min-h-[320px] rounded-2xl bg-[#0B1F3A]/90 dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 animate-pulse" />
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
-              {Array.from({ length: 12 }).map((_, i) => (
-                <div key={i} className="h-[132px] rounded-xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 animate-pulse" />
-              ))}
-            </div>
-          </div>
-        ) : view.name === 'home' ? (
+        {view.name === 'home' ? (
           <HomeView
             categories={bootstrap.categories}
             banners={bootstrap.banners}
@@ -1729,6 +1782,7 @@ export default function App() {
             open={authModalOpen}
             initialMode={authModalMode}
             adminNeedsClaim={adminNeedsClaim}
+            adminNeedsSetup={adminNeedsSetup}
             adminHasEnvPasscode={adminHasEnvPasscode}
             googleOAuthEnabled={googleOAuthEnabled}
             settings={liveSettings}
@@ -1739,18 +1793,39 @@ export default function App() {
         </Suspense>
       )}
 
-      <Suspense fallback={null}>
-        <NexoraAiPro
-          user={user}
-          lang={activeLang}
-          recentlyViewedIds={recentlyViewed.map((p) => p.id)}
-          paymentMethods={bootstrap?.paymentMethods || []}
-          settings={liveSettings}
-          onAddProductToCart={(p) => handleAddToCart(p, 1, 'Standard')}
-          onOpenProduct={(slug) => navigate({ name: 'product', slug })}
-          onNavigate={navigate}
-        />
-      </Suspense>
+      {aiChatRequested ? (
+        <Suspense fallback={null}>
+          <NexoraAiPro
+            user={user}
+            lang={activeLang}
+            defaultOpen
+            recentlyViewedIds={recentlyViewed.map((p) => p.id)}
+            paymentMethods={bootstrap?.paymentMethods || []}
+            settings={liveSettings}
+            onAddProductToCart={(p) => handleAddToCart(p, 1, 'Standard')}
+            onOpenProduct={(slug) => navigate({ name: 'product', slug })}
+            onNavigate={navigate}
+          />
+        </Suspense>
+      ) : (
+        <div className="fixed bottom-16 md:bottom-5 right-4 z-40">
+          <button
+            type="button"
+            onClick={() => setAiChatRequested(true)}
+            onMouseEnter={() => {
+              import('./components/NexoraAiPro.tsx').catch(() => {});
+            }}
+            onFocus={() => {
+              import('./components/NexoraAiPro.tsx').catch(() => {});
+            }}
+            aria-label="Open NEXORA AI Support Assistant"
+            className="relative px-4 py-2.5 rounded-xl bg-[#1746A2] hover:bg-[#123985] text-white border border-blue-400/30 shadow-xl flex items-center gap-2 text-xs font-bold tracking-tight cursor-pointer transition-transform active:scale-95"
+          >
+            <Sparkles className="w-4 h-4 text-[#F97316] shrink-0" aria-hidden="true" />
+            <span>{activeLang === 'bn' ? 'NEXORA সাপোর্ট' : 'NEXORA AI'}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -117,8 +117,9 @@ const HeroSection = React.memo(function HeroSection({
             alt={`${siteName} corporate business platform showcase`}
             width={1280}
             height={560}
+            sizes="(max-width: 768px) 100vw, 880px"
             loading="eager"
-            decoding="sync"
+            decoding="async"
             fetchPriority="high"
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover object-right opacity-90"
@@ -517,7 +518,7 @@ export const HomeView = React.memo(function HomeView({
       )}
 
       {/* Why Choose NEXORA? Section matching Design 3 */}
-      <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+      <section className="defer-section max-w-[1320px] mx-auto px-4 lg:px-6">
         <div className="rounded-3xl bg-[#050D25] text-white p-8 sm:p-12 relative overflow-hidden shadow-2xl border border-white/10">
           <div className="absolute inset-0 bg-gradient-to-r from-[#0866FF]/15 via-transparent to-[#00C8FF]/10 pointer-events-none" />
           <div className="relative z-10 max-w-2xl mb-8 space-y-2">
@@ -584,7 +585,7 @@ export const HomeView = React.memo(function HomeView({
 
       {/* Become a Seller Section */}
       {settings.seller_registration_enabled !== false && (
-        <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+        <section className="defer-section max-w-[1320px] mx-auto px-4 lg:px-6">
           <div className="rounded-3xl overflow-hidden bg-gradient-to-r from-[#050D25] via-[#0866FF]/25 to-[#0A1635] border border-white/10 p-8 sm:p-12 text-white flex flex-col lg:flex-row items-center justify-between gap-8 shadow-2xl">
             <div className="space-y-3 max-w-xl">
               <span className="px-3 py-1 rounded-full bg-[#0866FF]/30 border border-[#00C8FF]/40 text-[#00C8FF] text-xs font-bold uppercase tracking-wider">
@@ -625,7 +626,7 @@ export const HomeView = React.memo(function HomeView({
       )}
 
       {/* Marketplace Live Metrics Section (verified live counts only) */}
-      <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+      <section className="defer-section max-w-[1320px] mx-auto px-4 lg:px-6">
         <div className="rounded-3xl bg-[#050D25] border border-white/10 p-8 sm:p-10 grid grid-cols-2 lg:grid-cols-4 gap-6 text-center text-white shadow-xl">
           {[
             {
@@ -655,7 +656,7 @@ export const HomeView = React.memo(function HomeView({
 
       {/* Testimonials */}
       {recentReviews.length > 0 && (
-        <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+        <section className="defer-section max-w-[1320px] mx-auto px-4 lg:px-6">
           <div className="text-center max-w-xl mx-auto mb-8 space-y-2">
             <h2 className="font-display font-extrabold text-2xl sm:text-3xl text-[#17233C] dark:text-white">
               {isBn ? 'গ্রাহকদের মতামত' : 'Customer Testimonials'}
@@ -700,7 +701,7 @@ export const HomeView = React.memo(function HomeView({
       )}
 
       {/* Newsletter Section matching Design 3 */}
-      <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+      <section className="defer-section max-w-[1320px] mx-auto px-4 lg:px-6">
         <div className="rounded-3xl bg-[#050D25] border border-white/10 p-8 sm:p-12 text-center text-white relative overflow-hidden shadow-2xl">
           <div className="absolute inset-0 bg-gradient-to-r from-[#0866FF]/20 via-transparent to-[#00C8FF]/15 pointer-events-none" />
           <div className="relative z-10 max-w-xl mx-auto space-y-4">

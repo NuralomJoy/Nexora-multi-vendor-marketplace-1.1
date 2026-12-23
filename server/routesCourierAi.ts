@@ -1277,7 +1277,7 @@ export function registerCourierAndAiRoutes(router: express.Router, deps: Courier
         ? []
         : (
             await db.all<{ sender_role: string; content: string }>(
-              'SELECT sender_role, content FROM ai_messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT 6',
+              'SELECT sender_role, content FROM ai_messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT 4',
               convId,
               custMsgId
             )

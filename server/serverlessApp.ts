@@ -7,9 +7,11 @@ import {
   buildSitemapXml,
   injectSeoIntoHtml,
   readSpaHtmlTemplate,
+  resolveEffectiveOrigin,
   resolvePageSeo,
 } from './seo.ts';
 import { readUploadedFile, StorageNotConfiguredError } from './storage.ts';
+import { createGzipCompressionMiddleware, perfRequestMiddleware } from './perfMonitor.ts';
 
 let readyPromise: Promise<void> | null = null;
 
@@ -48,6 +50,8 @@ export function createServerlessApp(platformLabel = 'Serverless'): express.Expre
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use(createGzipCompressionMiddleware(512));
+  app.use(perfRequestMiddleware);
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -113,10 +117,18 @@ export function createServerlessApp(platformLabel = 'Serverless'): express.Expre
   );
   app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
-  app.get('/robots.txt', (_req, res) => {
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=300');
-    res.status(200).send(buildRobotsTxt());
+  app.get('/robots.txt', async (_req, res) => {
+    try {
+      await ensureDatabaseReady().catch(() => {});
+      const origin = await resolveEffectiveOrigin();
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.status(200).send(buildRobotsTxt(origin));
+    } catch {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=60');
+      res.status(200).send(buildRobotsTxt());
+    }
   });
 
   // Serve persisted public product & site assets (receipts remain private via /api/payments/receipts/:filename)

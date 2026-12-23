@@ -64,6 +64,7 @@ import { realtimeClient } from '../lib/realtime.ts';
 interface NexoraAiProProps {
   user: User | null;
   lang: AppLanguage;
+  defaultOpen?: boolean;
   recentlyViewedIds?: number[];
   paymentMethods?: PaymentMethodConfig[];
   settings?: SiteSettings;
@@ -1029,6 +1030,7 @@ function OrderDraftForm({
 export const NexoraAiPro: React.FC<NexoraAiProProps> = ({
   user,
   lang,
+  defaultOpen = false,
   recentlyViewedIds = [],
   paymentMethods = [],
   settings,
@@ -1036,7 +1038,7 @@ export const NexoraAiPro: React.FC<NexoraAiProProps> = ({
   onOpenProduct,
   onNavigate,
 }) => {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(defaultOpen));
   const [minimized, setMinimized] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -1107,6 +1109,7 @@ export const NexoraAiPro: React.FC<NexoraAiProProps> = ({
   const requestSeqRef = useRef(0);
   const openRef = useRef(false);
   const minimizedRef = useRef(false);
+  const sendingLockRef = useRef(false);
 
   useEffect(() => {
     convIdRef.current = conversationId;
@@ -1432,7 +1435,8 @@ export const NexoraAiPro: React.FC<NexoraAiProProps> = ({
 
   const sendMessage = async (textOverride?: string, modeOverride?: 'text' | 'voice') => {
     const trimmed = (textOverride ?? input).trim();
-    if (!trimmed || sending) return;
+    if (!trimmed || sending || sendingLockRef.current) return;
+    sendingLockRef.current = true;
 
     stopTtsPlayback();
     setErrorMsg('');
@@ -1465,6 +1469,14 @@ export const NexoraAiPro: React.FC<NexoraAiProProps> = ({
     requestSeqRef.current += 1;
     const mySeq = requestSeqRef.current;
     const myConvId = conversationId;
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    const resetStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        ctrl.abort();
+      }, 20_000);
+    };
+    resetStallTimer();
 
     try {
       const streamHeaders: Record<string, string> = {
@@ -1487,6 +1499,7 @@ export const NexoraAiPro: React.FC<NexoraAiProProps> = ({
           recentlyViewedIds: recentlyViewedIds.slice(0, 8),
         }),
       });
+      resetStallTimer();
 
       if (!resp.ok || !resp.body) {
         const errData = await resp.json().catch(() => ({}));
@@ -1501,6 +1514,7 @@ export const NexoraAiPro: React.FC<NexoraAiProProps> = ({
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
+        resetStallTimer();
         if (requestSeqRef.current !== mySeq) return;
         buffer += decoder.decode(value, { stream: true });
         const parts = buffer.split('\n\n');
@@ -1573,6 +1587,8 @@ export const NexoraAiPro: React.FC<NexoraAiProProps> = ({
         setErrorMsg(err instanceof Error ? err.message : 'Unable to reach NEXORA AI Assistant.');
       }
     } finally {
+      if (stallTimer) clearTimeout(stallTimer);
+      sendingLockRef.current = false;
       if (requestSeqRef.current === mySeq) {
         setSending(false);
         setStreamingMsgId(null);

@@ -24,6 +24,11 @@ import {
 import { analyzeProductImageAndSearch, processVoiceMessageWithAi } from './commerceMultimodal.ts';
 import { processCustomerAiMessage, type AiLanguage } from './nexoraAi.ts';
 import { getAllSettingsMap } from './settingsDefaults.ts';
+import {
+  processFacebookCommentAutomation,
+  dispatchCourierTrackingNotification,
+  scheduleOrRunCustomerFollowup,
+} from './salesAutomation.ts';
 
 function escapeCsvCell(value: unknown): string {
   const s = String(value ?? '');
@@ -1460,6 +1465,128 @@ export function registerCommerceHubRoutes(router: express.Router, deps: Commerce
         settings,
       });
       res.json({ ok: true, result });
+    })
+  );
+
+  // 1. AI Visual Product Recognition Endpoint
+  router.post(
+    '/commerce/ai/visual-search',
+    asyncHandler(async (req, res) => {
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const base64Data = String(body.base64Data || body.image || '').trim();
+      const mimeType = String(body.mimeType || 'image/jpeg').trim();
+      const userNote = String(body.userNote || body.prompt || '').trim();
+      const language: AiLanguage = body.language === 'bn' ? 'bn' : 'en';
+
+      if (!base64Data) {
+        res.status(400).json({ error: 'Provide a base64 image (base64Data).' });
+        return;
+      }
+      const analysis = await analyzeProductImageAndSearch({
+        base64Data,
+        mimeType,
+        userNote,
+        language,
+      });
+      res.json({ ok: true, ...analysis });
+    })
+  );
+
+  // 2. Smart Facebook Comment Automation Endpoint
+  router.post(
+    '/commerce/automation/comments',
+    asyncHandler(async (req, res) => {
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const postId = String(body.postId || 'post_test_1').trim();
+      const commentId = String(body.commentId || `comment_${Date.now()}`).trim();
+      const customerName = String(body.customerName || 'Customer').trim();
+      const commentText = String(body.commentText || body.text || '').trim();
+      const socialPageId = body.socialPageId ? Number(body.socialPageId) : undefined;
+
+      if (!commentText) {
+        res.status(400).json({ error: 'Comment text is required.' });
+        return;
+      }
+      const result = await processFacebookCommentAutomation({
+        socialPageId,
+        postId,
+        commentId,
+        customerName,
+        commentText,
+      });
+      res.json(result);
+    })
+  );
+
+  // 3. Intelligent Customer Follow-up Endpoint
+  router.post(
+    '/commerce/automation/followup',
+    requireAdminPermission('settings'),
+    asyncHandler(async (req, res) => {
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const conversationId = Number(body.conversationId || 0);
+      const triggerReason = String(body.triggerReason || 'price_inquiry');
+      if (!conversationId) {
+        res.status(400).json({ error: 'conversationId is required.' });
+        return;
+      }
+      const result = await scheduleOrRunCustomerFollowup({
+        conversationId,
+        triggerReason,
+      });
+      res.json({ ok: true, ...result });
+    })
+  );
+
+  // 4. Human Takeover (Pause AI / Resume AI via dot command or button)
+  router.post(
+    '/commerce/conversations/:id/ai-toggle',
+    requireAdminPermission('support'),
+    asyncHandler(async (req, res) => {
+      const convId = Number(req.params.id);
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const aiEnabled = body.aiEnabled !== undefined ? (Boolean(body.aiEnabled) ? 1 : 0) : 0;
+
+      if (!convId) {
+        res.status(400).json({ error: 'Invalid conversation ID.' });
+        return;
+      }
+      await db.run('UPDATE conversations SET ai_enabled = ?, updated_at = datetime(\'now\') WHERE id = ?', aiEnabled, convId);
+      await logIntegrationEvent({
+        category: 'ai',
+        provider: 'human-takeover',
+        level: 'info',
+        eventType: aiEnabled ? 'ai_resumed' : 'ai_paused_manual',
+        referenceId: String(convId),
+        message: aiEnabled ? `AI resumed on conversation #${convId}` : `AI paused / human takeover active on conversation #${convId}`,
+      });
+      res.json({ ok: true, aiEnabled: Boolean(aiEnabled) });
+    })
+  );
+
+  // 5. Admin AI Sales Automation Overview & Metrics
+  router.get(
+    '/admin/ai-sales-automation/overview',
+    requireAdminPermission('settings'),
+    asyncHandler(async (_req, res) => {
+      const [followups, comments, notifications, conversationsCount] = await Promise.all([
+        db.all('SELECT * FROM customer_followups ORDER BY id DESC LIMIT 50'),
+        db.all('SELECT * FROM facebook_comment_automations ORDER BY id DESC LIMIT 50'),
+        db.all('SELECT * FROM notification_delivery_logs ORDER BY id DESC LIMIT 50'),
+        db.get<{ c: number }>('SELECT COUNT(*) as c FROM conversations'),
+      ]);
+      res.json({
+        ok: true,
+        stats: {
+          totalFollowups: followups.length,
+          totalCommentAutomations: comments.length,
+          totalNotifications: notifications.length,
+          totalConversations: Number(conversationsCount?.c || 0),
+        },
+        followups,
+        comments,
+        notifications,
+      });
     })
   );
 }

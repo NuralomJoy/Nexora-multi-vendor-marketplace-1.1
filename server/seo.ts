@@ -20,6 +20,8 @@ export interface PageSeoPayload {
   canonicalUrl: string;
   ogType: 'website' | 'product';
   ogImage?: string;
+  siteName?: string;
+  keywords?: string;
   ldJson: Record<string, unknown>;
   noscriptHtml: string;
 }
@@ -41,6 +43,74 @@ function isDisallowedCanonicalHost(hostname: string): boolean {
 export function resolveCanonicalOrigin(): string {
   // Keep the Vercel deployment URL as the only primary canonical origin until explicitly changed.
   return CANONICAL_PRODUCTION_URL;
+}
+
+function parseSeoSettingValue(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+interface SeoSettingOverrides {
+  origin: string;
+  siteName: string;
+  seoMetaTitle: string;
+  seoMetaDescription: string;
+  seoKeywords: string;
+  seoOgImageRaw: string;
+  seoRobotsIndex: boolean;
+}
+
+async function loadSeoSettingOverrides(): Promise<SeoSettingOverrides> {
+  const defaults: SeoSettingOverrides = {
+    origin: CANONICAL_PRODUCTION_URL,
+    siteName: 'NEXORA',
+    seoMetaTitle: '',
+    seoMetaDescription: '',
+    seoKeywords: '',
+    seoOgImageRaw: '',
+    seoRobotsIndex: true,
+  };
+  try {
+    const rows = await db.all<{ key: string; value: string }>(
+      `SELECT key, value FROM site_settings WHERE key IN (
+        'canonical_base_url', 'site_name', 'seo_meta_title', 'seo_meta_description',
+        'seo_keywords', 'seo_og_image_url', 'seo_robots_index'
+      )`
+    );
+    const map: Record<string, unknown> = {};
+    for (const r of rows) {
+      map[r.key] = parseSeoSettingValue(r.value);
+    }
+    const rawCanonical = String(map.canonical_base_url || '').trim().replace(/\/+$/, '');
+    if (rawCanonical) {
+      try {
+        const parsed = new URL(rawCanonical);
+        if (parsed.protocol === 'https:' && !isDisallowedCanonicalHost(parsed.hostname)) {
+          defaults.origin = parsed.origin;
+        }
+      } catch {
+        // ignore invalid configured canonical_base_url
+      }
+    }
+    const configuredSiteName = String(map.site_name || '').trim();
+    if (configuredSiteName) defaults.siteName = configuredSiteName;
+    defaults.seoMetaTitle = String(map.seo_meta_title || '').trim();
+    defaults.seoMetaDescription = String(map.seo_meta_description || '').trim();
+    defaults.seoKeywords = String(map.seo_keywords || '').trim();
+    defaults.seoOgImageRaw = String(map.seo_og_image_url || '').trim();
+    if (map.seo_robots_index === false) defaults.seoRobotsIndex = false;
+  } catch {
+    // Serve defaults cleanly when DB is unavailable
+  }
+  return defaults;
+}
+
+export async function resolveEffectiveOrigin(): Promise<string> {
+  const overrides = await loadSeoSettingOverrides();
+  return overrides.origin;
 }
 
 export function escapeXml(value: string): string {
@@ -94,8 +164,8 @@ function toAbsoluteImageUrl(origin: string, rawUrl?: string): string | undefined
   return undefined;
 }
 
-export function buildRobotsTxt(): string {
-  const origin = resolveCanonicalOrigin();
+export function buildRobotsTxt(customOrigin?: string): string {
+  const origin = customOrigin || resolveCanonicalOrigin();
   return [
     'User-agent: *',
     'Allow: /',
@@ -122,7 +192,14 @@ export function buildRobotsTxt(): string {
 export async function buildSitemapEntries(options?: {
   ensureReady?: () => Promise<void>;
 }): Promise<SitemapEntry[]> {
-  const origin = resolveCanonicalOrigin();
+  if (options?.ensureReady) {
+    try {
+      await options.ensureReady();
+    } catch {
+      // fallback gracefully
+    }
+  }
+  const origin = await resolveEffectiveOrigin();
   const seen = new Set<string>();
   const entries: SitemapEntry[] = [];
 
@@ -290,7 +367,20 @@ export async function resolvePageSeo(
   rawUrl: string,
   options?: { ensureReady?: () => Promise<void> }
 ): Promise<PageSeoPayload> {
-  const origin = resolveCanonicalOrigin();
+  if (options?.ensureReady) {
+    try {
+      await options.ensureReady();
+    } catch {
+      // Serve core metadata safely if DB is temporarily unavailable
+    }
+  }
+  const overrides = await loadSeoSettingOverrides();
+  const origin = overrides.origin;
+  const siteName = overrides.siteName || 'NEXORA';
+  const defaultOgImage = toAbsoluteImageUrl(origin, overrides.seoOgImageRaw) || `${origin}/nexora-icon-512.png`;
+  const applyRobotsPolicy = (r: PageSeoPayload['robots']): PageSeoPayload['robots'] =>
+    !overrides.seoRobotsIndex ? 'noindex, nofollow' : r;
+
   const parsedUrl = new URL(rawUrl || '/', origin);
   const rawPathname = parsedUrl.pathname || '/';
   const pathname = rawPathname.length > 1 ? rawPathname.replace(/\/+$/, '') || '/' : '/';
@@ -301,14 +391,14 @@ export async function resolvePageSeo(
 
   const baseOrg = {
     '@type': 'Organization',
-    name: 'NEXORA',
+    name: siteName,
     url: `${origin}/`,
     logo: `${origin}/nexora-icon-512.png`,
     description: 'Shop Smart. Sell More. Grow Together. Verified multi-vendor marketplace in Bangladesh.',
   };
   const baseWebsite = {
     '@type': 'WebSite',
-    name: 'NEXORA',
+    name: siteName,
     alternateName: 'NEXORA Bangladesh',
     url: `${origin}/`,
     description: 'Shop Smart. Sell More. Grow Together. NEXORA is a Bangladesh multi-vendor marketplace.',
@@ -321,20 +411,23 @@ export async function resolvePageSeo(
 
   // Private / authenticated / non-indexable app routes
   if (PRIVATE_ROUTE_TITLES[pathname]) {
+    const privTitle = siteName === 'NEXORA' ? PRIVATE_ROUTE_TITLES[pathname] : PRIVATE_ROUTE_TITLES[pathname].replace(/NEXORA/g, siteName);
     return {
       status: 200,
-      title: PRIVATE_ROUTE_TITLES[pathname],
+      title: privTitle,
       description: defaultDesc,
       robots: 'noindex, nofollow',
       canonicalUrl: `${origin}${pathname}`,
       ogType: 'website',
+      ogImage: defaultOgImage,
+      siteName,
       ldJson: {
         '@context': 'https://schema.org',
         '@type': 'WebPage',
-        name: PRIVATE_ROUTE_TITLES[pathname],
+        name: privTitle,
         url: `${origin}${pathname}`,
       },
-      noscriptHtml: `<main><h1>${escapeHtml(PRIVATE_ROUTE_TITLES[pathname])}</h1><p>Please enable JavaScript to access your NEXORA account.</p><a href="/">Return to Homepage</a></main>`,
+      noscriptHtml: `<main><h1>${escapeHtml(privTitle)}</h1><p>Please enable JavaScript to access your ${escapeHtml(siteName)} account.</p><a href="/">Return to Homepage</a></main>`,
     };
   }
 
@@ -343,7 +436,6 @@ export async function resolvePageSeo(
     let cats: Array<{ name: string; slug: string }> = [];
     let prods: Array<{ name: string; slug: string; brand: string; selling_price: number; discount_percent: number }> = [];
     try {
-      if (options?.ensureReady) await options.ensureReady();
       const [catRows, prodRows] = await Promise.all([
         db.all<{ name: string; slug: string }>(
           'SELECT name, slug FROM categories WHERE is_visible = 1 ORDER BY sort_order ASC, id ASC LIMIT 24'
@@ -375,14 +467,19 @@ export async function resolvePageSeo(
       })
       .join('');
 
+    const homeTitle = overrides.seoMetaTitle || `${siteName} – Bangladesh Multi-Vendor Marketplace`;
+    const homeDesc = cleanDescription(overrides.seoMetaDescription || defaultDesc, defaultDesc);
+
     return {
       status: 200,
-      title: 'NEXORA – Bangladesh Multi-Vendor Marketplace',
-      description: cleanDescription(defaultDesc, defaultDesc),
-      robots: 'index, follow',
+      title: homeTitle,
+      description: homeDesc,
+      robots: applyRobotsPolicy('index, follow'),
       canonicalUrl: `${origin}/`,
       ogType: 'website',
-      ogImage: `${origin}/nexora-icon-512.png`,
+      ogImage: defaultOgImage,
+      siteName,
+      keywords: overrides.seoKeywords || undefined,
       ldJson: {
         '@context': 'https://schema.org',
         '@graph': [
@@ -390,13 +487,13 @@ export async function resolvePageSeo(
           baseWebsite,
           {
             '@type': 'WebPage',
-            name: 'NEXORA – Bangladesh Multi-Vendor Marketplace',
+            name: homeTitle,
             url: `${origin}/`,
-            description: cleanDescription(defaultDesc, defaultDesc),
+            description: homeDesc,
           },
         ],
       },
-      noscriptHtml: `<main><h1>NEXORA – Bangladesh Multi-Vendor Marketplace</h1><p>${escapeHtml(defaultDesc)}</p>${catLinks ? `<section><h2>Product Categories</h2><ul>${catLinks}</ul></section>` : ''}${prodLinks ? `<section><h2>Featured Products</h2><ul>${prodLinks}</ul></section>` : ''}<nav><a href="/catalog">Browse All Products</a> | <a href="/compare">Compare Products</a> | <a href="/about">About NEXORA</a> | <a href="/contact">Contact Support</a></nav></main>`,
+      noscriptHtml: `<main><h1>${escapeHtml(homeTitle)}</h1><p>${escapeHtml(homeDesc)}</p>${catLinks ? `<section><h2>Product Categories</h2><ul>${catLinks}</ul></section>` : ''}${prodLinks ? `<section><h2>Featured Products</h2><ul>${prodLinks}</ul></section>` : ''}<nav><a href="/catalog">Browse All Products</a> | <a href="/compare">Compare Products</a> | <a href="/about">About ${escapeHtml(siteName)}</a> | <a href="/contact">Contact Support</a></nav></main>`,
     };
   }
 
@@ -1019,6 +1116,13 @@ export function injectSeoIntoHtml(templateHtml: string, seo: PageSeoPayload): st
     /<meta\s+name="description"[\s\S]*?\/?>/i,
     `<meta name="description" content="${safeDesc}" />`
   );
+  if (seo.keywords) {
+    html = upsertMetaTag(
+      html,
+      /<meta\s+name="keywords"[\s\S]*?\/?>/i,
+      `<meta name="keywords" content="${escapeHtml(seo.keywords)}" />`
+    );
+  }
   html = upsertMetaTag(
     html,
     /<meta\s+name="robots"[\s\S]*?\/?>/i,
@@ -1032,7 +1136,7 @@ export function injectSeoIntoHtml(templateHtml: string, seo: PageSeoPayload): st
   html = upsertMetaTag(
     html,
     /<meta\s+property="og:site_name"[\s\S]*?\/?>/i,
-    `<meta property="og:site_name" content="NEXORA" />`
+    `<meta property="og:site_name" content="${escapeHtml(seo.siteName || 'NEXORA')}" />`
   );
   html = upsertMetaTag(
     html,

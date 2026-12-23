@@ -10,6 +10,7 @@ import { buildRobotsTxt, buildSitemapXml, injectSeoIntoHtml, readSpaHtmlTemplate
 import { createApiRouter } from './server/routes.ts';
 import { initRealtimeServer } from './server/realtime.ts';
 import { allowSqliteInProduction, getEnvValidationReport } from './server/env.ts';
+import { createGzipCompressionMiddleware, perfRequestMiddleware } from './server/perfMonitor.ts';
 
 dotenv.config();
 
@@ -20,88 +21,7 @@ const PORT =
   Number.isFinite(rawPort) && rawPort > 0 && (!nginxPort || rawPort !== nginxPort)
     ? rawPort
     : defaultAppPort;
-const COMPRESSIBLE_RE = /^(text\/|application\/(json|javascript|xml|xhtml\+xml)|image\/svg\+xml)/i;
-
-function compressionMiddleware(): express.RequestHandler {
-  return (req, res, next) => {
-    const acceptEnc = String(req.headers['accept-encoding'] || '');
-    if (req.method === 'HEAD' || req.headers.range || !/\bgzip\b/i.test(acceptEnc)) {
-      next();
-      return;
-    }
-
-    const origWrite = res.write.bind(res);
-    const origEnd = res.end.bind(res);
-    let gzipStream: zlib.Gzip | null = null;
-    let decided = false;
-
-    const shouldCompress = () => {
-      if (decided) return Boolean(gzipStream);
-      decided = true;
-      if (res.headersSent) return false;
-      if (res.statusCode < 200 || res.statusCode >= 300 || res.statusCode === 204) return false;
-      if (res.getHeader('Content-Encoding')) return false;
-      const ct = String(res.getHeader('Content-Type') || '');
-      const reqAccept = String(req.headers.accept || '');
-      if (/text\/event-stream/i.test(ct) || /text\/event-stream/i.test(reqAccept)) return false;
-      return COMPRESSIBLE_RE.test(ct);
-    };
-
-    const startGzip = () => {
-      res.removeHeader('Content-Length');
-      res.setHeader('Content-Encoding', 'gzip');
-      const vary = String(res.getHeader('Vary') || '');
-      if (!vary.toLowerCase().includes('accept-encoding')) {
-        res.setHeader('Vary', vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding');
-      }
-      gzipStream = zlib.createGzip({ level: 6 });
-      gzipStream.on('data', (chunk) => origWrite(chunk));
-      gzipStream.on('end', () => origEnd());
-    };
-
-    res.write = ((chunk: unknown, encoding?: unknown, cb?: unknown) => {
-      if (!decided && shouldCompress()) {
-        startGzip();
-      }
-      if (gzipStream) {
-        return gzipStream.write(chunk as string | Uint8Array, encoding as BufferEncoding, cb as (err?: Error | null) => void);
-      }
-      return origWrite(chunk as string | Uint8Array, encoding as BufferEncoding, cb as (err?: Error | null) => void);
-    }) as typeof res.write;
-
-    res.end = ((chunk?: unknown, encoding?: unknown, cb?: unknown) => {
-      if (!decided) {
-        const len = chunk
-          ? Buffer.isBuffer(chunk)
-            ? chunk.length
-            : Buffer.byteLength(String(chunk), typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8')
-          : 0;
-        if (len >= 1024 && shouldCompress()) {
-          startGzip();
-        } else {
-          decided = true;
-        }
-      }
-      if (gzipStream) {
-        let doneCb = cb;
-        let enc = encoding;
-        if (typeof encoding === 'function') {
-          doneCb = encoding;
-          enc = undefined;
-        }
-        if (typeof doneCb === 'function') {
-          res.once('finish', doneCb as () => void);
-        }
-        if (chunk) gzipStream.write(chunk as string | Uint8Array, enc as BufferEncoding);
-        gzipStream.end();
-        return res;
-      }
-      return origEnd(chunk as string | Uint8Array, encoding as BufferEncoding, cb as () => void);
-    }) as typeof res.end;
-
-    next();
-  };
-}
+const compressionMiddleware = () => createGzipCompressionMiddleware(512);
 
 async function startServer() {
   const envReport = getEnvValidationReport();
@@ -164,6 +84,7 @@ async function startServer() {
   });
 
   app.use(compressionMiddleware());
+  app.use(perfRequestMiddleware);
   app.use(
     express.json({
       limit: '6mb',

@@ -37,6 +37,7 @@ interface NexoraAuthProps {
   open?: boolean;
   initialMode: AuthExperienceMode;
   adminNeedsClaim: boolean;
+  adminNeedsSetup?: boolean;
   adminHasEnvPasscode: boolean;
   googleOAuthEnabled?: boolean;
   settings?: SiteSettings;
@@ -115,6 +116,7 @@ export function NexoraAuth({
   open = true,
   initialMode,
   adminNeedsClaim,
+  adminNeedsSetup = false,
   adminHasEnvPasscode,
   googleOAuthEnabled = false,
   settings,
@@ -127,6 +129,9 @@ export function NexoraAuth({
 }: NexoraAuthProps) {
   const [mode, setMode] = useState<AuthExperienceMode>(initialMode);
   const [forgotOrigin, setForgotOrigin] = useState<'login' | 'seller-login'>('login');
+  const [adminSetupView, setAdminSetupView] = useState<boolean>(
+    () => initialMode === 'admin' && Boolean(adminNeedsSetup || adminNeedsClaim)
+  );
 
   const readRemembered = (targetMode: AuthExperienceMode) => {
     if (targetMode === 'admin') return '';
@@ -166,6 +171,7 @@ export function NexoraAuth({
 
   useEffect(() => {
     setMode(initialMode);
+    setAdminSetupView(initialMode === 'admin' && Boolean(adminNeedsSetup || adminNeedsClaim));
     setIdentifier(readRemembered(initialMode));
     setError('');
     setInfo('');
@@ -177,7 +183,7 @@ export function NexoraAuth({
     setShowPassword(false);
     setShowConfirmPassword(false);
     setShowPasscode(false);
-  }, [initialMode, open]);
+  }, [initialMode, open, adminNeedsSetup, adminNeedsClaim]);
 
   useEffect(() => {
     if (variant !== 'modal' || !open || !onClose) return;
@@ -200,6 +206,7 @@ export function NexoraAuth({
       setIdentifier(readRemembered(nextMode));
     }
     setMode(nextMode);
+    setAdminSetupView(nextMode === 'admin' && Boolean(adminNeedsSetup || adminNeedsClaim));
     setError('');
     setInfo('');
     setPassword('');
@@ -265,9 +272,46 @@ export function NexoraAuth({
       }
     }
 
-    if (mode === 'admin' && !passcode) {
-      setError(isBn ? 'অ্যাডমিন পাসকোড দিন।' : 'Please enter your Admin Passcode.');
-      return;
+    if (mode === 'admin') {
+      if (adminSetupView && name.trim().length < 2) {
+        setError(isBn ? 'কমপক্ষে ২ অক্ষরের অ্যাডমিন নাম দিন।' : 'Please enter your full Admin name (at least 2 characters).');
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanId)) {
+        setError(isBn ? 'সঠিক অ্যাডমিন ইমেইল (Gmail) ঠিকানা দিন।' : 'Please enter a valid Admin Email address.');
+        return;
+      }
+      if (adminSetupView) {
+        if (password.length < 8) {
+          setError(isBn ? 'অ্যাডমিন পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।' : 'Admin Password must be at least 8 characters.');
+          return;
+        }
+        if (password !== confirmPassword) {
+          setError(isBn ? 'পাসওয়ার্ড এবং কনফার্ম পাসওয়ার্ড মেলেনি।' : 'Password and Confirm Password do not match.');
+          return;
+        }
+        if (!passcode.trim() || (!adminHasEnvPasscode && passcode.trim().length < 8)) {
+          setError(
+            adminHasEnvPasscode
+              ? isBn
+                ? 'সার্ভারের ADMIN_PASSCODE দিন।'
+                : 'Enter the configured ADMIN_PASSCODE to initialize the primary Admin.'
+              : isBn
+              ? 'কমপক্ষে ৮ অক্ষরের মাস্টার অ্যাডমিন পাসকোড সেট করুন।'
+              : 'Set a Master Admin Passcode (at least 8 characters).'
+          );
+          return;
+        }
+      } else {
+        if (!password) {
+          setError(isBn ? 'অ্যাডমিন পাসওয়ার্ড দিন।' : 'Please enter your Admin Password.');
+          return;
+        }
+        if (!passcode.trim()) {
+          setError(isBn ? 'অ্যাডমিন পাসকোড দিন।' : 'Please enter your Admin Passcode.');
+          return;
+        }
+      }
     }
 
     if (mode === 'forgot') {
@@ -368,13 +412,25 @@ export function NexoraAuth({
         setConfirmPassword('');
         setMode(forgotOrigin);
       } else if (mode === 'admin') {
-        const res = await apiFetch<{ user: User; token: string }>('/auth/admin-passcode-login', {
-          method: 'POST',
-          body: JSON.stringify({
-            passcode,
-            rememberMe,
-          }),
-        });
+        const res = adminSetupView
+          ? await apiFetch<{ user: User; token: string }>('/auth/admin-claim', {
+              method: 'POST',
+              body: JSON.stringify({
+                name: name.trim(),
+                email: cleanId,
+                password,
+                passcode: passcode.trim(),
+              }),
+            })
+          : await apiFetch<{ user: User; token: string }>('/auth/admin-login', {
+              method: 'POST',
+              body: JSON.stringify({
+                email: cleanId,
+                password,
+                passcode: passcode.trim(),
+                rememberMe,
+              }),
+            });
         if (res.user.role !== 'admin') {
           throw new Error(
             isBn
@@ -444,12 +500,22 @@ export function NexoraAuth({
         return {
           brandVariant: 'admin' as const,
           brandSub: isBn ? 'অ্যাডমিন প্যানেল' : 'Admin Panel',
-          welcomeTitle: isBn ? 'অ্যাডমিন অ্যাক্সেস' : 'Admin Access',
-          welcomeSub: isBn
-            ? 'শুধুমাত্র অনুমোদিত অ্যাডমিনিস্ট্রেটরদের জন্য পাসকোড লগইন।'
-            : 'Secure passcode-verified login for marketplace administrators only.',
-          formHeading: isBn ? 'অ্যাডমিন লগইন' : 'Admin Login',
-          formSub: isBn ? 'প্রবেশ করতে আপনার অ্যাডমিন পাসকোড দিন' : 'Enter your Admin Passcode to continue',
+          welcomeTitle: adminSetupView
+            ? isBn ? 'প্রাইমারি অ্যাডমিন সেটআপ' : 'Initialize Primary Admin'
+            : isBn ? 'অ্যাডমিন অ্যাক্সেস' : 'Admin Access',
+          welcomeSub: adminSetupView
+            ? isBn
+              ? 'আপনার অ্যাডমিন Gmail, শক্তিশালী পাসওয়ার্ড এবং পাসকোড দিয়ে সুপার অ্যাডমিন চালু করুন।'
+              : 'Configure your Primary Super Admin account with Email, Password, and Admin Passcode.'
+            : isBn
+            ? 'অ্যাডমিন Gmail, পাসওয়ার্ড এবং পাসকোড যাচাইয়ের মাধ্যমে নিরাপদ প্রবেশ।'
+            : 'Strict 3-factor verification (Email + Password + Admin Passcode) for administrators.',
+          formHeading: adminSetupView
+            ? isBn ? 'অ্যাডমিন সেটআপ' : 'Primary Admin Setup'
+            : isBn ? 'অ্যাডমিন লগইন' : 'Admin Login',
+          formSub: adminSetupView
+            ? isBn ? 'নিরাপদ সুপার অ্যাডমিন অ্যাকাউন্ট তৈরি করুন' : 'Verify server Admin Passcode and set your Admin credentials'
+            : isBn ? 'অ্যাডমিন Gmail, পাসওয়ার্ড ও পাসকোড দিন' : 'Enter your Admin Email, Password, and Admin Passcode',
           illustration: <AdminSecurityIllustration />,
           mobileIllustration: <AdminSecurityIllustration compact />,
         };
@@ -652,8 +718,8 @@ export function NexoraAuth({
 
             <form onSubmit={submitForm} className="space-y-3.5">
               <>
-                  {/* Full Name (Customer Register & Seller Apply) */}
-                  {(mode === 'register-customer' || mode === 'register-seller') && (
+                  {/* Full Name (Customer Register, Seller Apply & Admin Primary Setup) */}
+                  {(mode === 'register-customer' || mode === 'register-seller' || (mode === 'admin' && adminSetupView)) && (
                     <div>
                       <label htmlFor="nx-auth-name" className="sr-only">
                         Full Name
@@ -667,48 +733,54 @@ export function NexoraAuth({
                           autoComplete="name"
                           value={name}
                           onChange={(e) => setName(e.target.value)}
-                          placeholder={isBn ? 'পূর্ণ নাম' : 'Full Name'}
+                          placeholder={mode === 'admin' ? (isBn ? 'অ্যাডমিনের পূর্ণ নাম' : 'Super Admin Full Name') : isBn ? 'পূর্ণ নাম' : 'Full Name'}
                           className={inputFieldCls}
                         />
                       </div>
                     </div>
                   )}
 
-                  {/* Identifier / Email Field (Customer & Seller only — hidden on Admin Passcode Login) */}
-                  {mode !== 'admin' && (
-                    <div>
-                      <label htmlFor="nx-auth-identifier" className="sr-only">
-                        {mode === 'login'
-                          ? 'Email or Username'
-                          : mode === 'seller-login'
-                          ? 'Seller Email or Store Username'
-                          : 'Email Address'}
-                      </label>
-                      <div className={inputWrapCls}>
-                        {mode === 'register-customer' || mode === 'register-seller' || mode === 'forgot' ? (
-                          <Mail className="w-4 h-4 text-[#0645D9] dark:text-blue-400 absolute left-3.5 pointer-events-none" />
-                        ) : (
-                          <UserIcon className="w-4 h-4 text-[#0645D9] dark:text-blue-400 absolute left-3.5 pointer-events-none" />
-                        )}
-                        <input
-                          id="nx-auth-identifier"
-                          type={mode === 'register-customer' || mode === 'register-seller' || mode === 'forgot' ? 'email' : 'text'}
-                          required
-                          autoComplete={mode === 'login' || mode === 'seller-login' ? 'username' : 'email'}
-                          value={identifier}
-                          onChange={(e) => setIdentifier(e.target.value)}
-                          placeholder={
-                            mode === 'login'
-                              ? isBn ? 'ইমেইল বা ইউজারনেম' : 'Email or Username'
-                              : mode === 'seller-login'
-                              ? isBn ? 'সেলার ইমেইল / স্টোর ইউজারনেম' : 'Seller Email / Username'
-                              : isBn ? 'ইমেইল ঠিকানা' : 'Email Address'
-                          }
-                          className={inputFieldCls}
-                        />
-                      </div>
+                  {/* Identifier / Email Field (All Login/Register Modes including 3-Factor Admin Login) */}
+                  <div>
+                    <label htmlFor="nx-auth-identifier" className="sr-only">
+                      {mode === 'login'
+                        ? 'Email or Username'
+                        : mode === 'seller-login'
+                        ? 'Seller Email or Store Username'
+                        : mode === 'admin'
+                        ? 'Admin Email (Gmail)'
+                        : 'Email Address'}
+                    </label>
+                    <div className={inputWrapCls}>
+                      {mode === 'register-customer' || mode === 'register-seller' || mode === 'forgot' || mode === 'admin' ? (
+                        <Mail className="w-4 h-4 text-[#0645D9] dark:text-blue-400 absolute left-3.5 pointer-events-none" />
+                      ) : (
+                        <UserIcon className="w-4 h-4 text-[#0645D9] dark:text-blue-400 absolute left-3.5 pointer-events-none" />
+                      )}
+                      <input
+                        id="nx-auth-identifier"
+                        type={
+                          mode === 'register-customer' || mode === 'register-seller' || mode === 'forgot' || mode === 'admin'
+                            ? 'email'
+                            : 'text'
+                        }
+                        required
+                        autoComplete={mode === 'login' || mode === 'seller-login' ? 'username' : 'email'}
+                        value={identifier}
+                        onChange={(e) => setIdentifier(e.target.value)}
+                        placeholder={
+                          mode === 'admin'
+                            ? isBn ? 'অ্যাডমিন Gmail (যেমন admin@gmail.com)' : 'Admin Gmail (e.g. admin@gmail.com)'
+                            : mode === 'login'
+                            ? isBn ? 'ইমেইল বা ইউজারনেম' : 'Email or Username'
+                            : mode === 'seller-login'
+                            ? isBn ? 'সেলার ইমেইল / স্টোর ইউজারনেম' : 'Seller Email / Username'
+                            : isBn ? 'ইমেইল ঠিকানা' : 'Email Address'
+                        }
+                        className={inputFieldCls}
+                      />
                     </div>
-                  )}
+                  </div>
 
                   {/* Bangladesh Phone (Registration & Seller Application) */}
                   {(mode === 'register-customer' || mode === 'register-seller') && (
@@ -812,67 +884,84 @@ export function NexoraAuth({
                     </div>
                   )}
 
-                  {/* Password Field (Customer & Seller only — hidden on Admin Passcode Login) */}
-                  {mode !== 'admin' && (
-                    <div>
-                      <label htmlFor="nx-auth-password" className="sr-only">
-                        Password
-                      </label>
-                      <div className={inputWrapCls}>
-                        <Lock className="w-4 h-4 text-[#0645D9] dark:text-blue-400 absolute left-3.5 pointer-events-none" />
-                        <input
-                          id="nx-auth-password"
-                          type={showPassword ? 'text' : 'password'}
-                          required
-                          minLength={mode === 'login' || mode === 'seller-login' ? 1 : 6}
-                          autoComplete={
-                            mode === 'register-customer' || mode === 'register-seller' || mode === 'forgot'
-                              ? 'new-password'
-                              : 'current-password'
-                          }
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder={
-                            mode === 'forgot'
-                              ? isBn ? 'নতুন পাসওয়ার্ড' : 'New Password'
-                              : isBn ? 'পাসওয়ার্ড' : 'Password'
-                          }
-                          className={`${inputFieldCls} pr-11`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword((v) => !v)}
-                          aria-label={showPassword ? 'Hide password' : 'Show password'}
-                          className="absolute right-2.5 p-1.5 rounded-lg text-[#6B7280] hover:text-[#111827] dark:text-slate-400 dark:hover:text-white cursor-pointer"
-                        >
-                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-
-                      {/* Password Strength Indicator (Registration / Seller Apply / Reset) */}
-                      {(mode === 'register-customer' || mode === 'register-seller' || mode === 'forgot') &&
-                        password.length > 0 && (
-                          <div className="mt-2 space-y-1">
-                            <div className="grid grid-cols-4 gap-1.5" aria-hidden="true">
-                              {[1, 2, 3, 4].map((level) => (
-                                <div
-                                  key={level}
-                                  className={`h-1.5 rounded-full transition-colors duration-200 ${
-                                    pwStrength.score >= level ? pwStrength.barColor : 'bg-slate-200 dark:bg-slate-700'
-                                  }`}
-                                />
-                              ))}
-                            </div>
-                            <p className={`text-[11px] font-medium ${pwStrength.textColor}`}>
-                              {isBn ? pwStrength.labelBn : pwStrength.labelEn}
-                            </p>
-                          </div>
-                        )}
+                  {/* Password Field (All Login/Register Modes including 3-Factor Admin Login) */}
+                  <div>
+                    <label htmlFor="nx-auth-password" className="sr-only">
+                      Password
+                    </label>
+                    <div className={inputWrapCls}>
+                      <Lock className="w-4 h-4 text-[#0645D9] dark:text-blue-400 absolute left-3.5 pointer-events-none" />
+                      <input
+                        id="nx-auth-password"
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={
+                          mode === 'login' || mode === 'seller-login' || (mode === 'admin' && !adminSetupView)
+                            ? 1
+                            : mode === 'admin'
+                            ? 8
+                            : 6
+                        }
+                        autoComplete={
+                          mode === 'register-customer' ||
+                          mode === 'register-seller' ||
+                          mode === 'forgot' ||
+                          (mode === 'admin' && adminSetupView)
+                            ? 'new-password'
+                            : 'current-password'
+                        }
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder={
+                          mode === 'forgot'
+                            ? isBn ? 'নতুন পাসওয়ার্ড' : 'New Password'
+                            : mode === 'admin' && adminSetupView
+                            ? isBn ? 'অ্যাডমিন পাসওয়ার্ড সেট করুন (৮+ অক্ষর)' : 'Set Admin Password (8+ chars)'
+                            : mode === 'admin'
+                            ? isBn ? 'অ্যাডমিন পাসওয়ার্ড' : 'Admin Password'
+                            : isBn ? 'পাসওয়ার্ড' : 'Password'
+                        }
+                        className={`${inputFieldCls} pr-11`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 p-1.5 rounded-lg text-[#6B7280] hover:text-[#111827] dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
                     </div>
-                  )}
+
+                    {/* Password Strength Indicator */}
+                    {(mode === 'register-customer' ||
+                      mode === 'register-seller' ||
+                      mode === 'forgot' ||
+                      (mode === 'admin' && adminSetupView)) &&
+                      password.length > 0 && (
+                        <div className="mt-2 space-y-1">
+                          <div className="grid grid-cols-4 gap-1.5" aria-hidden="true">
+                            {[1, 2, 3, 4].map((level) => (
+                              <div
+                                key={level}
+                                className={`h-1.5 rounded-full transition-colors duration-200 ${
+                                  pwStrength.score >= level ? pwStrength.barColor : 'bg-slate-200 dark:bg-slate-700'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                          <p className={`text-[11px] font-medium ${pwStrength.textColor}`}>
+                            {isBn ? pwStrength.labelBn : pwStrength.labelEn}
+                          </p>
+                        </div>
+                      )}
+                  </div>
 
                   {/* Confirm Password Field */}
-                  {(mode === 'register-customer' || mode === 'register-seller' || mode === 'forgot') && (
+                  {(mode === 'register-customer' ||
+                    mode === 'register-seller' ||
+                    mode === 'forgot' ||
+                    (mode === 'admin' && adminSetupView)) && (
                     <div>
                       <label htmlFor="nx-auth-confirm-password" className="sr-only">
                         Confirm Password
@@ -906,7 +995,7 @@ export function NexoraAuth({
                     </div>
                   )}
 
-                  {/* Admin Passcode Field (Passcode-only Admin Login) */}
+                  {/* Admin Passcode Field (3-Factor Admin Login & Setup) */}
                   {mode === 'admin' && (
                     <div>
                       <label htmlFor="nx-admin-passcode" className="sr-only">
@@ -919,10 +1008,21 @@ export function NexoraAuth({
                           type={showPasscode ? 'text' : 'password'}
                           required
                           autoComplete="one-time-code"
-                          autoFocus
                           value={passcode}
                           onChange={(e) => setPasscode(e.target.value)}
-                          placeholder={isBn ? 'অ্যাডমিন পাসকোড' : 'Admin Passcode'}
+                          placeholder={
+                            adminSetupView && !adminHasEnvPasscode
+                              ? isBn
+                                ? 'মাস্টার পাসকোড সেট করুন (৮+ অক্ষর)'
+                                : 'Create Admin Passcode (8+ chars)'
+                              : adminSetupView
+                              ? isBn
+                                ? 'সার্ভারের ADMIN_PASSCODE দিন'
+                                : 'Server ADMIN_PASSCODE'
+                              : isBn
+                              ? 'অ্যাডমিন পাসকোড'
+                              : 'Admin Passcode'
+                          }
                           className={`${inputFieldCls} pr-11`}
                         />
                         <button
@@ -938,7 +1038,7 @@ export function NexoraAuth({
                   )}
 
                   {/* Remember Me + Forgot Password Row */}
-                  {(mode === 'login' || mode === 'seller-login' || mode === 'admin') && (
+                  {(mode === 'login' || mode === 'seller-login' || (mode === 'admin' && !adminSetupView)) && (
                     <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
                       <label className="inline-flex items-center gap-2 cursor-pointer text-[#4B5563] dark:text-slate-300 select-none">
                         <input
@@ -961,12 +1061,35 @@ export function NexoraAuth({
                     </div>
                   )}
 
-                  {mode === 'admin' && adminNeedsClaim && !adminHasEnvPasscode && (
-                    <p className="text-[11px] text-[#4B5563] dark:text-slate-300 bg-[#F5F8FF] dark:bg-slate-800 border border-[#DCE4F5] dark:border-slate-700 rounded-xl p-2.5">
-                      {isBn
-                        ? 'সার্ভারে অ্যাডমিন পাসকোড কনফিগার করা না থাকলে অ্যাডমিন লগইন বন্ধ থাকবে।'
-                        : 'Admin Passcode login is unavailable until configured on the server.'}
-                    </p>
+                  {mode === 'admin' && (adminNeedsSetup || adminNeedsClaim) && (
+                    <div className="text-[11px] text-[#4B5563] dark:text-slate-300 bg-[#F5F8FF] dark:bg-slate-800 border border-[#DCE4F5] dark:border-slate-700 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                      <span>
+                        {adminSetupView
+                          ? adminHasEnvPasscode
+                            ? isBn
+                              ? 'ADMIN_PASSCODE যাচাই করে প্রথম অ্যাডমিন অ্যাকাউন্ট তৈরি করুন।'
+                              : 'Verify ADMIN_PASSCODE to register your Primary Admin Gmail & Password.'
+                            : isBn
+                            ? 'প্রথমবার সুপার অ্যাডমিন অ্যাকাউন্ট সেটআপ।'
+                            : 'First-time Primary Super Admin initialization.'
+                          : isBn
+                          ? 'প্রাথমিক অ্যাডমিন অ্যাকাউন্ট এখনও তৈরি হয়নি?'
+                          : 'Primary Admin account not initialized yet?'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdminSetupView((v) => !v);
+                          setError('');
+                          setInfo('');
+                        }}
+                        className="font-bold text-[#0645D9] dark:text-blue-400 hover:underline shrink-0 cursor-pointer"
+                      >
+                        {adminSetupView
+                          ? isBn ? 'লগইন করুন' : 'Admin Login'
+                          : isBn ? 'সেটআপ করুন' : 'Setup Admin'}
+                      </button>
+                    </div>
                   )}
 
                   {/* Primary Submit Button */}
@@ -1003,7 +1126,9 @@ export function NexoraAuth({
                         ? isBn ? 'সেলার আবেদন জমা দিন' : 'Submit Seller Application'
                         : mode === 'forgot'
                         ? isBn ? 'পাসওয়ার্ড আপডেট করুন' : 'Update Password'
-                        : isBn ? 'অ্যাডমিন হিসেবে লগইন' : 'Login as Admin'}
+                        : adminSetupView
+                        ? isBn ? 'প্রাইমারি অ্যাডমিন চালু করুন' : 'Initialize Primary Admin'
+                        : isBn ? 'অ্যাডমিন হিসেবে লগইন' : 'Verify & Login as Admin'}
                     </span>
                   </button>
 

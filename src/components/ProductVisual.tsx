@@ -131,7 +131,7 @@ export function ProductVisual({
         onError={() => setImgFailed(true)}
         className={`${className} ${fit === 'contain' ? 'object-contain' : 'object-cover'}`}
         loading={priority ? 'eager' : 'lazy'}
-        decoding={priority ? 'sync' : 'async'}
+        decoding="async"
         fetchPriority={priority ? 'high' : undefined}
       />
     );

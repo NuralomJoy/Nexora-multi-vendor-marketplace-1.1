@@ -215,11 +215,11 @@ async function main(): Promise<void> {
     assert.equal(health.data.database, 'sqlite');
     assert.equal(health.data.paymentMode, 'manual_verification');
     assert.ok(typeof health.data.dbLatencyMs === 'number' && health.data.dbLatencyMs >= 0);
-    assert.ok(health.data.migrationVersion && health.data.migrationVersion.startsWith('013_'), `Expected migration 013_*, got ${health.data.migrationVersion}`);
+    assert.ok(health.data.migrationVersion && health.data.migrationVersion.startsWith('014_'), `Expected migration 014_*, got ${health.data.migrationVersion}`);
 
     // Verify schema_migrations rows exist
     const migrations = await db.all<{ version: string }>('SELECT version FROM schema_migrations ORDER BY version ASC');
-    assert.ok(migrations.length >= 13, 'Expected at least 13 recorded schema migrations');
+    assert.ok(migrations.length >= 14, 'Expected at least 14 recorded schema migrations');
 
     // Verify bootstrap defaults
     const boot = await reqJson<{
@@ -1696,16 +1696,21 @@ async function main(): Promise<void> {
     });
     assert.equal(adminPortalLegacy.status, 403, '/auth/login must reject portal=admin so only passcode endpoint is accepted');
 
-    // Admin succeeds via dedicated passcode-only login endpoint without email or password
+    // Admin succeeds via dedicated 3-factor admin login endpoint (email + password + passcode)
     const adminPasscodeOk = await reqJson<{ token: string; user: { id: number; role: string; username?: string } }>(
       baseUrl,
       '/auth/admin-passcode-login',
       {
         method: 'POST',
-        body: { passcode: 'AdminPasscode!2026', rememberMe: false },
+        body: {
+          email: 'admin@nexora.test',
+          password: 'StrongPassword123',
+          passcode: 'AdminPasscode!2026',
+          rememberMe: false,
+        },
       }
     );
-    assert.equal(adminPasscodeOk.status, 200, 'Admin passcode-only login must succeed');
+    assert.equal(adminPasscodeOk.status, 200, 'Admin 3-factor login must succeed');
     assert.equal(adminPasscodeOk.data.user.role, 'admin');
     assert.equal(adminPasscodeOk.data.user.username, 'admin');
 
@@ -1849,7 +1854,7 @@ async function main(): Promise<void> {
 
     pass('Admin portal RBAC, username login, full profile persistence & profile-images storage verified');
 
-    console.log('14. Verifying Passcode-Only Admin Login, ADMIN_PASSCODE Override, Session Revocation & Brute-Force Lockout...');
+    console.log('14. Verifying 3-Factor Admin Login, ADMIN_PASSCODE Override, Dashboard Metrics, Settings, Session Revocation & Lockout...');
     // Non-portal /auth/login bypass for admins must stay blocked (403)
     const adminNoPortalBypass = await reqJson(baseUrl, '/auth/login', {
       method: 'POST',
@@ -1858,7 +1863,21 @@ async function main(): Promise<void> {
     assert.equal(adminNoPortalBypass.status, 403, 'Admin email/password login via /auth/login must return 403');
     assert.equal(adminNoPortalBypass.headers.get('set-cookie'), null);
 
-    // /auth/admin-passcode-login & /auth/admin-login strict passcode-only validation
+    // /auth/admin-passcode-login & /auth/admin-login strict 3-factor validation (email + password + passcode)
+    const adminMissingEmail = await reqJson(baseUrl, '/auth/admin-login', {
+      method: 'POST',
+      body: { password: 'StrongPassword123', passcode: 'AdminPasscode!2026' },
+    });
+    assert.equal(adminMissingEmail.status, 400, '/auth/admin-login must require valid admin email');
+    assert.equal(adminMissingEmail.headers.get('set-cookie'), null);
+
+    const adminMissingPassword = await reqJson(baseUrl, '/auth/admin-login', {
+      method: 'POST',
+      body: { email: 'admin@nexora.test', passcode: 'AdminPasscode!2026' },
+    });
+    assert.equal(adminMissingPassword.status, 400, '/auth/admin-login must require password');
+    assert.equal(adminMissingPassword.headers.get('set-cookie'), null);
+
     const adminMissingPasscode = await reqJson(baseUrl, '/auth/admin-passcode-login', {
       method: 'POST',
       body: { email: 'admin@nexora.test', password: 'StrongPassword123' },
@@ -1866,24 +1885,42 @@ async function main(): Promise<void> {
     assert.equal(adminMissingPasscode.status, 400, '/auth/admin-passcode-login must require passcode');
     assert.equal(adminMissingPasscode.headers.get('set-cookie'), null);
 
+    // Customer & seller accounts must receive 403 on admin portal
+    const nonAdminDenied = await reqJson(baseUrl, '/auth/admin-login', {
+      method: 'POST',
+      body: { email: 'ayesha.updated@nexora.test', password: 'CustomerPassword123', passcode: 'AdminPasscode!2026' },
+    });
+    assert.equal(nonAdminDenied.status, 403, 'Customer account must receive 403 on /auth/admin-login');
+
+    const adminWrongPassword = await reqJson(baseUrl, '/auth/admin-login', {
+      method: 'POST',
+      body: { email: 'admin@nexora.test', password: 'WrongPassword123', passcode: 'AdminPasscode!2026' },
+    });
+    assert.equal(adminWrongPassword.status, 401);
+    assert.equal(adminWrongPassword.headers.get('set-cookie'), null);
+
     const adminWrongPasscode = await reqJson(baseUrl, '/auth/admin-passcode-login', {
       method: 'POST',
-      body: { passcode: 'WrongPasscode123' },
+      body: { email: 'admin@nexora.test', password: 'StrongPassword123', passcode: 'WrongPasscode123' },
     });
     assert.equal(adminWrongPasscode.status, 401);
     assert.equal(adminWrongPasscode.headers.get('set-cookie'), null);
+
+    // Reset failed_attempts counter before env override tests
+    await db.run("UPDATE admin_security SET failed_attempts = 0, locked_until = '' WHERE user_id = (SELECT id FROM users WHERE LOWER(email) = 'admin@nexora.test')");
 
     // ADMIN_PASSCODE env var takes authoritative precedence over DB hash and never leaks in response
     const prevEnvPass = process.env.ADMIN_PASSCODE;
     process.env.ADMIN_PASSCODE = 'EnvMasterPass!2026';
     try {
-      const envMe = await reqJson<{ adminHasEnvPasscode: boolean; adminPasscodeConfigured: boolean }>(baseUrl, '/auth/me');
+      const envMe = await reqJson<{ adminHasEnvPasscode: boolean; adminPasscodeConfigured: boolean; adminNeedsSetup: boolean }>(baseUrl, '/auth/me');
       assert.equal(envMe.data.adminHasEnvPasscode, true);
       assert.equal(envMe.data.adminPasscodeConfigured, true);
+      assert.equal(envMe.data.adminNeedsSetup, false);
 
       const dbPassRejectedUnderEnv = await reqJson(baseUrl, '/auth/admin-passcode-login', {
         method: 'POST',
-        body: { passcode: 'AdminPasscode!2026' },
+        body: { email: 'admin@nexora.test', password: 'StrongPassword123', passcode: 'AdminPasscode!2026' },
       });
       assert.equal(dbPassRejectedUnderEnv.status, 401, 'ADMIN_PASSCODE env var must override stored DB hash');
 
@@ -1892,10 +1929,10 @@ async function main(): Promise<void> {
         '/auth/admin-passcode-login',
         {
           method: 'POST',
-          body: { passcode: 'EnvMasterPass!2026', rememberMe: true },
+          body: { email: 'admin@nexora.test', password: 'StrongPassword123', passcode: 'EnvMasterPass!2026', rememberMe: true },
         }
       );
-      assert.equal(envPassOk.status, 200, `Valid ADMIN_PASSCODE login failed: ${envPassOk.text}`);
+      assert.equal(envPassOk.status, 200, `Valid 3-factor ADMIN_PASSCODE login failed: ${envPassOk.text}`);
       assert.equal(envPassOk.data.user.role, 'admin');
       assert.ok(!envPassOk.text.includes('EnvMasterPass!2026'), 'API response must never echo ADMIN_PASSCODE');
       assert.ok(!envPassOk.text.includes('passcode_hash'), 'API response must never expose passcode_hash');
@@ -1903,9 +1940,9 @@ async function main(): Promise<void> {
       // Accidental paste whitespace must still verify against trimmed ADMIN_PASSCODE
       const envPassTrimmed = await reqJson<{ user: { role: string } }>(baseUrl, '/auth/admin-passcode-login', {
         method: 'POST',
-        body: { passcode: '  EnvMasterPass!2026  ', rememberMe: true },
+        body: { email: '  ADMIN@NEXORA.TEST  ', password: 'StrongPassword123', passcode: '  EnvMasterPass!2026  ', rememberMe: true },
       });
-      assert.equal(envPassTrimmed.status, 200, 'Trimmed paste whitespace around ADMIN_PASSCODE should succeed');
+      assert.equal(envPassTrimmed.status, 200, 'Trimmed paste whitespace around email/ADMIN_PASSCODE should succeed');
 
       // /admin/security/me must accurately report env precedence, and silent DB rotation must return 409
       const envSecMe = await reqJson<{ security: { passcodeSource: string; envOverrideActive: boolean } }>(
@@ -1928,21 +1965,21 @@ async function main(): Promise<void> {
       else process.env.ADMIN_PASSCODE = prevEnvPass;
     }
 
-    // Valid passcode-only login via /auth/admin-login sets HttpOnly cookie and returns token
+    // Valid 3-factor login via /auth/admin-login sets HttpOnly cookie and returns token
     const adminPasscodeLoginOk = await reqJson<{ token: string; user: { id: number; role: string; email: string } }>(
       baseUrl,
       '/auth/admin-login',
       {
         method: 'POST',
-        body: { passcode: 'AdminPasscode!2026', rememberMe: true },
+        body: { email: 'admin@nexora.test', password: 'StrongPassword123', passcode: 'AdminPasscode!2026', rememberMe: true },
       }
     );
-    assert.equal(adminPasscodeLoginOk.status, 200, `Valid passcode-only admin login failed: ${adminPasscodeLoginOk.text}`);
+    assert.equal(adminPasscodeLoginOk.status, 200, `Valid 3-factor admin login failed: ${adminPasscodeLoginOk.text}`);
     const adminSetCookie = adminPasscodeLoginOk.headers.get('set-cookie') || '';
     assert.ok(adminSetCookie.includes('HttpOnly') && adminSetCookie.includes('nexora_session='), 'Admin session cookie must be HttpOnly');
     let liveAdminToken = adminPasscodeLoginOk.data.token;
 
-    // Protected admin endpoints enforce auth & verify KPIs (Total Revenue, Total Orders, Customers, Sellers, Products, Pending Sellers)
+    // Protected admin endpoints enforce auth & verify expanded KPIs (Revenue, Orders, Pending Orders, Customers, Sellers, Low Stock, Recent Transactions)
     assert.equal((await reqJson(baseUrl, '/admin/security/me')).status, 403);
     assert.equal((await reqJson(baseUrl, '/admin/security/me', { token: updatedCustToken })).status, 403);
 
@@ -1950,16 +1987,64 @@ async function main(): Promise<void> {
       kpis: {
         confirmedSales: number;
         totalOrders: number;
+        pendingOrders: number;
         totalCustomers: number;
         totalSellers: number;
         pendingSellers: number;
         totalProducts: number;
+        lowStockCount: number;
+        lowStockThreshold: number;
       };
+      lowStockProducts: Array<{ id: number; name: string; stock: number }>;
+      recentTransactions: Array<{ id: number; order_number: string; total_bdt: number }>;
     }>(baseUrl, '/admin/dashboard', { token: liveAdminToken });
     assert.equal(dashKpiRes.status, 200);
     assert.equal(typeof dashKpiRes.data.kpis.confirmedSales, 'number');
+    assert.equal(typeof dashKpiRes.data.kpis.pendingOrders, 'number');
     assert.equal(typeof dashKpiRes.data.kpis.pendingSellers, 'number');
+    assert.equal(typeof dashKpiRes.data.kpis.lowStockCount, 'number');
+    assert.ok(Array.isArray(dashKpiRes.data.lowStockProducts), 'Dashboard must return lowStockProducts array');
+    assert.ok(Array.isArray(dashKpiRes.data.recentTransactions), 'Dashboard must return recentTransactions array');
     assert.ok(dashKpiRes.data.kpis.totalProducts >= 1);
+
+    // Verify new SEO, Canonical & Commission settings validation + persistence, then restore defaults before Suite 15
+    const badCanonicalSave = await reqJson(baseUrl, '/admin/settings', {
+      method: 'PUT',
+      token: liveAdminToken,
+      body: { canonical_base_url: 'http://insecure.local' },
+    });
+    assert.equal(badCanonicalSave.status, 400, 'Non-HTTPS canonical_base_url must be rejected');
+
+    const newSettingsSave = await reqJson<{ ok: boolean; settings: Record<string, unknown> }>(baseUrl, '/admin/settings', {
+      method: 'PUT',
+      token: liveAdminToken,
+      body: {
+        seo_meta_title: 'NEXORA Custom SEO Title',
+        seo_meta_description: 'Custom verified marketplace description',
+        seo_keywords: 'nexora, marketplace, dhaka',
+        seo_robots_index: true,
+        commission_calculation_mode: 'net_after_discount',
+      },
+    });
+    assert.equal(newSettingsSave.status, 200, `Saving new website settings failed: ${newSettingsSave.text}`);
+    assert.equal(newSettingsSave.data.settings.seo_meta_title, 'NEXORA Custom SEO Title');
+    assert.equal(newSettingsSave.data.settings.commission_calculation_mode, 'net_after_discount');
+
+    // Restore SEO defaults so Suite 15 tests exact baseline SSR HTML
+    const restoreSeoDefaults = await reqJson(baseUrl, '/admin/settings', {
+      method: 'PUT',
+      token: liveAdminToken,
+      body: {
+        seo_meta_title: '',
+        seo_meta_description: '',
+        seo_keywords: '',
+        seo_og_image_url: '',
+        seo_robots_index: true,
+        canonical_base_url: '',
+        commission_calculation_mode: 'per_order_item',
+      },
+    });
+    assert.equal(restoreSeoDefaults.status, 200);
 
     // Admin security summary + profile/email change requires currentPassword
     const secMeRes = await reqJson<{
@@ -2022,15 +2107,15 @@ async function main(): Promise<void> {
 
     const oldPasscodeFails = await reqJson(baseUrl, '/auth/admin-passcode-login', {
       method: 'POST',
-      body: { passcode: 'AdminPasscode!2026' },
+      body: { email: 'root.admin@nexora.test', password: 'UpdatedAdminPass!2026', passcode: 'AdminPasscode!2026' },
     });
     assert.equal(oldPasscodeFails.status, 401, 'Old passcode must fail immediately after rotation');
 
     const newCredentialsLogin = await reqJson<{ token: string }>(baseUrl, '/auth/admin-passcode-login', {
       method: 'POST',
-      body: { passcode: 'RotatedPasscode!2026' },
+      body: { email: 'root.admin@nexora.test', password: 'UpdatedAdminPass!2026', passcode: 'RotatedPasscode!2026' },
     });
-    assert.equal(newCredentialsLogin.status, 200, `Updated passcode admin login failed: ${newCredentialsLogin.text}`);
+    assert.equal(newCredentialsLogin.status, 200, `Updated 3-factor admin login failed: ${newCredentialsLogin.text}`);
     const priorSessionToken = liveAdminToken;
     liveAdminToken = newCredentialsLogin.data.token;
 
@@ -2077,25 +2162,25 @@ async function main(): Promise<void> {
     assert.equal(backupAudit.data.tables.admin_security, undefined, 'Database backup must never expose admin_security hashes');
     assert.equal(backupAudit.data.tables.admin_roles, undefined, 'Database backup must never expose admin_roles internals');
 
-    // Brute-force lockout after 5 consecutive failed admin passcode attempts
+    // Brute-force lockout after 5 consecutive failed 3-factor admin attempts
     for (let attempt = 1; attempt <= 4; attempt++) {
       const failRes = await reqJson(baseUrl, '/auth/admin-passcode-login', {
         method: 'POST',
-        body: { passcode: 'WrongPasscodeAttempt' },
+        body: { email: 'root.admin@nexora.test', password: 'UpdatedAdminPass!2026', passcode: 'WrongPasscodeAttempt' },
       });
       assert.equal(failRes.status, 401, `Attempt ${attempt} before lockout should return 401`);
     }
     const fifthFailRes = await reqJson(baseUrl, '/auth/admin-passcode-login', {
       method: 'POST',
-      body: { passcode: 'WrongPasscodeAttempt' },
+      body: { email: 'root.admin@nexora.test', password: 'UpdatedAdminPass!2026', passcode: 'WrongPasscodeAttempt' },
     });
-    assert.equal(fifthFailRes.status, 429, '5th consecutive failed admin passcode attempt must trigger 15-minute lockout (429)');
+    assert.equal(fifthFailRes.status, 429, '5th consecutive failed admin attempt must trigger 15-minute lockout (429)');
 
     const lockedEvenValid = await reqJson(baseUrl, '/auth/admin-passcode-login', {
       method: 'POST',
-      body: { passcode: 'RotatedPasscode!2026' },
+      body: { email: 'root.admin@nexora.test', password: 'UpdatedAdminPass!2026', passcode: 'RotatedPasscode!2026' },
     });
-    assert.equal(lockedEvenValid.status, 429, 'Locked admin account must reject even valid passcode until lock expires');
+    assert.equal(lockedEvenValid.status, 429, 'Locked admin account must reject even valid credentials until lock expires');
 
     // Verify Supabase admin security + RLS SQL scripts exist cleanly
     const adminSecSql = fs.readFileSync(path.join(ORIGINAL_CWD, 'supabase/admin_security_and_roles.sql'), 'utf8');
@@ -2104,7 +2189,7 @@ async function main(): Promise<void> {
     const rlsSql = fs.readFileSync(path.join(ORIGINAL_CWD, 'supabase/rls_hardening.sql'), 'utf8');
     assert.ok(rlsSql.includes("'admin_roles'") && rlsSql.includes("'admin_security'"));
 
-    pass('Passcode-only admin login, ADMIN_PASSCODE precedence, session revocation, lockout & SQL hardening verified');
+    pass('3-factor admin login, ADMIN_PASSCODE precedence, overview KPIs, settings, session revocation, lockout & SQL hardening verified');
 
     console.log('15. Verifying Google Search Console Sitemap, Robots.txt, Canonical URLs & Vercel Config...');
     const { buildRobotsTxt, buildSitemapXml, CANONICAL_PRODUCTION_URL, resolveCanonicalOrigin } = await import('../server/seo.ts');
@@ -3674,9 +3759,146 @@ async function main(): Promise<void> {
     assert.equal(secRes.status, 200);
     assert.ok(secRes.data.safeguards.length >= 4);
 
-    pass('NEXORA AI Commerce Hub (Unified Inbox, 6 channels, 6 couriers encrypted/honest, Order Book, A4 Invoice, Parcel Sticker, Image AI, Rules, Settings, Logs & Security) verified');
+    // 10. AI Sales Assistant Automation (Visual Recognition, Comment Automation, Follow-up, Human Takeover, Overview)
+    const visSearchRes = await reqJson<{ ok: boolean; matchedProducts: unknown[]; clarifyingQuestion: string }>(
+      baseUrl,
+      '/commerce/ai/visual-search',
+      { method: 'POST', body: { base64Data: VALID_PNG_DATA_URL, mimeType: 'image/png', userNote: 'smart watch' } }
+    );
+    assert.equal(visSearchRes.status, 200);
+    assert.ok(visSearchRes.data.clarifyingQuestion);
 
-    console.log(`\nALL ${passed} CHECKS ACROSS 20 INTEGRATION TEST SUITES PASSED CLEANLY.`);
+    const commentAutoRes = await reqJson<{ ok: boolean; publicReply: string }>(
+      baseUrl,
+      '/commerce/automation/comments',
+      { method: 'POST', body: { postId: 'p1', commentId: 'c1', customerName: 'Karim', commentText: 'এই পণ্যের দাম কত?' } }
+    );
+    assert.equal(commentAutoRes.status, 200);
+    assert.ok(commentAutoRes.data.publicReply.includes('দাম'));
+
+    const convoListRes = await reqJson<{ conversations: Array<{ id: number; ai_enabled?: number }> }>(baseUrl, '/admin/commerce/inbox', { token: activeAdminToken });
+    if (convoListRes.status === 200 && convoListRes.data.conversations.length > 0) {
+      const targetConv = convoListRes.data.conversations.find((c) => Number(c.ai_enabled ?? 1) === 1) || convoListRes.data.conversations[0];
+      const testConvId = targetConv.id;
+      if (Number(targetConv.ai_enabled ?? 1) === 0) {
+        await reqJson(baseUrl, `/commerce/conversations/${testConvId}/ai-toggle`, {
+          method: 'POST',
+          token: activeAdminToken,
+          body: { aiEnabled: true },
+        });
+      }
+      const followupRes = await reqJson<{ ok: boolean; scheduled: boolean }>(baseUrl, '/commerce/automation/followup', {
+        method: 'POST',
+        token: activeAdminToken,
+        body: { conversationId: testConvId, triggerReason: 'price_inquiry' },
+      });
+      assert.equal(followupRes.status, 200);
+      assert.equal(followupRes.data.scheduled, true);
+
+      const toggleRes = await reqJson<{ ok: boolean; aiEnabled: boolean }>(baseUrl, `/commerce/conversations/${testConvId}/ai-toggle`, {
+        method: 'POST',
+        token: activeAdminToken,
+        body: { aiEnabled: false },
+      });
+      assert.equal(toggleRes.status, 200);
+      assert.equal(toggleRes.data.aiEnabled, false);
+
+      // Re-enable AI
+      await reqJson(baseUrl, `/commerce/conversations/${testConvId}/ai-toggle`, {
+        method: 'POST',
+        token: activeAdminToken,
+        body: { aiEnabled: true },
+      });
+    }
+
+    const autoOverviewRes = await reqJson<{ ok: boolean; stats: { totalFollowups: number } }>(baseUrl, '/admin/ai-sales-automation/overview', {
+      token: activeAdminToken,
+    });
+    assert.equal(autoOverviewRes.status, 200);
+    assert.ok(typeof autoOverviewRes.data.stats.totalFollowups === 'number');
+
+    pass('NEXORA AI Sales Assistant & Commerce Automation (Visual Recognition, Interactive Cards, Comment Automation, Courier Tracking Notifications, Customer Follow-up, Dot Human Takeover & Control Center) verified');
+
+    console.log('21. Verifying Gzip HTTP Compression, Web Vitals Telemetry & Admin Performance Monitoring...');
+    const perfApp = createServerlessApp('PerfTest');
+    const perfServer = http.createServer(perfApp);
+    await new Promise<void>((resolve) => perfServer.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const perfPort = (perfServer.address() as { port: number }).port;
+      const perfApiBase = `http://127.0.0.1:${perfPort}/api`;
+
+      // Verify genuine gzip Content-Encoding and reduced wire bytes via raw http.request
+      const gzipCheck = await new Promise<{ status: number; encoding: string; wireBytes: number; decodedLen: number }>((resolve, reject) => {
+        const target = new URL(`${perfApiBase}/bootstrap?includeProducts=1`);
+        const req = http.request(
+          {
+            hostname: target.hostname,
+            port: Number(target.port),
+            path: target.pathname + target.search,
+            method: 'GET',
+            headers: { 'Accept-Encoding': 'gzip' },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', async () => {
+              const rawBuf = Buffer.concat(chunks);
+              const enc = String(res.headers['content-encoding'] || '');
+              let decodedLen = rawBuf.length;
+              if (enc === 'gzip') {
+                const zlibMod = await import('zlib');
+                decodedLen = zlibMod.default.gunzipSync(rawBuf).length;
+              }
+              resolve({
+                status: res.statusCode || 0,
+                encoding: enc,
+                wireBytes: rawBuf.length,
+                decodedLen,
+              });
+            });
+          }
+        );
+        req.on('error', reject);
+        req.end();
+      });
+      assert.equal(gzipCheck.status, 200);
+      assert.equal(gzipCheck.encoding, 'gzip', 'Large /api/bootstrap JSON response must be gzip-compressed');
+      assert.ok(gzipCheck.wireBytes < gzipCheck.decodedLen, 'Gzip wire bytes must be smaller than uncompressed JSON');
+
+      // Verify POST /api/perf/vitals records clamped anonymous Web Vitals cleanly
+      const vitalsPostRes = await reqJson<{ ok: boolean }>(perfApiBase, '/perf/vitals', {
+        method: 'POST',
+        body: { fcpMs: 620, lcpMs: 1180, ttfbMs: 42, inpMs: 48, cls: 0.012, pageLoadMs: 1320, effectiveType: '4g' },
+      });
+      assert.equal(vitalsPostRes.status, 202);
+      assert.equal(vitalsPostRes.data.ok, true);
+
+      // Verify GET /api/admin/performance enforces Admin RBAC
+      const perfGuestRes = await reqJson(perfApiBase, '/admin/performance');
+      assert.ok(perfGuestRes.status === 401 || perfGuestRes.status === 403, 'Guest must be blocked from /admin/performance');
+      const perfCustRes = await reqJson(perfApiBase, '/admin/performance', { token: updatedCustToken });
+      assert.ok(perfCustRes.status === 401 || perfCustRes.status === 403, 'Customer must be blocked from /admin/performance');
+
+      const perfAdminRes = await reqJson<{
+        api: { totalRequests: number; avgLatencyMs: number; p95LatencyMs: number };
+        database: { totalQueries: number; avgQueryMs: number };
+        ai: { totalTurns: number; avgFirstTokenMs: number; cacheHitRatePct: number };
+        webVitals: { sampleCount: number; fcpMs: number; lcpMs: number; cls: number };
+        slowEndpoints: Array<{ method: string; path: string; count: number; avgMs: number; p95Ms: number }>;
+      }>(perfApiBase, '/admin/performance', { token: activeAdminToken });
+      assert.equal(perfAdminRes.status, 200);
+      assert.ok(perfAdminRes.data.api.totalRequests >= 1);
+      assert.ok(perfAdminRes.data.database.totalQueries >= 1);
+      assert.ok(perfAdminRes.data.webVitals.sampleCount >= 1);
+      assert.ok(Array.isArray(perfAdminRes.data.slowEndpoints));
+      assert.ok(!JSON.stringify(perfAdminRes.data).includes('EnvMasterPass'), 'Performance endpoint must never leak admin secrets');
+    } finally {
+      await new Promise<void>((resolve) => perfServer.close(() => resolve()));
+    }
+
+    pass('Gzip compression, anonymous Web Vitals telemetry & Admin Performance Monitoring RBAC/metrics verified');
+
+    console.log(`\nALL ${passed} CHECKS ACROSS 21 INTEGRATION TEST SUITES PASSED CLEANLY.`);
   } finally {
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));

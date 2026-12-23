@@ -103,11 +103,20 @@ export const DEFAULT_SITE_SETTINGS: Record<string, unknown> = {
   return_shipping_policy:
     'Eligible unopened or defective items can be returned within 7 days of delivery. Free return pickup on verified seller defects.',
 
+  // SEO & Domain Canonical
+  seo_meta_title: '',
+  seo_meta_description: '',
+  seo_keywords: 'NEXORA, Bangladesh Marketplace, Online Shopping Bangladesh, Electronics, Fashion, bKash, Cash on Delivery',
+  seo_og_image_url: '',
+  seo_robots_index: true,
+  canonical_base_url: '',
+
   // Seller Management
   seller_registration_enabled: true,
   seller_auto_approve: false,
   seller_require_verification_badge: false,
   platform_commission_rate: 0.1,
+  commission_calculation_mode: 'per_order_item',
   seller_min_withdrawal: 500,
   seller_max_products: 500,
   seller_payout_rules:
@@ -229,7 +238,14 @@ export const PUBLIC_SETTINGS_KEYS = new Set([
   'seller_registration_enabled',
   'seller_store_policy',
   'seller_terms',
+  'seo_meta_title',
+  'seo_meta_description',
+  'seo_keywords',
+  'seo_og_image_url',
+  'seo_robots_index',
+  'canonical_base_url',
   'platform_commission_rate',
+  'commission_calculation_mode',
   'seller_min_withdrawal',
   'seller_max_products',
   'seller_product_upload_enabled',
