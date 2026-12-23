@@ -400,7 +400,7 @@ async function createPgPoolWithSsl(
     ssl: resolvedSsl,
     max: isServerlessRuntime() ? 3 : 12,
     idleTimeoutMillis: 15000,
-    connectionTimeoutMillis: 10000,
+    connectionTimeoutMillis: 15000,
     allowExitOnIdle: isServerlessRuntime(),
   });
   pool.on('error', (err) => {

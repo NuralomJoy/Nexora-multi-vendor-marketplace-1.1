@@ -146,14 +146,43 @@ export function hashPassword(password: string): string {
   return `${salt}:${derived}`;
 }
 
+function scryptAsync(password: string, salt: string, keylen: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, keylen, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+}
+
+export async function hashPasswordAsync(password: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = (await scryptAsync(password, salt, 64)).toString('hex');
+  return `${salt}:${derived}`;
+}
+
 export function verifyPassword(password: string, storedHash: string): boolean {
+  if (!password || !storedHash || typeof storedHash !== 'string') return false;
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, keyHex] = parts;
-  if (!salt || !keyHex) return false;
+  if (!salt || !keyHex || !/^[0-9a-f]+$/i.test(keyHex)) return false;
   const keyBuf = Buffer.from(keyHex, 'hex');
   if (keyBuf.length !== 64) return false;
   const derivedBuf = crypto.scryptSync(password, salt, 64);
+  if (keyBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(keyBuf, derivedBuf);
+}
+
+export async function verifyPasswordAsync(password: string, storedHash: string): Promise<boolean> {
+  if (!password || !storedHash || typeof storedHash !== 'string') return false;
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  if (!salt || !keyHex || !/^[0-9a-f]+$/i.test(keyHex)) return false;
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  if (keyBuf.length !== 64) return false;
+  const derivedBuf = await scryptAsync(password, salt, 64);
   if (keyBuf.length !== derivedBuf.length) return false;
   return crypto.timingSafeEqual(keyBuf, derivedBuf);
 }
@@ -241,15 +270,23 @@ function appendSetCookie(res: Response, cookieStr: string): void {
   }
 }
 
-export function setSessionCookie(req: Request, res: Response, token: string, expiresInHours = 168): void {
+export function setSessionCookie(
+  req: Request,
+  res: Response,
+  token: string,
+  expiresInHours = 168,
+  options?: { isSessionCookie?: boolean }
+): void {
   const safeHours = Math.min(168, Math.max(1, Number(expiresInHours) || 168));
   const maxAge = Math.floor(safeHours * 3600);
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'HttpOnly',
     'Path=/',
-    `Max-Age=${maxAge}`,
   ];
+  if (!options?.isSessionCookie) {
+    parts.push(`Max-Age=${maxAge}`);
+  }
   if (isHttpsRequest(req)) {
     parts.push('Secure', 'SameSite=None', 'Partitioned');
   } else {

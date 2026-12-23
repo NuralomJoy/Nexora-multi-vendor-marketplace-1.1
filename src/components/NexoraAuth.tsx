@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -20,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AuthModalMode, SiteSettings, User } from '../types.ts';
-import { apiFetch, BD_DIVISIONS, normalizeBdPhoneInput, setAuthToken } from '../lib/api.ts';
+import { ApiError, apiFetch, BD_DIVISIONS, isAbortError, normalizeBdPhoneInput, setAuthToken } from '../lib/api.ts';
 import { type AppLanguage, isValidBangladeshPhoneInput } from '../lib/i18n.ts';
 import {
   AdminSecurityIllustration,
@@ -49,7 +49,11 @@ interface NexoraAuthProps {
   accessNotice?: string;
 }
 
-const REMEMBER_EMAIL_KEY = 'nexora_remember_email';
+const LEGACY_REMEMBER_EMAIL_KEY = 'nexora_remember_email';
+const REMEMBER_CUSTOMER_KEY = 'nexora_remember_customer';
+const REMEMBER_SELLER_KEY = 'nexora_remember_seller';
+const REMEMBER_ME_PREF_KEY = 'nexora_remember_me';
+const AUTH_REQUEST_TIMEOUT_MS = 30_000;
 
 function evaluatePasswordStrength(pw: string): {
   score: 0 | 1 | 2 | 3 | 4;
@@ -136,9 +140,22 @@ export function NexoraAuth({
   const readRemembered = (targetMode: AuthExperienceMode) => {
     if (targetMode === 'admin') return '';
     try {
-      return localStorage.getItem(REMEMBER_EMAIL_KEY) || '';
+      if (targetMode === 'seller-login' || targetMode === 'register-seller') {
+        return localStorage.getItem(REMEMBER_SELLER_KEY) || '';
+      }
+      return localStorage.getItem(REMEMBER_CUSTOMER_KEY) || localStorage.getItem(LEGACY_REMEMBER_EMAIL_KEY) || '';
     } catch {
       return '';
+    }
+  };
+
+  const readRememberMePref = () => {
+    try {
+      const saved = localStorage.getItem(REMEMBER_ME_PREF_KEY);
+      if (saved === '0' || saved === 'false') return false;
+      return true;
+    } catch {
+      return true;
     }
   };
 
@@ -147,7 +164,7 @@ export function NexoraAuth({
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [rememberMe, setRememberMe] = useState(true);
+  const [rememberMe, setRememberMe] = useState<boolean>(() => readRememberMePref());
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [showPasscode, setShowPasscode] = useState(false);
@@ -161,7 +178,16 @@ export function NexoraAuth({
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [loading, setLoading] = useState(false);
+  const [slowNotice, setSlowNotice] = useState(false);
   const [successDone, setSuccessDone] = useState(false);
+
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const slowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevOpenRef = useRef(open);
+  const prevInitialModeRef = useRef(initialMode);
+  const userInteractedRef = useRef(false);
 
   const allowCustomerReg = settings?.allow_customer_registration !== false;
   const allowSellerReg = settings?.seller_registration_enabled !== false;
@@ -169,12 +195,48 @@ export function NexoraAuth({
   const siteTagline = settings?.site_tagline || 'Shop Smart. Sell More. Grow Together.';
   const isBn = lang === 'bn';
 
+  const clearPendingTimers = () => {
+    if (redirectTimerRef.current) {
+      clearTimeout(redirectTimerRef.current);
+      redirectTimerRef.current = null;
+    }
+    if (slowTimerRef.current) {
+      clearTimeout(slowTimerRef.current);
+      slowTimerRef.current = null;
+    }
+  };
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearPendingTimers();
+    };
+  }, []);
+
+  // Only reset form fields when modal re-opens or initialMode genuinely changes.
+  // Never wipe typed credentials, errors, or in-flight requests when background checkAuth() finishes.
+  useEffect(() => {
+    const justOpened = open && !prevOpenRef.current;
+    const modePropChanged = initialMode !== prevInitialModeRef.current;
+    prevOpenRef.current = open;
+    prevInitialModeRef.current = initialMode;
+
+    if (!justOpened && !modePropChanged) {
+      return;
+    }
+    if (submittingRef.current) {
+      return;
+    }
+    clearPendingTimers();
+    userInteractedRef.current = false;
     setMode(initialMode);
     setAdminSetupView(initialMode === 'admin' && Boolean(adminNeedsSetup || adminNeedsClaim));
     setIdentifier(readRemembered(initialMode));
+    setRememberMe(readRememberMePref());
     setError('');
     setInfo('');
+    setSlowNotice(false);
     setPassword('');
     setConfirmPassword('');
     setPasscode('');
@@ -185,20 +247,33 @@ export function NexoraAuth({
     setShowPasscode(false);
   }, [initialMode, open, adminNeedsSetup, adminNeedsClaim]);
 
+  // If background checkAuth discovers first-time admin setup is needed and user hasn't interacted yet, reflect it.
+  useEffect(() => {
+    if (mode !== 'admin' || userInteractedRef.current || submittingRef.current) return;
+    if (adminNeedsSetup || adminNeedsClaim) {
+      setAdminSetupView(true);
+    }
+  }, [mode, adminNeedsSetup, adminNeedsClaim]);
+
   useEffect(() => {
     if (variant !== 'modal' || !open || !onClose) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !submittingRef.current && !loading && !successDone) {
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [variant, open, onClose]);
+  }, [variant, open, onClose, loading, successDone]);
 
   const pwStrength = useMemo(() => evaluatePasswordStrength(password), [password]);
 
   if (variant === 'modal' && !open) return null;
 
   const switchMode = (nextMode: AuthExperienceMode) => {
+    if (submittingRef.current || loading) return;
+    clearPendingTimers();
+    userInteractedRef.current = false;
     if (nextMode === 'forgot' && (mode === 'login' || mode === 'seller-login')) {
       setForgotOrigin(mode);
     }
@@ -209,6 +284,7 @@ export function NexoraAuth({
     setAdminSetupView(nextMode === 'admin' && Boolean(adminNeedsSetup || adminNeedsClaim));
     setError('');
     setInfo('');
+    setSlowNotice(false);
     setPassword('');
     setConfirmPassword('');
     setPasscode('');
@@ -222,20 +298,85 @@ export function NexoraAuth({
     }
   };
 
-  const persistRememberedIdentifier = (idValue: string) => {
+  const persistRememberedIdentifier = (idValue: string, targetMode: AuthExperienceMode) => {
     try {
+      localStorage.setItem(REMEMBER_ME_PREF_KEY, rememberMe ? '1' : '0');
+      if (targetMode === 'admin') return;
+      const key =
+        targetMode === 'seller-login' || targetMode === 'register-seller'
+          ? REMEMBER_SELLER_KEY
+          : REMEMBER_CUSTOMER_KEY;
       if (rememberMe && idValue.trim()) {
-        localStorage.setItem(REMEMBER_EMAIL_KEY, idValue.trim());
+        localStorage.setItem(key, idValue.trim());
+        if (key === REMEMBER_CUSTOMER_KEY) {
+          localStorage.removeItem(LEGACY_REMEMBER_EMAIL_KEY);
+        }
       } else {
-        localStorage.removeItem(REMEMBER_EMAIL_KEY);
+        localStorage.removeItem(key);
+        if (key === REMEMBER_CUSTOMER_KEY) {
+          localStorage.removeItem(LEGACY_REMEMBER_EMAIL_KEY);
+        }
       }
     } catch {
       // ignore storage availability errors
     }
   };
 
+  const formatAuthError = (err: unknown): string => {
+    if (err instanceof ApiError) {
+      if (err.code === 'TIMEOUT') {
+        return isBn
+          ? 'সার্ভার থেকে উত্তর আসতে দেরি হচ্ছে। ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।'
+          : 'Login request timed out. The server took too long to respond—please try again.';
+      }
+      if (err.code === 'NETWORK') {
+        return isBn
+          ? 'নেটওয়ার্ক সমস্যা হয়েছে। আপনার ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।'
+          : 'Network error. Please check your internet connection and try again.';
+      }
+      if (err.code === 'ABORTED') {
+        return isBn
+          ? 'অনুরোধটি বাতিল হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'
+          : 'The sign-in request was cancelled. Please try again.';
+      }
+      return err.message;
+    }
+    if (isAbortError(err)) {
+      return isBn
+        ? 'সংযোগ বিচ্ছিন্ন হয়ে গেছে। অনুগ্রহ করে আবার চেষ্টা করুন।'
+        : 'Connection was interrupted. Please try again.';
+    }
+    const rawMsg = err instanceof Error ? err.message : '';
+    if (/signal is aborted|aborted without reason/i.test(rawMsg)) {
+      return isBn
+        ? 'সার্ভারের সাথে সংযোগ বিচ্ছিন্ন হয়েছে। আবার চেষ্টা করুন।'
+        : 'The connection timed out before login completed. Please try again.';
+    }
+    return rawMsg || (isBn ? 'প্রমাণীকরণ ব্যর্থ হয়েছে।' : 'Authentication failed.');
+  };
+
+  const clearStraySession = () => {
+    setAuthToken(null);
+    apiFetch('/auth/logout', { method: 'POST', timeoutMs: 8_000 }).catch(() => {});
+  };
+
+  const completeAuthSuccess = (loggedInUser: User, token: string, delayMs = 240) => {
+    setAuthToken(token);
+    setSuccessDone(true);
+    setSlowNotice(false);
+    if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    redirectTimerRef.current = setTimeout(() => {
+      redirectTimerRef.current = null;
+      if (!mountedRef.current) return;
+      onSuccess(loggedInUser, token);
+      onClose?.();
+    }, delayMs);
+  };
+
   const submitForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || loading || successDone) return;
+    userInteractedRef.current = true;
     setError('');
     setInfo('');
 
@@ -325,11 +466,21 @@ export function NexoraAuth({
       }
     }
 
+    submittingRef.current = true;
     setLoading(true);
+    setSlowNotice(false);
+    if (slowTimerRef.current) clearTimeout(slowTimerRef.current);
+    slowTimerRef.current = setTimeout(() => {
+      if (mountedRef.current && submittingRef.current) {
+        setSlowNotice(true);
+      }
+    }, 5_000);
+
     try {
       if (mode === 'login') {
         const res = await apiFetch<{ user: User; token: string }>('/auth/login', {
           method: 'POST',
+          timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
           body: JSON.stringify({
             email: cleanId,
             identifier: cleanId,
@@ -339,22 +490,20 @@ export function NexoraAuth({
           }),
         });
         if (res.user.role === 'admin') {
+          clearStraySession();
           throw new Error(
             isBn
               ? 'অ্যাডমিন অ্যাকাউন্টের জন্য অ্যাডমিন লগইন ব্যবহার করুন।'
               : 'Administrator accounts must sign in through Admin Login.'
           );
         }
-        persistRememberedIdentifier(cleanId);
-        setAuthToken(res.token);
-        setSuccessDone(true);
-        setTimeout(() => {
-          onSuccess(res.user, res.token);
-          onClose?.();
-        }, 260);
+        persistRememberedIdentifier(cleanId, mode);
+        if (!mountedRef.current) return;
+        completeAuthSuccess(res.user, res.token, 220);
       } else if (mode === 'seller-login') {
         const res = await apiFetch<{ user: User; token: string }>('/auth/login', {
           method: 'POST',
+          timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
           body: JSON.stringify({
             email: cleanId,
             identifier: cleanId,
@@ -364,23 +513,21 @@ export function NexoraAuth({
           }),
         });
         if (res.user.role !== 'seller') {
+          clearStraySession();
           throw new Error(
             isBn
               ? 'এই অ্যাকাউন্টটি সেলার স্টোর হিসেবে নিবন্ধিত নয়। ক্রেতা লগইন ব্যবহার করুন বা Apply Now থেকে আবেদন করুন।'
               : 'This account does not have a Seller store. Please use Customer Login or Apply Now as a Seller.'
           );
         }
-        persistRememberedIdentifier(cleanId);
-        setAuthToken(res.token);
-        setSuccessDone(true);
-        setTimeout(() => {
-          onSuccess(res.user, res.token);
-          onClose?.();
-        }, 260);
+        persistRememberedIdentifier(cleanId, mode);
+        if (!mountedRef.current) return;
+        completeAuthSuccess(res.user, res.token, 220);
       } else if (mode === 'register-customer' || mode === 'register-seller') {
         const cleanPhone = normalizeBdPhoneInput(phone);
         const res = await apiFetch<{ user: User; token: string }>('/auth/register', {
           method: 'POST',
+          timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
           body: JSON.stringify({
             name: name.trim(),
             email: cleanId,
@@ -394,18 +541,16 @@ export function NexoraAuth({
             district: division,
           }),
         });
-        persistRememberedIdentifier(cleanId);
-        setAuthToken(res.token);
-        setSuccessDone(true);
-        setTimeout(() => {
-          onSuccess(res.user, res.token);
-          onClose?.();
-        }, 280);
+        persistRememberedIdentifier(cleanId, mode);
+        if (!mountedRef.current) return;
+        completeAuthSuccess(res.user, res.token, 240);
       } else if (mode === 'forgot') {
         const res = await apiFetch<{ message: string }>('/auth/forgot-password', {
           method: 'POST',
+          timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
           body: JSON.stringify({ email: cleanId, resetCode: resetCode.trim(), newPassword: password }),
         });
+        if (!mountedRef.current) return;
         setInfo(res.message);
         setResetCode('');
         setPassword('');
@@ -415,6 +560,7 @@ export function NexoraAuth({
         const res = adminSetupView
           ? await apiFetch<{ user: User; token: string }>('/auth/admin-claim', {
               method: 'POST',
+              timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
               body: JSON.stringify({
                 name: name.trim(),
                 email: cleanId,
@@ -424,6 +570,7 @@ export function NexoraAuth({
             })
           : await apiFetch<{ user: User; token: string }>('/auth/admin-login', {
               method: 'POST',
+              timeoutMs: AUTH_REQUEST_TIMEOUT_MS,
               body: JSON.stringify({
                 email: cleanId,
                 password,
@@ -432,23 +579,30 @@ export function NexoraAuth({
               }),
             });
         if (res.user.role !== 'admin') {
+          clearStraySession();
           throw new Error(
             isBn
               ? 'এই অ্যাকাউন্টে অ্যাডমিনিস্ট্রেটর অ্যাক্সেস নেই।'
               : 'This account does not have Administrator privileges.'
           );
         }
-        setAuthToken(res.token);
-        setSuccessDone(true);
-        setTimeout(() => {
-          onSuccess(res.user, res.token);
-          onClose?.();
-        }, 260);
+        if (!mountedRef.current) return;
+        completeAuthSuccess(res.user, res.token, 220);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : isBn ? 'প্রমাণীকরণ ব্যর্থ হয়েছে।' : 'Authentication failed.');
+      if (mountedRef.current) {
+        setError(formatAuthError(err));
+      }
     } finally {
-      setLoading(false);
+      if (slowTimerRef.current) {
+        clearTimeout(slowTimerRef.current);
+        slowTimerRef.current = null;
+      }
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setLoading(false);
+        setSlowNotice(false);
+      }
     }
   };
 
@@ -563,9 +717,12 @@ export function NexoraAuth({
       {variant === 'modal' && onClose && (
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            if (!submittingRef.current && !loading && !successDone) onClose();
+          }}
+          disabled={loading || successDone}
           aria-label="Close authentication dialog"
-          className="absolute top-3.5 right-3.5 z-30 w-9 h-9 rounded-full bg-white/90 md:bg-slate-100 dark:bg-slate-800 text-[#111827] dark:text-slate-200 hover:bg-[#F5F8FF] hover:text-[#0645D9] flex items-center justify-center shadow-xs transition-colors cursor-pointer"
+          className="absolute top-3.5 right-3.5 z-30 w-9 h-9 rounded-full bg-white/90 md:bg-slate-100 dark:bg-slate-800 text-[#111827] dark:text-slate-200 hover:bg-[#F5F8FF] hover:text-[#0645D9] flex items-center justify-center shadow-xs transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <X className="w-4 h-4" />
         </button>
@@ -1092,10 +1249,21 @@ export function NexoraAuth({
                     </div>
                   )}
 
+                  {slowNotice && loading && (
+                    <p
+                      role="status"
+                      className="text-[11px] text-[#0645D9] dark:text-blue-300 bg-[#F5F8FF] dark:bg-slate-800/80 border border-[#DCE4F5] dark:border-slate-700 rounded-xl px-3 py-2 text-center"
+                    >
+                      {isBn
+                        ? 'নিরাপদভাবে সংযোগ স্থাপন হচ্ছে — মোবাইল নেটওয়ার্কে একটু সময় লাগতে পারে...'
+                        : 'Connecting securely — this can take a few extra seconds on mobile networks...'}
+                    </p>
+                  )}
+
                   {/* Primary Submit Button */}
                   <button
                     type="submit"
-                    disabled={loading || regClosed}
+                    disabled={loading || successDone || regClosed}
                     className={`w-full min-h-[48px] rounded-xl text-white text-sm font-bold flex items-center justify-center gap-2 transition-all duration-150 hover:-translate-y-0.5 active:scale-[0.985] disabled:opacity-55 cursor-pointer ${
                       mode === 'admin'
                         ? 'bg-gradient-to-r from-[#061B59] via-[#0645D9] to-[#0875FF] shadow-[0_10px_24px_rgba(6,27,89,0.28)]'
@@ -1115,7 +1283,9 @@ export function NexoraAuth({
                     )}
                     <span>
                       {loading
-                        ? isBn ? 'অপেক্ষা করুন...' : 'Please wait...'
+                        ? isBn ? 'অপেক্ষা করুন...' : 'Signing in...'
+                        : successDone
+                        ? isBn ? 'সফল!' : 'Signed In'
                         : mode === 'login'
                         ? isBn ? 'লগইন' : 'Login'
                         : mode === 'register-customer'
@@ -1311,7 +1481,9 @@ export function NexoraAuth({
       aria-modal="true"
       aria-labelledby="nexora-auth-heading"
       className="fixed inset-0 z-50 bg-[#04123D]/72 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
-      onClick={onClose}
+      onClick={() => {
+        if (!submittingRef.current && !loading && !successDone) onClose?.();
+      }}
     >
       <div className="my-auto w-full flex justify-center">{cardInner}</div>
     </div>

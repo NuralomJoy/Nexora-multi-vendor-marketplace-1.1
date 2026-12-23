@@ -76,8 +76,92 @@ export function writeCachedBootstrap(data: unknown): void {
   }
 }
 
+export type ApiErrorCode = 'TIMEOUT' | 'ABORTED' | 'NETWORK' | 'HTTP';
+
+export class ApiError extends Error {
+  readonly status?: number;
+  readonly code: ApiErrorCode;
+  readonly isRetryable: boolean;
+
+  constructor(
+    message: string,
+    opts: { status?: number; code: ApiErrorCode; isRetryable?: boolean; cause?: unknown }
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = opts.status;
+    this.code = opts.code;
+    this.isRetryable = Boolean(opts.isRetryable);
+    if (opts.cause !== undefined) {
+      (this as { cause?: unknown }).cause = opts.cause;
+    }
+  }
+}
+
+export function isAbortError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof ApiError) return err.code === 'ABORTED';
+  if (typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'AbortError') {
+    return true;
+  }
+  return false;
+}
+
+export function isAuthStatusError(err: unknown): boolean {
+  return err instanceof ApiError && (err.status === 401 || err.status === 403);
+}
+
+function createAbortReason(label: string, name: 'TimeoutError' | 'AbortError'): Error {
+  try {
+    if (typeof DOMException === 'function') {
+      return new DOMException(label, name);
+    }
+  } catch {
+    // fallback below
+  }
+  const err = new Error(label);
+  err.name = name;
+  return err;
+}
+
+function normalizeFetchFailure(err: unknown, timedOut: boolean, callerAborted: boolean): ApiError {
+  if (err instanceof ApiError) return err;
+  const errName = err instanceof Error ? err.name : '';
+  const errMsg = err instanceof Error ? err.message : String(err || '');
+
+  if (timedOut || errName === 'TimeoutError') {
+    return new ApiError(
+      'Request timed out. The server or your connection took too long to respond. Please try again.',
+      { code: 'TIMEOUT', isRetryable: true, cause: err }
+    );
+  }
+  if (callerAborted) {
+    return new ApiError('Request was cancelled.', { code: 'ABORTED', isRetryable: false, cause: err });
+  }
+  if (errName === 'AbortError' || /signal is aborted|aborted without reason/i.test(errMsg)) {
+    return new ApiError(
+      'The connection was interrupted before the server responded. Please try again.',
+      { code: 'TIMEOUT', isRetryable: true, cause: err }
+    );
+  }
+  if (
+    err instanceof TypeError ||
+    /failed to fetch|networkerror|load failed|fetch failed|network request failed/i.test(errMsg)
+  ) {
+    return new ApiError(
+      'Network error. Please check your internet connection and try again.',
+      { code: 'NETWORK', isRetryable: true, cause: err }
+    );
+  }
+  return new ApiError(errMsg || 'Unable to complete request. Please try again.', {
+    code: 'NETWORK',
+    isRetryable: false,
+    cause: err,
+  });
+}
+
 export async function apiFetch<T = unknown>(path: string, options: ApiFetchOptions = {}): Promise<T> {
-  const { cacheMode = 'no-store', timeoutMs = 12_000, ...fetchOptions } = options;
+  const { cacheMode = 'no-store', timeoutMs = 20_000, ...fetchOptions } = options;
   const method = String(fetchOptions.method || 'GET').toUpperCase();
 
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
@@ -121,13 +205,37 @@ export async function apiFetch<T = unknown>(path: string, options: ApiFetchOptio
 
   const runFetch = async (): Promise<T> => {
     const ctrl = new AbortController();
-    const timer = timeoutMs > 0 ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    let timedOut = false;
+    let callerAborted = false;
+
+    const timer =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            ctrl.abort(createAbortReason('Request timed out', 'TimeoutError'));
+          }, timeoutMs)
+        : null;
+
     const callerSignal = fetchOptions.signal;
-    const onCallerAbort = () => ctrl.abort();
+    const onCallerAbort = () => {
+      callerAborted = true;
+      const reason =
+        callerSignal && 'reason' in callerSignal && callerSignal.reason !== undefined
+          ? callerSignal.reason
+          : createAbortReason('Request cancelled by caller', 'AbortError');
+      ctrl.abort(reason);
+    };
+
     if (callerSignal) {
-      if (callerSignal.aborted) ctrl.abort();
-      else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+      if (callerSignal.aborted) {
+        onCallerAbort();
+        if (timer) clearTimeout(timer);
+        if (dedupeKey) inflightGetMap.delete(dedupeKey);
+        throw new ApiError('Request was cancelled.', { code: 'ABORTED', isRetryable: false });
+      }
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
     }
+
     try {
       const res = await fetch(fullPath, {
         cache: cacheMode,
@@ -139,9 +247,13 @@ export async function apiFetch<T = unknown>(path: string, options: ApiFetchOptio
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(
-          (data as { error?: string }).error || `Request failed (${res.status}) for ${fullPath}`
-        );
+        const message =
+          (data as { error?: string }).error || `Request failed (${res.status}) for ${fullPath}`;
+        throw new ApiError(message, {
+          status: res.status,
+          code: 'HTTP',
+          isRetryable: res.status >= 502 && res.status <= 504,
+        });
       }
       if (isPublicGet) {
         if (publicGetCache.size > 40) {
@@ -151,6 +263,8 @@ export async function apiFetch<T = unknown>(path: string, options: ApiFetchOptio
         publicGetCache.set(fullPath, { data, expiresAt: Date.now() + PUBLIC_CACHE_TTL_MS });
       }
       return data as T;
+    } catch (err) {
+      throw normalizeFetchFailure(err, timedOut, callerAborted);
     } finally {
       if (timer) clearTimeout(timer);
       if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);

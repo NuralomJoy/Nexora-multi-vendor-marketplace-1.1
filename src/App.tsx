@@ -6,6 +6,8 @@ import {
   getAuthToken,
   getEffectivePrice,
   invalidateApiCache,
+  isAbortError,
+  isAuthStatusError,
   readCachedBootstrap,
   setAuthToken,
   spaLinkHandler,
@@ -406,7 +408,7 @@ export default function App() {
         adminNeedsSetup?: boolean;
         adminHasEnvPasscode: boolean;
         googleOAuthEnabled?: boolean;
-      }>('/auth/me');
+      }>('/auth/me', { timeoutMs: 25_000 });
       setUser(res.user);
       setAdminNeedsClaim(res.adminNeedsClaim);
       setAdminNeedsSetup(Boolean(res.adminNeedsSetup));
@@ -418,9 +420,16 @@ export default function App() {
       } else {
         setUnreadNotificationCount(0);
       }
-    } catch {
-      setUser(null);
-      setUnreadNotificationCount(0);
+    } catch (err) {
+      // Only clear the active session when the server explicitly rejects auth (401/403).
+      // Transient timeouts, aborts, or mobile network hiccups must not force-logout a signed-in user.
+      if (isAuthStatusError(err)) {
+        setAuthToken(null);
+        setUser(null);
+        setUnreadNotificationCount(0);
+      } else if (!isAbortError(err) && !userRef.current) {
+        setUser(null);
+      }
     } finally {
       setAuthChecked(true);
     }
@@ -454,12 +463,12 @@ export default function App() {
         };
         if ('requestIdleCallback' in window) {
           (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback(run, {
-            timeout: 1500,
+            timeout: 800,
           });
         } else {
           run();
         }
-      }, 1500);
+      }, 250);
     }
 
     let bootstrapTimer: ReturnType<typeof setTimeout> | null = null;
@@ -998,15 +1007,12 @@ export default function App() {
   );
 
   const handleAuthSuccess = async (loggedInUser: User, token: string) => {
+    authCheckedRef.current = true;
     setAuthToken(token);
     setUser(loggedInUser);
-    try {
-      const merged = await apiFetch<{ items: CartItem[] }>('/cart/merge', { method: 'POST', body: JSON.stringify({}) });
-      setCartItems(merged.items);
-    } catch {
-      await loadCart();
-    }
-    await checkAuth();
+    setAuthChecked(true);
+    setAuthModalOpen(false);
+
     if (loggedInUser.role === 'admin') {
       navigate({ name: 'admin' });
     } else if (loggedInUser.role === 'seller') {
@@ -1026,17 +1032,26 @@ export default function App() {
       }
       showToast(`Welcome back, ${loggedInUser.name}`);
     }
+
+    // Hydrate cart, wishlist, and unread count in the background without an extra redundant /auth/me round-trip
+    apiFetch<{ items: CartItem[] }>('/cart/merge', { method: 'POST', body: JSON.stringify({}), timeoutMs: 15_000 })
+      .then((merged) => setCartItems(merged.items))
+      .catch(() => loadCart().catch(() => {}));
+    loadWishlist(true).catch(() => {});
+    loadUnreadNotifications(true).catch(() => {});
   };
 
   const handleLogout = useCallback(() => {
+    setAuthToken(null);
     setUser(null);
     setWishlistProducts([]);
+    setUnreadNotificationCount(0);
+    invalidateApiCache();
     navigate({ name: 'home' });
     showToast('Signed out.');
-    apiFetch('/auth/logout', { method: 'POST' })
+    apiFetch('/auth/logout', { method: 'POST', timeoutMs: 10_000 })
       .catch(() => {})
       .finally(() => {
-        setAuthToken(null);
         loadCart().catch(() => {});
       });
   }, [navigate, showToast]);

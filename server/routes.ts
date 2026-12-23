@@ -10,6 +10,7 @@ import {
   clearSessionCookie,
   GUEST_COOKIE_NAME,
   hashPassword,
+  hashPasswordAsync,
   isSafeAssetOrHttpUrl,
   loadUserById,
   logActivity,
@@ -23,6 +24,7 @@ import {
   setSessionCookie,
   signToken,
   verifyPassword,
+  verifyPasswordAsync,
 } from './auth.ts';
 import {
   awardOrderCompletionLoyalty,
@@ -560,7 +562,7 @@ export function createApiRouter() {
       );
       const dbHash = String(secRow?.passcode_hash || '').trim();
       if (dbHash) {
-        return { ok: verifyPassword(suppliedPasscode, dbHash) };
+        return { ok: await verifyPasswordAsync(suppliedPasscode, dbHash) };
       }
     }
     return { ok: false, unconfigured: true };
@@ -680,7 +682,7 @@ export function createApiRouter() {
       res.status(responseStatus).json({ error: responseMessage });
     };
 
-    if (!verifyPassword(password, matchedUser.password_hash)) {
+    if (!(await verifyPasswordAsync(password, matchedUser.password_hash))) {
       await recordAdminFailure('Invalid admin password', 401, 'Invalid Admin Email or Password.');
       return;
     }
@@ -727,7 +729,7 @@ export function createApiRouter() {
     const adminHours = await getAdminSessionHours();
     const sessionHours = params.rememberMe === false ? Math.min(12, adminHours) : adminHours;
     const token = await signToken(user.id, 'admin', sessionHours, matchedUser.token_version ?? 1);
-    setSessionCookie(req, res, token, sessionHours);
+    setSessionCookie(req, res, token, sessionHours, { isSessionCookie: params.rememberMe === false });
     await logActivity(user.id, user.name, 'admin', 'ADMIN_LOGIN', 'user', String(user.id), 'Signed in via 3-factor Admin Email + Password + Passcode');
     res.json({ token, user });
   }
@@ -765,7 +767,7 @@ export function createApiRouter() {
       return;
     }
 
-    const { name, email, password, passcode } = req.body as {
+    const { name, email, password, passcode } = (req.body || {}) as {
       name?: string;
       email?: string;
       password?: string;
@@ -793,8 +795,8 @@ export function createApiRouter() {
       return;
     }
 
-    const pwHash = hashPassword(password);
-    const passcodeHash = hasEnvPasscode ? '' : hashPassword(cleanPasscode);
+    const pwHash = await hashPasswordAsync(password);
+    const passcodeHash = hasEnvPasscode ? '' : await hashPasswordAsync(cleanPasscode);
     const passcodeSource = hasEnvPasscode ? 'env' : 'claim';
     const nowIso = new Date().toISOString();
     let userId = 0;
@@ -935,7 +937,7 @@ export function createApiRouter() {
   }));
 
   router.post('/auth/register', authLimiter, asyncHandler(async (req, res) => {
-    const { name, email, phone, password, confirmPassword, role, storeName, storeDescription, division, district, referralCode } = req.body as {
+    const { name, email, phone, password, confirmPassword, role, storeName, storeDescription, division, district, referralCode } = (req.body || {}) as {
       name?: string;
       email?: string;
       phone?: string;
@@ -1008,7 +1010,7 @@ export function createApiRouter() {
       }
     }
 
-    const pwHash = hashPassword(password);
+    const pwHash = await hashPasswordAsync(password);
     const initialStoreStatus = settings.seller_auto_approve === false ? 'pending' : 'active';
     let createdUserId = 0;
 
@@ -1089,7 +1091,7 @@ export function createApiRouter() {
   }));
 
   router.post('/auth/login', authLimiter, asyncHandler(async (req, res) => {
-    const { email, identifier, password, rememberMe, portal } = req.body as {
+    const { email, identifier, password, rememberMe, portal } = (req.body || {}) as {
       email?: string;
       identifier?: string;
       password?: string;
@@ -1160,7 +1162,7 @@ export function createApiRouter() {
       }
     }
 
-    if (!row || !verifyPassword(password, row.password_hash)) {
+    if (!row || !(await verifyPasswordAsync(password, row.password_hash))) {
       if (row?.role === 'admin') {
         await logActivity(row.id, cleanIdentifier, row.role, 'ADMIN_LOGIN_FAILED', 'auth', String(row.id), 'Failed login attempt');
       }
@@ -1187,7 +1189,7 @@ export function createApiRouter() {
     const adminHours = user.role === 'admin' ? await getAdminSessionHours() : 168;
     const sessionHours = user.role === 'admin' ? (rememberMe === false ? Math.min(12, adminHours) : adminHours) : rememberMe === false ? 12 : 168;
     const token = await signToken(user.id, user.role, sessionHours, row.token_version ?? 1);
-    setSessionCookie(req, res, token, sessionHours);
+    setSessionCookie(req, res, token, sessionHours, { isSessionCookie: rememberMe === false });
     if (user.role === 'admin') {
       await logActivity(user.id, user.name, 'admin', 'ADMIN_LOGIN', 'user', String(user.id), 'Signed in via admin credentials');
     }
@@ -1203,7 +1205,7 @@ export function createApiRouter() {
   }));
 
   router.post('/auth/forgot-password', authLimiter, asyncHandler(async (req, res) => {
-    const { email, resetCode, newPassword } = req.body as { email?: string; resetCode?: string; newPassword?: string };
+    const { email, resetCode, newPassword } = (req.body || {}) as { email?: string; resetCode?: string; newPassword?: string };
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanCode = String(resetCode || '').trim().toUpperCase();
     if (!EMAIL_REGEX.test(cleanEmail) || !cleanCode || !newPassword || newPassword.length < 6 || newPassword.length > 128) {
@@ -1232,8 +1234,9 @@ export function createApiRouter() {
       return;
     }
 
+    const nextPwHash = await hashPasswordAsync(newPassword);
     await db.transaction(async (tx) => {
-      await tx.run('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?', hashPassword(newPassword), row.id);
+      await tx.run('UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?', nextPwHash, row.id);
       await tx.run('UPDATE password_reset_tokens SET used_at = ? WHERE id = ?', nowIso, tokenRow.id);
     });
     res.json({ ok: true, message: 'Password updated successfully. You may now sign in.' });
