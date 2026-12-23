@@ -92,6 +92,13 @@ const TABLES_WITH_ID = new Set([
   'ai_order_requests',
   'ai_admin_logs',
   'ai_usage_logs',
+  'support_agents',
+  'ai_feedback',
+  'customer_ai_preferences',
+  'facebook_connections',
+  'facebook_sync_items',
+  'facebook_sync_logs',
+  'facebook_manual_posts',
 ]);
 
 /**
@@ -634,9 +641,23 @@ const POSTGRES_SCHEMA_SQL = `
     image_url TEXT DEFAULT '',
     gallery_json TEXT NOT NULL DEFAULT '[]',
     variants_json TEXT NOT NULL DEFAULT '[]',
-    status TEXT NOT NULL DEFAULT 'approved' CHECK(status IN ('approved', 'pending', 'rejected')),
+    status TEXT NOT NULL DEFAULT 'approved' CHECK(status IN ('draft', 'pending', 'pending_review', 'approved', 'rejected', 'published', 'archived')),
+    rejection_reason TEXT DEFAULT '',
+    reviewed_by TEXT DEFAULT '',
+    reviewed_at TEXT DEFAULT '',
+    published_at TEXT DEFAULT '',
+    archived_at TEXT DEFAULT '',
+    seo_title TEXT DEFAULT '',
+    seo_description TEXT DEFAULT '',
+    fb_caption_en TEXT DEFAULT '',
+    fb_caption_bn TEXT DEFAULT '',
+    fb_posted_at TEXT DEFAULT '',
+    fb_post_url TEXT DEFAULT '',
+    fb_page_name TEXT DEFAULT '',
+    fb_post_count INTEGER NOT NULL DEFAULT 0,
     verification_status TEXT NOT NULL DEFAULT 'awaiting_verification' CHECK(verification_status IN ('verified_reference', 'awaiting_verification')),
     source_reference TEXT DEFAULT '',
+    fb_post_id TEXT DEFAULT '',
     is_featured INTEGER NOT NULL DEFAULT 0,
     is_flash_sale INTEGER NOT NULL DEFAULT 0,
     is_trending INTEGER NOT NULL DEFAULT 0,
@@ -1180,6 +1201,41 @@ const POSTGRES_SCHEMA_SQL = `
     created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
   );
 
+  CREATE TABLE IF NOT EXISTS support_agents (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    display_name TEXT NOT NULL,
+    email TEXT DEFAULT '',
+    specialty TEXT NOT NULL DEFAULT 'General Support',
+    availability_status TEXT NOT NULL DEFAULT 'online' CHECK(availability_status IN ('online', 'busy', 'offline')),
+    is_active INTEGER NOT NULL DEFAULT 1,
+    max_concurrent_chats INTEGER NOT NULL DEFAULT 5,
+    created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+    updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+  );
+
+  CREATE TABLE IF NOT EXISTS ai_feedback (
+    id SERIAL PRIMARY KEY,
+    conversation_id INTEGER REFERENCES ai_conversations(id) ON DELETE SET NULL,
+    message_id INTEGER REFERENCES ai_messages(id) ON DELETE SET NULL,
+    ticket_id INTEGER REFERENCES support_tickets(id) ON DELETE SET NULL,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    rating INTEGER DEFAULT NULL,
+    sentiment TEXT NOT NULL DEFAULT 'neutral' CHECK(sentiment IN ('up', 'down', 'neutral')),
+    comment TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+  );
+
+  CREATE TABLE IF NOT EXISTS customer_ai_preferences (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    guest_session_id TEXT DEFAULT '',
+    personalization_consent INTEGER NOT NULL DEFAULT 1,
+    recently_viewed_json TEXT NOT NULL DEFAULT '[]',
+    preferred_language TEXT NOT NULL DEFAULT 'auto',
+    updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+  );
+
   CREATE TABLE IF NOT EXISTS admin_roles (
     id SERIAL PRIMARY KEY,
     user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
@@ -1206,6 +1262,83 @@ const POSTGRES_SCHEMA_SQL = `
     updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
   );
 
+  CREATE TABLE IF NOT EXISTS facebook_connections (
+    id SERIAL PRIMARY KEY,
+    page_id TEXT NOT NULL UNIQUE,
+    page_name TEXT NOT NULL DEFAULT '',
+    page_category TEXT DEFAULT '',
+    page_picture_url TEXT DEFAULT '',
+    page_link TEXT DEFAULT '',
+    encrypted_access_token TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'connected' CHECK(status IN ('connected', 'token_expired', 'revoked', 'disconnected')),
+    auto_sync_enabled INTEGER NOT NULL DEFAULT 1,
+    webhook_subscribed INTEGER NOT NULL DEFAULT 0,
+    default_store_id INTEGER REFERENCES stores(id) ON DELETE SET NULL,
+    last_checked_at TEXT DEFAULT '',
+    last_synced_at TEXT DEFAULT '',
+    last_error TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+    updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+  );
+
+  CREATE TABLE IF NOT EXISTS facebook_sync_items (
+    id SERIAL PRIMARY KEY,
+    connection_id INTEGER REFERENCES facebook_connections(id) ON DELETE SET NULL,
+    fb_page_id TEXT NOT NULL,
+    fb_post_id TEXT NOT NULL UNIQUE,
+    fb_post_url TEXT DEFAULT '',
+    post_message TEXT DEFAULT '',
+    post_images_json TEXT NOT NULL DEFAULT '[]',
+    post_created_time TEXT DEFAULT '',
+    extracted_name TEXT DEFAULT '',
+    extracted_description TEXT DEFAULT '',
+    extracted_price_bdt INTEGER DEFAULT NULL,
+    extracted_category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+    extracted_category_name TEXT DEFAULT '',
+    extracted_brand TEXT DEFAULT '',
+    extracted_stock_qty INTEGER DEFAULT NULL,
+    ai_confidence TEXT NOT NULL DEFAULT 'medium' CHECK(ai_confidence IN ('high', 'medium', 'low')),
+    ai_model_used TEXT DEFAULT '',
+    missing_fields_json TEXT NOT NULL DEFAULT '[]',
+    extraction_raw_json TEXT DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected', 'failed')),
+    rejection_reason TEXT DEFAULT '',
+    last_error TEXT DEFAULT '',
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    published_product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+    reviewed_by TEXT DEFAULT '',
+    reviewed_at TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+    updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+  );
+
+  CREATE TABLE IF NOT EXISTS facebook_sync_logs (
+    id SERIAL PRIMARY KEY,
+    connection_id INTEGER REFERENCES facebook_connections(id) ON DELETE SET NULL,
+    trigger_source TEXT NOT NULL DEFAULT 'manual',
+    fb_post_id TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'success' CHECK(status IN ('success', 'partial', 'failed', 'skipped')),
+    items_detected INTEGER NOT NULL DEFAULT 0,
+    items_created INTEGER NOT NULL DEFAULT 0,
+    items_skipped INTEGER NOT NULL DEFAULT 0,
+    items_failed INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT DEFAULT '',
+    raw_summary TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+  );
+
+  CREATE TABLE IF NOT EXISTS facebook_manual_posts (
+    id SERIAL PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    language TEXT NOT NULL DEFAULT 'en' CHECK(language IN ('en', 'bn', 'both')),
+    caption_text TEXT NOT NULL DEFAULT '',
+    product_url TEXT DEFAULT '',
+    fb_post_url TEXT DEFAULT '',
+    posted_by TEXT DEFAULT '',
+    note TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+  );
+
   CREATE TABLE IF NOT EXISTS schema_migrations (
     version TEXT PRIMARY KEY,
     description TEXT NOT NULL,
@@ -1216,6 +1349,7 @@ const POSTGRES_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_products_store ON products(store_id);
   CREATE INDEX IF NOT EXISTS idx_products_status ON products(status);
   CREATE INDEX IF NOT EXISTS idx_products_status_cat ON products(status, category_id);
+  CREATE INDEX IF NOT EXISTS idx_products_status_store ON products(status, store_id);
   CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);
   CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at);
   CREATE INDEX IF NOT EXISTS idx_order_items_store ON order_items(store_id);
@@ -1250,6 +1384,10 @@ const POSTGRES_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_ai_usage_logs_created ON ai_usage_logs(created_at);
   CREATE INDEX IF NOT EXISTS idx_admin_roles_user ON admin_roles(user_id, is_active);
   CREATE INDEX IF NOT EXISTS idx_admin_security_user ON admin_security(user_id);
+  CREATE INDEX IF NOT EXISTS idx_fb_sync_items_status ON facebook_sync_items(status, created_at);
+  CREATE INDEX IF NOT EXISTS idx_fb_sync_items_page ON facebook_sync_items(fb_page_id, status);
+  CREATE INDEX IF NOT EXISTS idx_fb_sync_logs_created ON facebook_sync_logs(created_at);
+  CREATE INDEX IF NOT EXISTS idx_fb_manual_posts_product ON facebook_manual_posts(product_id, created_at);
 `;
 
 async function initPostgresSchema(): Promise<void> {
@@ -1306,6 +1444,8 @@ async function initPostgresSchema(): Promise<void> {
     ALTER TABLE products ADD COLUMN IF NOT EXISTS free_delivery INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE products ADD COLUMN IF NOT EXISTS condition TEXT NOT NULL DEFAULT 'new';
     ALTER TABLE products ADD COLUMN IF NOT EXISTS updated_at TEXT NOT NULL DEFAULT '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS fb_post_id TEXT DEFAULT '';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_products_fb_post_id ON products(fb_post_id) WHERE fb_post_id <> '';
     ALTER TABLE delivery_zones ADD COLUMN IF NOT EXISTS is_enabled INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE delivery_zones ADD COLUMN IF NOT EXISTS courier_name TEXT NOT NULL DEFAULT 'NEXORA Express';
     ALTER TABLE delivery_zones ADD COLUMN IF NOT EXISTS courier_phone TEXT NOT NULL DEFAULT '';
@@ -1420,6 +1560,286 @@ async function initPostgresSchema(): Promise<void> {
     FROM users
     WHERE role = 'admin'
     ON CONFLICT (user_id) DO NOTHING;
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS fb_post_id TEXT DEFAULT '';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_products_fb_post_id ON products(fb_post_id) WHERE fb_post_id <> '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS rejection_reason TEXT DEFAULT '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS reviewed_by TEXT DEFAULT '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS reviewed_at TEXT DEFAULT '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS published_at TEXT DEFAULT '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS archived_at TEXT DEFAULT '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS seo_title TEXT DEFAULT '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS seo_description TEXT DEFAULT '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS fb_caption_en TEXT DEFAULT '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS fb_caption_bn TEXT DEFAULT '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS fb_posted_at TEXT DEFAULT '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS fb_post_url TEXT DEFAULT '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS fb_page_name TEXT DEFAULT '';
+    ALTER TABLE products ADD COLUMN IF NOT EXISTS fb_post_count INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX IF NOT EXISTS idx_products_fb_post_url ON products(fb_post_url) WHERE fb_post_url <> '';
+    DO $$ BEGIN
+      ALTER TABLE products DROP CONSTRAINT IF EXISTS products_status_check;
+      ALTER TABLE products ADD CONSTRAINT products_status_check CHECK(status IN ('draft', 'pending', 'pending_review', 'approved', 'rejected', 'published', 'archived'));
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END $$;
+    CREATE INDEX IF NOT EXISTS idx_products_status_store ON products(status, store_id);
+    CREATE INDEX IF NOT EXISTS idx_fb_manual_posts_product ON facebook_manual_posts(product_id, created_at);
+    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS unanswered_flag INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS escalation_priority TEXT NOT NULL DEFAULT 'normal';
+    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS escalation_reason TEXT DEFAULT '';
+    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS resolved_by_ai INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+    ALTER TABLE ai_conversations ADD COLUMN IF NOT EXISTS detected_lang_style TEXT NOT NULL DEFAULT 'en';
+    ALTER TABLE ai_messages ADD COLUMN IF NOT EXISTS is_unanswered INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ai_messages ADD COLUMN IF NOT EXISTS prompt_injection_flagged INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ai_messages ADD COLUMN IF NOT EXISTS confidence TEXT NOT NULL DEFAULT 'high';
+    ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'normal';
+    ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS assigned_agent_id INTEGER REFERENCES support_agents(id) ON DELETE SET NULL;
+    ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS source_channel TEXT NOT NULL DEFAULT 'web';
+    CREATE INDEX IF NOT EXISTS idx_support_agents_status ON support_agents(is_active, availability_status);
+    CREATE INDEX IF NOT EXISTS idx_ai_feedback_conv ON ai_feedback(conversation_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_ai_prefs_guest ON customer_ai_preferences(guest_session_id);
+
+    -- ==================== 013: NEXORA AI COMMERCE HUB ====================
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS internal_admin_note TEXT DEFAULT '';
+    ALTER TABLE courier_shipments ADD COLUMN IF NOT EXISTS courier_account_id INTEGER;
+    ALTER TABLE courier_shipments ADD COLUMN IF NOT EXISTS booking_status TEXT NOT NULL DEFAULT 'manual';
+    ALTER TABLE courier_shipments ADD COLUMN IF NOT EXISTS is_return INTEGER NOT NULL DEFAULT 0;
+
+    CREATE TABLE IF NOT EXISTS connected_channels (
+      id SERIAL PRIMARY KEY,
+      channel_key TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      platform TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'configuration_required',
+      account_id TEXT DEFAULT '',
+      account_name TEXT DEFAULT '',
+      webhook_url TEXT DEFAULT '',
+      webhook_verified INTEGER NOT NULL DEFAULT 0,
+      encrypted_access_token TEXT DEFAULT '',
+      encrypted_app_secret TEXT DEFAULT '',
+      token_hint TEXT DEFAULT '',
+      permissions_json TEXT NOT NULL DEFAULT '[]',
+      ai_auto_reply INTEGER NOT NULL DEFAULT 1,
+      last_event_at TEXT DEFAULT '',
+      last_checked_at TEXT DEFAULT '',
+      last_error TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS social_pages (
+      id SERIAL PRIMARY KEY,
+      channel_id INTEGER REFERENCES connected_channels(id) ON DELETE SET NULL,
+      platform TEXT NOT NULL,
+      external_page_id TEXT NOT NULL,
+      page_name TEXT NOT NULL,
+      page_url TEXT DEFAULT '',
+      instagram_account_id TEXT DEFAULT '',
+      whatsapp_phone_number_id TEXT DEFAULT '',
+      default_store_id INTEGER REFERENCES stores(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'configuration_required',
+      webhook_subscribed INTEGER NOT NULL DEFAULT 0,
+      auto_sync_enabled INTEGER NOT NULL DEFAULT 0,
+      last_synced_at TEXT DEFAULT '',
+      last_error TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      UNIQUE(platform, external_page_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS conversations (
+      id SERIAL PRIMARY KEY,
+      channel TEXT NOT NULL,
+      external_thread_id TEXT NOT NULL,
+      social_page_id INTEGER REFERENCES social_pages(id) ON DELETE SET NULL,
+      linked_ai_conversation_id INTEGER REFERENCES ai_conversations(id) ON DELETE SET NULL,
+      customer_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      customer_name TEXT NOT NULL DEFAULT 'Customer',
+      customer_handle TEXT DEFAULT '',
+      customer_avatar TEXT DEFAULT '',
+      customer_phone TEXT DEFAULT '',
+      assigned_agent_id INTEGER REFERENCES support_agents(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'open',
+      priority TEXT NOT NULL DEFAULT 'normal',
+      ai_enabled INTEGER NOT NULL DEFAULT 1,
+      unread_count INTEGER NOT NULL DEFAULT 0,
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      last_message_preview TEXT DEFAULT '',
+      last_message_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      UNIQUE(channel, external_thread_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_hub_conv_status ON conversations(status, last_message_at);
+    CREATE INDEX IF NOT EXISTS idx_hub_conv_channel ON conversations(channel, last_message_at);
+
+    CREATE TABLE IF NOT EXISTS conversation_messages (
+      id SERIAL PRIMARY KEY,
+      conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      channel TEXT NOT NULL,
+      external_message_id TEXT DEFAULT '',
+      sender_type TEXT NOT NULL,
+      sender_name TEXT DEFAULT '',
+      message_type TEXT NOT NULL DEFAULT 'text',
+      body TEXT NOT NULL DEFAULT '',
+      media_url TEXT DEFAULT '',
+      transcript TEXT DEFAULT '',
+      detected_language TEXT DEFAULT '',
+      delivery_status TEXT NOT NULL DEFAULT 'received',
+      error_message TEXT DEFAULT '',
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_hub_msg_conv ON conversation_messages(conversation_id, id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_hub_msg_dedup ON conversation_messages(channel, external_message_id) WHERE external_message_id <> '';
+
+    CREATE TABLE IF NOT EXISTS ai_settings (
+      id SERIAL PRIMARY KEY,
+      setting_key TEXT NOT NULL UNIQUE,
+      default_language TEXT NOT NULL DEFAULT 'auto',
+      response_tone TEXT NOT NULL DEFAULT 'friendly',
+      auto_reply_website INTEGER NOT NULL DEFAULT 1,
+      auto_reply_messenger INTEGER NOT NULL DEFAULT 0,
+      auto_reply_comments INTEGER NOT NULL DEFAULT 0,
+      auto_reply_instagram INTEGER NOT NULL DEFAULT 0,
+      auto_reply_whatsapp INTEGER NOT NULL DEFAULT 0,
+      image_understanding_enabled INTEGER NOT NULL DEFAULT 1,
+      voice_understanding_enabled INTEGER NOT NULL DEFAULT 1,
+      allow_chat_ordering INTEGER NOT NULL DEFAULT 1,
+      require_stock_recheck INTEGER NOT NULL DEFAULT 1,
+      never_invent_prices INTEGER NOT NULL DEFAULT 1,
+      handover_keywords_json TEXT NOT NULL DEFAULT '["human","agent","complaint","refund","fraud","manager"]',
+      auto_courier_mode TEXT NOT NULL DEFAULT 'manual',
+      default_courier_code TEXT NOT NULL DEFAULT 'steadfast',
+      system_prompt_extra TEXT DEFAULT '',
+      updated_by TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS automation_rules (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      trigger_type TEXT NOT NULL,
+      channel TEXT NOT NULL DEFAULT 'all',
+      condition_json TEXT NOT NULL DEFAULT '{}',
+      action_type TEXT NOT NULL,
+      action_json TEXT NOT NULL DEFAULT '{}',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      priority INTEGER NOT NULL DEFAULT 10,
+      hit_count INTEGER NOT NULL DEFAULT 0,
+      last_triggered_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS product_import_jobs (
+      id SERIAL PRIMARY KEY,
+      source_type TEXT NOT NULL DEFAULT 'facebook_graph',
+      social_page_id INTEGER REFERENCES social_pages(id) ON DELETE SET NULL,
+      page_name TEXT DEFAULT '',
+      target_store_id INTEGER REFERENCES stores(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      total_found INTEGER NOT NULL DEFAULT 0,
+      imported_count INTEGER NOT NULL DEFAULT 0,
+      updated_count INTEGER NOT NULL DEFAULT 0,
+      duplicate_count INTEGER NOT NULL DEFAULT 0,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT DEFAULT '',
+      started_by TEXT DEFAULT '',
+      started_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      completed_at TEXT DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS product_import_logs (
+      id SERIAL PRIMARY KEY,
+      job_id INTEGER REFERENCES product_import_jobs(id) ON DELETE CASCADE,
+      external_id TEXT DEFAULT '',
+      product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+      product_name TEXT DEFAULT '',
+      action TEXT NOT NULL,
+      status TEXT NOT NULL,
+      message TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_import_logs_job ON product_import_logs(job_id, id);
+
+    CREATE TABLE IF NOT EXISTS order_invoices (
+      id SERIAL PRIMARY KEY,
+      invoice_number TEXT NOT NULL UNIQUE,
+      order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
+      order_number TEXT NOT NULL,
+      snapshot_json TEXT NOT NULL,
+      barcode_value TEXT DEFAULT '',
+      issued_by TEXT DEFAULT 'System',
+      download_count INTEGER NOT NULL DEFAULT 0,
+      issued_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS courier_accounts (
+      id SERIAL PRIMARY KEY,
+      courier_code TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      api_base_url TEXT DEFAULT '',
+      mode TEXT NOT NULL DEFAULT 'configuration_required',
+      encrypted_credentials TEXT DEFAULT '',
+      credential_hint TEXT DEFAULT '',
+      is_configured INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 0,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      priority INTEGER NOT NULL DEFAULT 10,
+      supported_zones_json TEXT NOT NULL DEFAULT '["Dhaka","Outside Dhaka"]',
+      auto_cod_enabled INTEGER NOT NULL DEFAULT 1,
+      last_tested_at TEXT DEFAULT '',
+      last_test_status TEXT DEFAULT '',
+      last_test_message TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS shipment_tracking_events (
+      id SERIAL PRIMARY KEY,
+      shipment_id INTEGER NOT NULL REFERENCES courier_shipments(id) ON DELETE CASCADE,
+      order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      courier_code TEXT NOT NULL,
+      status TEXT NOT NULL,
+      location TEXT DEFAULT '',
+      message TEXT DEFAULT '',
+      event_source TEXT NOT NULL DEFAULT 'system',
+      raw_payload TEXT DEFAULT '',
+      occurred_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ship_events_ship ON shipment_tracking_events(shipment_id, id);
+    CREATE INDEX IF NOT EXISTS idx_ship_events_order ON shipment_tracking_events(order_id, id);
+
+    CREATE TABLE IF NOT EXISTS integration_logs (
+      id SERIAL PRIMARY KEY,
+      category TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      level TEXT NOT NULL DEFAULT 'info',
+      event_type TEXT NOT NULL,
+      reference_id TEXT DEFAULT '',
+      message TEXT NOT NULL,
+      details_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_int_logs_cat ON integration_logs(category, created_at);
+
+    CREATE TABLE IF NOT EXISTS customer_support_sessions (
+      id SERIAL PRIMARY KEY,
+      conversation_id INTEGER REFERENCES conversations(id) ON DELETE SET NULL,
+      ai_conversation_id INTEGER REFERENCES ai_conversations(id) ON DELETE SET NULL,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      guest_session_id TEXT DEFAULT '',
+      channel TEXT NOT NULL DEFAULT 'website_chat',
+      language TEXT NOT NULL DEFAULT 'auto',
+      status TEXT NOT NULL DEFAULT 'active',
+      ai_paused INTEGER NOT NULL DEFAULT 0,
+      linked_order_number TEXT DEFAULT '',
+      last_activity_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
   `);
 
   const pgMigrations: Array<[string, string]> = [
@@ -1431,6 +1851,11 @@ async function initPostgresSchema(): Promise<void> {
     ['006_postgres_schema_fk_order_fix', 'Ensure orders precedes coupon_redemptions and idx_support_conv follows column migration'],
     ['007_user_profiles_and_avatars', 'Add profiles table, gender/DOB/address/avatar_url fields, and user.username support'],
     ['008_admin_security_and_roles', 'Add admin_roles and admin_security tables for 3-factor admin authentication and lockout'],
+    ['009_facebook_product_sync', 'Add facebook_connections, facebook_sync_items, facebook_sync_logs, and products.fb_post_id'],
+    ['010_central_product_manager', 'Add 6-state product lifecycle, rejection feedback, SEO fields, and manual Facebook publishing history'],
+    ['011_ai_support_assistant', 'Add support_agents, ai_feedback, customer_ai_preferences, and enhanced AI conversation/ticket tracking columns'],
+    ['012_manual_fb_import_page_name', 'Add products.fb_page_name and fb_post_url index for zero-budget Manual Facebook Product Import Center'],
+    ['013_ai_commerce_hub', 'Add Unified Inbox, Social Pages, AI Settings, Automation Rules, Product Import Jobs/Logs, Order Invoices, 6 Courier Accounts, Shipment Tracking Events, Integration Logs, and Customer Support Sessions'],
   ];
   for (const [ver, desc] of pgMigrations) {
     await pool.query(
@@ -1528,9 +1953,23 @@ async function initSqliteSchema(): Promise<void> {
       image_url TEXT DEFAULT '',
       gallery_json TEXT NOT NULL DEFAULT '[]',
       variants_json TEXT NOT NULL DEFAULT '[]',
-      status TEXT NOT NULL DEFAULT 'approved' CHECK(status IN ('approved', 'pending', 'rejected')),
+      status TEXT NOT NULL DEFAULT 'approved' CHECK(status IN ('draft', 'pending', 'pending_review', 'approved', 'rejected', 'published', 'archived')),
+      rejection_reason TEXT DEFAULT '',
+      reviewed_by TEXT DEFAULT '',
+      reviewed_at TEXT DEFAULT '',
+      published_at TEXT DEFAULT '',
+      archived_at TEXT DEFAULT '',
+      seo_title TEXT DEFAULT '',
+      seo_description TEXT DEFAULT '',
+      fb_caption_en TEXT DEFAULT '',
+      fb_caption_bn TEXT DEFAULT '',
+      fb_posted_at TEXT DEFAULT '',
+      fb_post_url TEXT DEFAULT '',
+      fb_page_name TEXT DEFAULT '',
+      fb_post_count INTEGER NOT NULL DEFAULT 0,
       verification_status TEXT NOT NULL DEFAULT 'awaiting_verification' CHECK(verification_status IN ('verified_reference', 'awaiting_verification')),
       source_reference TEXT DEFAULT '',
+      fb_post_id TEXT DEFAULT '',
       is_featured INTEGER NOT NULL DEFAULT 0,
       is_flash_sale INTEGER NOT NULL DEFAULT 0,
       is_trending INTEGER NOT NULL DEFAULT 0,
@@ -1540,7 +1979,8 @@ async function initSqliteSchema(): Promise<void> {
       condition TEXT NOT NULL DEFAULT 'new' CHECK(condition IN ('new', 'refurbished')),
       rating_avg REAL NOT NULL DEFAULT 0,
       review_count INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS cart_items (
@@ -2068,6 +2508,41 @@ async function initSqliteSchema(): Promise<void> {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS support_agents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      display_name TEXT NOT NULL,
+      email TEXT DEFAULT '',
+      specialty TEXT NOT NULL DEFAULT 'General Support',
+      availability_status TEXT NOT NULL DEFAULT 'online' CHECK(availability_status IN ('online', 'busy', 'offline')),
+      is_active INTEGER NOT NULL DEFAULT 1,
+      max_concurrent_chats INTEGER NOT NULL DEFAULT 5,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS ai_feedback (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id INTEGER REFERENCES ai_conversations(id) ON DELETE SET NULL,
+      message_id INTEGER REFERENCES ai_messages(id) ON DELETE SET NULL,
+      ticket_id INTEGER REFERENCES support_tickets(id) ON DELETE SET NULL,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      rating INTEGER DEFAULT NULL,
+      sentiment TEXT NOT NULL DEFAULT 'neutral' CHECK(sentiment IN ('up', 'down', 'neutral')),
+      comment TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_ai_preferences (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+      guest_session_id TEXT DEFAULT '',
+      personalization_consent INTEGER NOT NULL DEFAULT 1,
+      recently_viewed_json TEXT NOT NULL DEFAULT '[]',
+      preferred_language TEXT NOT NULL DEFAULT 'auto',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS admin_roles (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
@@ -2094,6 +2569,83 @@ async function initSqliteSchema(): Promise<void> {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS facebook_connections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      page_id TEXT NOT NULL UNIQUE,
+      page_name TEXT NOT NULL DEFAULT '',
+      page_category TEXT DEFAULT '',
+      page_picture_url TEXT DEFAULT '',
+      page_link TEXT DEFAULT '',
+      encrypted_access_token TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'connected' CHECK(status IN ('connected', 'token_expired', 'revoked', 'disconnected')),
+      auto_sync_enabled INTEGER NOT NULL DEFAULT 1,
+      webhook_subscribed INTEGER NOT NULL DEFAULT 0,
+      default_store_id INTEGER REFERENCES stores(id) ON DELETE SET NULL,
+      last_checked_at TEXT DEFAULT '',
+      last_synced_at TEXT DEFAULT '',
+      last_error TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS facebook_sync_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      connection_id INTEGER REFERENCES facebook_connections(id) ON DELETE SET NULL,
+      fb_page_id TEXT NOT NULL,
+      fb_post_id TEXT NOT NULL UNIQUE,
+      fb_post_url TEXT DEFAULT '',
+      post_message TEXT DEFAULT '',
+      post_images_json TEXT NOT NULL DEFAULT '[]',
+      post_created_time TEXT DEFAULT '',
+      extracted_name TEXT DEFAULT '',
+      extracted_description TEXT DEFAULT '',
+      extracted_price_bdt INTEGER DEFAULT NULL,
+      extracted_category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+      extracted_category_name TEXT DEFAULT '',
+      extracted_brand TEXT DEFAULT '',
+      extracted_stock_qty INTEGER DEFAULT NULL,
+      ai_confidence TEXT NOT NULL DEFAULT 'medium' CHECK(ai_confidence IN ('high', 'medium', 'low')),
+      ai_model_used TEXT DEFAULT '',
+      missing_fields_json TEXT NOT NULL DEFAULT '[]',
+      extraction_raw_json TEXT DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected', 'failed')),
+      rejection_reason TEXT DEFAULT '',
+      last_error TEXT DEFAULT '',
+      retry_count INTEGER NOT NULL DEFAULT 0,
+      published_product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+      reviewed_by TEXT DEFAULT '',
+      reviewed_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS facebook_sync_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      connection_id INTEGER REFERENCES facebook_connections(id) ON DELETE SET NULL,
+      trigger_source TEXT NOT NULL DEFAULT 'manual',
+      fb_post_id TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'success' CHECK(status IN ('success', 'partial', 'failed', 'skipped')),
+      items_detected INTEGER NOT NULL DEFAULT 0,
+      items_created INTEGER NOT NULL DEFAULT 0,
+      items_skipped INTEGER NOT NULL DEFAULT 0,
+      items_failed INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT DEFAULT '',
+      raw_summary TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS facebook_manual_posts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      language TEXT NOT NULL DEFAULT 'en' CHECK(language IN ('en', 'bn', 'both')),
+      caption_text TEXT NOT NULL DEFAULT '',
+      product_url TEXT DEFAULT '',
+      fb_post_url TEXT DEFAULT '',
+      posted_by TEXT DEFAULT '',
+      note TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version TEXT PRIMARY KEY,
       description TEXT NOT NULL,
@@ -2104,6 +2656,7 @@ async function initSqliteSchema(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_products_store ON products(store_id);
     CREATE INDEX IF NOT EXISTS idx_products_status ON products(status);
     CREATE INDEX IF NOT EXISTS idx_products_status_cat ON products(status, category_id);
+    CREATE INDEX IF NOT EXISTS idx_products_status_store ON products(status, store_id);
     CREATE INDEX IF NOT EXISTS idx_orders_customer ON orders(customer_id);
     CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at);
     CREATE INDEX IF NOT EXISTS idx_order_items_store ON order_items(store_id);
@@ -2138,6 +2691,10 @@ async function initSqliteSchema(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_ai_usage_logs_created ON ai_usage_logs(created_at);
     CREATE INDEX IF NOT EXISTS idx_admin_roles_user ON admin_roles(user_id, is_active);
     CREATE INDEX IF NOT EXISTS idx_admin_security_user ON admin_security(user_id);
+    CREATE INDEX IF NOT EXISTS idx_fb_sync_items_status ON facebook_sync_items(status, created_at);
+    CREATE INDEX IF NOT EXISTS idx_fb_sync_items_page ON facebook_sync_items(fb_page_id, status);
+    CREATE INDEX IF NOT EXISTS idx_fb_sync_logs_created ON facebook_sync_logs(created_at);
+    CREATE INDEX IF NOT EXISTS idx_fb_manual_posts_product ON facebook_manual_posts(product_id, created_at);
   `);
 
   const cols = sqlite.prepare('PRAGMA table_info(products)').all() as Array<{ name: string }>;
@@ -2153,6 +2710,119 @@ async function initSqliteSchema(): Promise<void> {
     sqlite.exec("ALTER TABLE products ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''");
     sqlite.exec("UPDATE products SET updated_at = created_at WHERE updated_at = ''");
   }
+  if (!colNames.has('fb_post_id')) {
+    sqlite.exec("ALTER TABLE products ADD COLUMN fb_post_id TEXT DEFAULT ''");
+  }
+  if (!colNames.has('rejection_reason')) sqlite.exec("ALTER TABLE products ADD COLUMN rejection_reason TEXT DEFAULT ''");
+  if (!colNames.has('reviewed_by')) sqlite.exec("ALTER TABLE products ADD COLUMN reviewed_by TEXT DEFAULT ''");
+  if (!colNames.has('reviewed_at')) sqlite.exec("ALTER TABLE products ADD COLUMN reviewed_at TEXT DEFAULT ''");
+  if (!colNames.has('published_at')) sqlite.exec("ALTER TABLE products ADD COLUMN published_at TEXT DEFAULT ''");
+  if (!colNames.has('archived_at')) sqlite.exec("ALTER TABLE products ADD COLUMN archived_at TEXT DEFAULT ''");
+  if (!colNames.has('seo_title')) sqlite.exec("ALTER TABLE products ADD COLUMN seo_title TEXT DEFAULT ''");
+  if (!colNames.has('seo_description')) sqlite.exec("ALTER TABLE products ADD COLUMN seo_description TEXT DEFAULT ''");
+  if (!colNames.has('fb_caption_en')) sqlite.exec("ALTER TABLE products ADD COLUMN fb_caption_en TEXT DEFAULT ''");
+  if (!colNames.has('fb_caption_bn')) sqlite.exec("ALTER TABLE products ADD COLUMN fb_caption_bn TEXT DEFAULT ''");
+  if (!colNames.has('fb_posted_at')) sqlite.exec("ALTER TABLE products ADD COLUMN fb_posted_at TEXT DEFAULT ''");
+  if (!colNames.has('fb_post_url')) sqlite.exec("ALTER TABLE products ADD COLUMN fb_post_url TEXT DEFAULT ''");
+  if (!colNames.has('fb_page_name')) sqlite.exec("ALTER TABLE products ADD COLUMN fb_page_name TEXT DEFAULT ''");
+  if (!colNames.has('fb_post_count')) sqlite.exec('ALTER TABLE products ADD COLUMN fb_post_count INTEGER NOT NULL DEFAULT 0');
+
+  const prodSqlRow = sqlite
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'products'")
+    .get() as { sql?: string } | undefined;
+  if (prodSqlRow?.sql && (!prodSqlRow.sql.includes("'pending_review'") || !prodSqlRow.sql.includes("'published'"))) {
+    const freshProdCols = new Set(
+      (sqlite.prepare('PRAGMA table_info(products)').all() as Array<{ name: string }>).map((c) => c.name)
+    );
+    const colOr = (name: string, fallback: string) => (freshProdCols.has(name) ? name : fallback);
+    sqlite.pragma('foreign_keys = OFF');
+    const migrateProducts = sqlite.transaction(() => {
+      sqlite.exec(`
+        CREATE TABLE products_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          seller_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          store_id INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+          category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+          subcategory TEXT DEFAULT '',
+          name TEXT NOT NULL,
+          slug TEXT NOT NULL UNIQUE,
+          brand TEXT NOT NULL DEFAULT 'Generic',
+          description TEXT NOT NULL,
+          specifications_json TEXT NOT NULL DEFAULT '{}',
+          reference_price INTEGER NOT NULL CHECK(reference_price >= 0),
+          selling_price INTEGER NOT NULL CHECK(selling_price >= 0),
+          discount_percent INTEGER NOT NULL DEFAULT 0 CHECK(discount_percent >= 0 AND discount_percent <= 90),
+          stock_qty INTEGER NOT NULL DEFAULT 0 CHECK(stock_qty >= 0),
+          image_url TEXT DEFAULT '',
+          gallery_json TEXT NOT NULL DEFAULT '[]',
+          variants_json TEXT NOT NULL DEFAULT '[]',
+          status TEXT NOT NULL DEFAULT 'approved' CHECK(status IN ('draft', 'pending', 'pending_review', 'approved', 'rejected', 'published', 'archived')),
+          rejection_reason TEXT DEFAULT '',
+          reviewed_by TEXT DEFAULT '',
+          reviewed_at TEXT DEFAULT '',
+          published_at TEXT DEFAULT '',
+          archived_at TEXT DEFAULT '',
+          seo_title TEXT DEFAULT '',
+          seo_description TEXT DEFAULT '',
+          fb_caption_en TEXT DEFAULT '',
+          fb_caption_bn TEXT DEFAULT '',
+          fb_posted_at TEXT DEFAULT '',
+          fb_post_url TEXT DEFAULT '',
+          fb_page_name TEXT DEFAULT '',
+          fb_post_count INTEGER NOT NULL DEFAULT 0,
+          verification_status TEXT NOT NULL DEFAULT 'awaiting_verification' CHECK(verification_status IN ('verified_reference', 'awaiting_verification')),
+          source_reference TEXT DEFAULT '',
+          fb_post_id TEXT DEFAULT '',
+          is_featured INTEGER NOT NULL DEFAULT 0,
+          is_flash_sale INTEGER NOT NULL DEFAULT 0,
+          is_trending INTEGER NOT NULL DEFAULT 0,
+          is_best_seller INTEGER NOT NULL DEFAULT 0,
+          is_new_arrival INTEGER NOT NULL DEFAULT 0,
+          free_delivery INTEGER NOT NULL DEFAULT 0,
+          condition TEXT NOT NULL DEFAULT 'new' CHECK(condition IN ('new', 'refurbished')),
+          rating_avg REAL NOT NULL DEFAULT 0,
+          review_count INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT ''
+        );
+        INSERT INTO products_migrated (
+          id, seller_id, store_id, category_id, subcategory, name, slug, brand, description,
+          specifications_json, reference_price, selling_price, discount_percent, stock_qty,
+          image_url, gallery_json, variants_json, status,
+          rejection_reason, reviewed_by, reviewed_at, published_at, archived_at,
+          seo_title, seo_description, fb_caption_en, fb_caption_bn, fb_posted_at, fb_post_url, fb_page_name, fb_post_count,
+          verification_status, source_reference, fb_post_id,
+          is_featured, is_flash_sale, is_trending, is_best_seller, is_new_arrival,
+          free_delivery, condition, rating_avg, review_count, created_at, updated_at
+        )
+        SELECT
+          id, seller_id, store_id, category_id, subcategory, name, slug, brand, description,
+          specifications_json, reference_price, selling_price, discount_percent, stock_qty,
+          image_url, gallery_json, variants_json, status,
+          ${colOr('rejection_reason', "''")}, ${colOr('reviewed_by', "''")}, ${colOr('reviewed_at', "''")},
+          ${colOr('published_at', "''")}, ${colOr('archived_at', "''")},
+          ${colOr('seo_title', "''")}, ${colOr('seo_description', "''")},
+          ${colOr('fb_caption_en', "''")}, ${colOr('fb_caption_bn', "''")},
+          ${colOr('fb_posted_at', "''")}, ${colOr('fb_post_url', "''")}, ${colOr('fb_page_name', "''")}, ${colOr('fb_post_count', '0')},
+          verification_status, source_reference, ${colOr('fb_post_id', "''")},
+          is_featured, is_flash_sale, is_trending, is_best_seller, is_new_arrival,
+          ${colOr('free_delivery', '0')}, ${colOr('condition', "'new'")},
+          rating_avg, review_count, created_at, ${colOr('updated_at', 'created_at')}
+        FROM products;
+        DROP TABLE products;
+        ALTER TABLE products_migrated RENAME TO products;
+        CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id);
+        CREATE INDEX IF NOT EXISTS idx_products_store ON products(store_id);
+        CREATE INDEX IF NOT EXISTS idx_products_status ON products(status);
+        CREATE INDEX IF NOT EXISTS idx_products_status_cat ON products(status, category_id);
+        CREATE INDEX IF NOT EXISTS idx_products_status_store ON products(status, store_id);
+      `);
+    });
+    migrateProducts();
+    sqlite.pragma('foreign_keys = ON');
+  }
+  sqlite.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_products_fb_post_id ON products(fb_post_id) WHERE fb_post_id <> ''");
+  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_products_status_store ON products(status, store_id)');
 
   const dzCols = sqlite.prepare('PRAGMA table_info(delivery_zones)').all() as Array<{ name: string }>;
   const dzColNames = new Set(dzCols.map((c) => c.name));
@@ -2425,6 +3095,12 @@ async function initSqliteSchema(): Promise<void> {
   if (!aiConvCols.has('issue_category')) sqlite.exec("ALTER TABLE ai_conversations ADD COLUMN issue_category TEXT DEFAULT ''");
   if (!aiConvCols.has('urgency')) sqlite.exec("ALTER TABLE ai_conversations ADD COLUMN urgency TEXT DEFAULT 'low'");
   if (!aiConvCols.has('assigned_agent_id')) sqlite.exec('ALTER TABLE ai_conversations ADD COLUMN assigned_agent_id INTEGER REFERENCES users(id) ON DELETE SET NULL');
+  if (!aiConvCols.has('unanswered_flag')) sqlite.exec('ALTER TABLE ai_conversations ADD COLUMN unanswered_flag INTEGER NOT NULL DEFAULT 0');
+  if (!aiConvCols.has('escalation_priority')) sqlite.exec("ALTER TABLE ai_conversations ADD COLUMN escalation_priority TEXT NOT NULL DEFAULT 'normal'");
+  if (!aiConvCols.has('escalation_reason')) sqlite.exec("ALTER TABLE ai_conversations ADD COLUMN escalation_reason TEXT DEFAULT ''");
+  if (!aiConvCols.has('resolved_by_ai')) sqlite.exec('ALTER TABLE ai_conversations ADD COLUMN resolved_by_ai INTEGER NOT NULL DEFAULT 0');
+  if (!aiConvCols.has('status')) sqlite.exec("ALTER TABLE ai_conversations ADD COLUMN status TEXT NOT NULL DEFAULT 'active'");
+  if (!aiConvCols.has('detected_lang_style')) sqlite.exec("ALTER TABLE ai_conversations ADD COLUMN detected_lang_style TEXT NOT NULL DEFAULT 'en'");
 
   const aiMsgCols = new Set((sqlite.prepare('PRAGMA table_info(ai_messages)').all() as Array<{ name: string }>).map((c) => c.name));
   if (!aiMsgCols.has('input_mode')) sqlite.exec("ALTER TABLE ai_messages ADD COLUMN input_mode TEXT NOT NULL DEFAULT 'text'");
@@ -2432,6 +3108,9 @@ async function initSqliteSchema(): Promise<void> {
   if (!aiMsgCols.has('urgency')) sqlite.exec("ALTER TABLE ai_messages ADD COLUMN urgency TEXT DEFAULT 'low'");
   if (!aiMsgCols.has('latency_ms')) sqlite.exec('ALTER TABLE ai_messages ADD COLUMN latency_ms INTEGER NOT NULL DEFAULT 0');
   if (!aiMsgCols.has('tokens_used')) sqlite.exec('ALTER TABLE ai_messages ADD COLUMN tokens_used INTEGER NOT NULL DEFAULT 0');
+  if (!aiMsgCols.has('is_unanswered')) sqlite.exec('ALTER TABLE ai_messages ADD COLUMN is_unanswered INTEGER NOT NULL DEFAULT 0');
+  if (!aiMsgCols.has('prompt_injection_flagged')) sqlite.exec('ALTER TABLE ai_messages ADD COLUMN prompt_injection_flagged INTEGER NOT NULL DEFAULT 0');
+  if (!aiMsgCols.has('confidence')) sqlite.exec("ALTER TABLE ai_messages ADD COLUMN confidence TEXT NOT NULL DEFAULT 'high'");
 
   const stCols = new Set((sqlite.prepare('PRAGMA table_info(support_tickets)').all() as Array<{ name: string }>).map((c) => c.name));
   if (!stCols.has('conversation_id')) sqlite.exec('ALTER TABLE support_tickets ADD COLUMN conversation_id INTEGER REFERENCES ai_conversations(id) ON DELETE SET NULL');
@@ -2442,8 +3121,14 @@ async function initSqliteSchema(): Promise<void> {
   if (!stCols.has('context_summary')) sqlite.exec("ALTER TABLE support_tickets ADD COLUMN context_summary TEXT DEFAULT ''");
   if (!stCols.has('resolution_rating')) sqlite.exec('ALTER TABLE support_tickets ADD COLUMN resolution_rating INTEGER DEFAULT NULL');
   if (!stCols.has('resolution_comment')) sqlite.exec("ALTER TABLE support_tickets ADD COLUMN resolution_comment TEXT DEFAULT ''");
+  if (!stCols.has('priority')) sqlite.exec("ALTER TABLE support_tickets ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'");
+  if (!stCols.has('assigned_agent_id')) sqlite.exec('ALTER TABLE support_tickets ADD COLUMN assigned_agent_id INTEGER REFERENCES support_agents(id) ON DELETE SET NULL');
+  if (!stCols.has('source_channel')) sqlite.exec("ALTER TABLE support_tickets ADD COLUMN source_channel TEXT NOT NULL DEFAULT 'web'");
 
   sqlite.exec('CREATE INDEX IF NOT EXISTS idx_support_conv ON support_tickets(conversation_id)');
+  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_support_agents_status ON support_agents(is_active, availability_status)');
+  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_ai_feedback_conv ON ai_feedback(conversation_id, created_at)');
+  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_ai_prefs_guest ON customer_ai_preferences(guest_session_id)');
 
   // Safely migrate existing SQLite ai_order_requests CHECK constraint to support all 5 primary methods
   const aiReqMeta = sqlite
@@ -2597,6 +3282,265 @@ async function initSqliteSchema(): Promise<void> {
   insertMig.run('006_postgres_schema_fk_order_fix', 'Ensure orders precedes coupon_redemptions and idx_support_conv follows column migration');
   insertMig.run('007_user_profiles_and_avatars', 'Add profiles table, gender/DOB/address/avatar_url fields, and user.username support');
   insertMig.run('008_admin_security_and_roles', 'Add admin_roles and admin_security tables for 3-factor admin authentication and lockout');
+  insertMig.run('009_facebook_product_sync', 'Add facebook_connections, facebook_sync_items, facebook_sync_logs, and products.fb_post_id');
+  insertMig.run('010_central_product_manager', 'Add 6-state product lifecycle, rejection feedback, SEO fields, and manual Facebook publishing history');
+  insertMig.run('011_ai_support_assistant', 'Add support_agents, ai_feedback, customer_ai_preferences, and enhanced AI conversation/ticket tracking columns');
+  insertMig.run('012_manual_fb_import_page_name', 'Add products.fb_page_name and fb_post_url index for zero-budget Manual Facebook Product Import Center');
+
+  // ==================== 013: NEXORA AI COMMERCE HUB (SQLite) ====================
+  const orderCols013 = new Set((sqlite.pragma('table_info(orders)') as Array<{ name: string }>).map((c) => c.name));
+  if (!orderCols013.has('internal_admin_note')) {
+    sqlite.exec("ALTER TABLE orders ADD COLUMN internal_admin_note TEXT DEFAULT ''");
+  }
+  const shipCols013 = new Set((sqlite.pragma('table_info(courier_shipments)') as Array<{ name: string }>).map((c) => c.name));
+  if (!shipCols013.has('courier_account_id')) {
+    sqlite.exec('ALTER TABLE courier_shipments ADD COLUMN courier_account_id INTEGER');
+  }
+  if (!shipCols013.has('booking_status')) {
+    sqlite.exec("ALTER TABLE courier_shipments ADD COLUMN booking_status TEXT NOT NULL DEFAULT 'manual'");
+  }
+  if (!shipCols013.has('is_return')) {
+    sqlite.exec('ALTER TABLE courier_shipments ADD COLUMN is_return INTEGER NOT NULL DEFAULT 0');
+  }
+
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS connected_channels (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      channel_key TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      platform TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'configuration_required',
+      account_id TEXT DEFAULT '',
+      account_name TEXT DEFAULT '',
+      webhook_url TEXT DEFAULT '',
+      webhook_verified INTEGER NOT NULL DEFAULT 0,
+      encrypted_access_token TEXT DEFAULT '',
+      encrypted_app_secret TEXT DEFAULT '',
+      token_hint TEXT DEFAULT '',
+      permissions_json TEXT NOT NULL DEFAULT '[]',
+      ai_auto_reply INTEGER NOT NULL DEFAULT 1,
+      last_event_at TEXT DEFAULT '',
+      last_checked_at TEXT DEFAULT '',
+      last_error TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS social_pages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      channel_id INTEGER REFERENCES connected_channels(id) ON DELETE SET NULL,
+      platform TEXT NOT NULL,
+      external_page_id TEXT NOT NULL,
+      page_name TEXT NOT NULL,
+      page_url TEXT DEFAULT '',
+      instagram_account_id TEXT DEFAULT '',
+      whatsapp_phone_number_id TEXT DEFAULT '',
+      default_store_id INTEGER REFERENCES stores(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'configuration_required',
+      webhook_subscribed INTEGER NOT NULL DEFAULT 0,
+      auto_sync_enabled INTEGER NOT NULL DEFAULT 0,
+      last_synced_at TEXT DEFAULT '',
+      last_error TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(platform, external_page_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS conversations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      channel TEXT NOT NULL,
+      external_thread_id TEXT NOT NULL,
+      social_page_id INTEGER REFERENCES social_pages(id) ON DELETE SET NULL,
+      linked_ai_conversation_id INTEGER REFERENCES ai_conversations(id) ON DELETE SET NULL,
+      customer_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      customer_name TEXT NOT NULL DEFAULT 'Customer',
+      customer_handle TEXT DEFAULT '',
+      customer_avatar TEXT DEFAULT '',
+      customer_phone TEXT DEFAULT '',
+      assigned_agent_id INTEGER REFERENCES support_agents(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'open',
+      priority TEXT NOT NULL DEFAULT 'normal',
+      ai_enabled INTEGER NOT NULL DEFAULT 1,
+      unread_count INTEGER NOT NULL DEFAULT 0,
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      last_message_preview TEXT DEFAULT '',
+      last_message_at TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(channel, external_thread_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_hub_conv_status ON conversations(status, last_message_at);
+    CREATE INDEX IF NOT EXISTS idx_hub_conv_channel ON conversations(channel, last_message_at);
+
+    CREATE TABLE IF NOT EXISTS conversation_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      channel TEXT NOT NULL,
+      external_message_id TEXT DEFAULT '',
+      sender_type TEXT NOT NULL,
+      sender_name TEXT DEFAULT '',
+      message_type TEXT NOT NULL DEFAULT 'text',
+      body TEXT NOT NULL DEFAULT '',
+      media_url TEXT DEFAULT '',
+      transcript TEXT DEFAULT '',
+      detected_language TEXT DEFAULT '',
+      delivery_status TEXT NOT NULL DEFAULT 'received',
+      error_message TEXT DEFAULT '',
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_hub_msg_conv ON conversation_messages(conversation_id, id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_hub_msg_dedup ON conversation_messages(channel, external_message_id) WHERE external_message_id <> '';
+
+    CREATE TABLE IF NOT EXISTS ai_settings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      setting_key TEXT NOT NULL UNIQUE,
+      default_language TEXT NOT NULL DEFAULT 'auto',
+      response_tone TEXT NOT NULL DEFAULT 'friendly',
+      auto_reply_website INTEGER NOT NULL DEFAULT 1,
+      auto_reply_messenger INTEGER NOT NULL DEFAULT 0,
+      auto_reply_comments INTEGER NOT NULL DEFAULT 0,
+      auto_reply_instagram INTEGER NOT NULL DEFAULT 0,
+      auto_reply_whatsapp INTEGER NOT NULL DEFAULT 0,
+      image_understanding_enabled INTEGER NOT NULL DEFAULT 1,
+      voice_understanding_enabled INTEGER NOT NULL DEFAULT 1,
+      allow_chat_ordering INTEGER NOT NULL DEFAULT 1,
+      require_stock_recheck INTEGER NOT NULL DEFAULT 1,
+      never_invent_prices INTEGER NOT NULL DEFAULT 1,
+      handover_keywords_json TEXT NOT NULL DEFAULT '["human","agent","complaint","refund","fraud","manager"]',
+      auto_courier_mode TEXT NOT NULL DEFAULT 'manual',
+      default_courier_code TEXT NOT NULL DEFAULT 'steadfast',
+      system_prompt_extra TEXT DEFAULT '',
+      updated_by TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS automation_rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      trigger_type TEXT NOT NULL,
+      channel TEXT NOT NULL DEFAULT 'all',
+      condition_json TEXT NOT NULL DEFAULT '{}',
+      action_type TEXT NOT NULL,
+      action_json TEXT NOT NULL DEFAULT '{}',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      priority INTEGER NOT NULL DEFAULT 10,
+      hit_count INTEGER NOT NULL DEFAULT 0,
+      last_triggered_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS product_import_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      source_type TEXT NOT NULL DEFAULT 'facebook_graph',
+      social_page_id INTEGER REFERENCES social_pages(id) ON DELETE SET NULL,
+      page_name TEXT DEFAULT '',
+      target_store_id INTEGER REFERENCES stores(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      total_found INTEGER NOT NULL DEFAULT 0,
+      imported_count INTEGER NOT NULL DEFAULT 0,
+      updated_count INTEGER NOT NULL DEFAULT 0,
+      duplicate_count INTEGER NOT NULL DEFAULT 0,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT DEFAULT '',
+      started_by TEXT DEFAULT '',
+      started_at TEXT NOT NULL DEFAULT (datetime('now')),
+      completed_at TEXT DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS product_import_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_id INTEGER REFERENCES product_import_jobs(id) ON DELETE CASCADE,
+      external_id TEXT DEFAULT '',
+      product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+      product_name TEXT DEFAULT '',
+      action TEXT NOT NULL,
+      status TEXT NOT NULL,
+      message TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_import_logs_job ON product_import_logs(job_id, id);
+
+    CREATE TABLE IF NOT EXISTS order_invoices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      invoice_number TEXT NOT NULL UNIQUE,
+      order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
+      order_number TEXT NOT NULL,
+      snapshot_json TEXT NOT NULL,
+      barcode_value TEXT DEFAULT '',
+      issued_by TEXT DEFAULT 'System',
+      download_count INTEGER NOT NULL DEFAULT 0,
+      issued_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS courier_accounts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      courier_code TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      api_base_url TEXT DEFAULT '',
+      mode TEXT NOT NULL DEFAULT 'configuration_required',
+      encrypted_credentials TEXT DEFAULT '',
+      credential_hint TEXT DEFAULT '',
+      is_configured INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 0,
+      is_default INTEGER NOT NULL DEFAULT 0,
+      priority INTEGER NOT NULL DEFAULT 10,
+      supported_zones_json TEXT NOT NULL DEFAULT '["Dhaka","Outside Dhaka"]',
+      auto_cod_enabled INTEGER NOT NULL DEFAULT 1,
+      last_tested_at TEXT DEFAULT '',
+      last_test_status TEXT DEFAULT '',
+      last_test_message TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS shipment_tracking_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      shipment_id INTEGER NOT NULL REFERENCES courier_shipments(id) ON DELETE CASCADE,
+      order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+      courier_code TEXT NOT NULL,
+      status TEXT NOT NULL,
+      location TEXT DEFAULT '',
+      message TEXT DEFAULT '',
+      event_source TEXT NOT NULL DEFAULT 'system',
+      raw_payload TEXT DEFAULT '',
+      occurred_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ship_events_ship ON shipment_tracking_events(shipment_id, id);
+    CREATE INDEX IF NOT EXISTS idx_ship_events_order ON shipment_tracking_events(order_id, id);
+
+    CREATE TABLE IF NOT EXISTS integration_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      category TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      level TEXT NOT NULL DEFAULT 'info',
+      event_type TEXT NOT NULL,
+      reference_id TEXT DEFAULT '',
+      message TEXT NOT NULL,
+      details_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_int_logs_cat ON integration_logs(category, created_at);
+
+    CREATE TABLE IF NOT EXISTS customer_support_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id INTEGER REFERENCES conversations(id) ON DELETE SET NULL,
+      ai_conversation_id INTEGER REFERENCES ai_conversations(id) ON DELETE SET NULL,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      guest_session_id TEXT DEFAULT '',
+      channel TEXT NOT NULL DEFAULT 'website_chat',
+      language TEXT NOT NULL DEFAULT 'auto',
+      status TEXT NOT NULL DEFAULT 'active',
+      ai_paused INTEGER NOT NULL DEFAULT 0,
+      linked_order_number TEXT DEFAULT '',
+      last_activity_at TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  insertMig.run('013_ai_commerce_hub', 'Add Unified Inbox, Social Pages, AI Settings, Automation Rules, Product Import Jobs/Logs, Order Invoices, 6 Courier Accounts, Shipment Tracking Events, Integration Logs, and Customer Support Sessions');
 }
 
 let schemaInitialized = false;
@@ -2793,6 +3737,10 @@ export const BACKUP_TABLES = [
   'ai_order_requests',
   'ai_admin_logs',
   'ai_usage_logs',
+  'support_agents',
+  'ai_feedback',
+  'customer_ai_preferences',
+  'facebook_manual_posts',
 ] as const;
 
 export interface DatabaseBackupSnapshot {

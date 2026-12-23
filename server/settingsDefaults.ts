@@ -84,6 +84,7 @@ export const DEFAULT_SITE_SETTINGS: Record<string, unknown> = {
   support_email: 'support@nexora.com.bd',
   whatsapp_number: '+880 1700-000000',
   facebook_page: 'https://facebook.com/nexorabd',
+  facebook_page_url: 'https://facebook.com/nexorabd',
   messenger_link: 'https://m.me/nexorabd',
   telegram_link: 'https://t.me/nexorabd',
   instagram_link: '',
@@ -117,6 +118,7 @@ export const DEFAULT_SITE_SETTINGS: Record<string, unknown> = {
     'By registering as a NEXORA merchant, you agree to fulfill confirmed orders within 48 hours and honor platform return policies.',
 
   // Product & Order Rules
+  seller_product_upload_enabled: true,
   product_require_admin_approval: true,
   product_max_images: 6,
   product_low_stock_threshold: 5,
@@ -167,10 +169,16 @@ export const DEFAULT_SITE_SETTINGS: Record<string, unknown> = {
   ai_text_enabled: true,
   ai_voice_enabled: true,
   ai_default_language: 'en',
-  ai_allowed_languages: ['en', 'bn'],
-  ai_reasoning_mode: 'balanced',
+  ai_allowed_languages: ['en', 'bn', 'banglish'],
+  ai_reasoning_mode: 'advanced',
   ai_cache_enabled: true,
   ai_voice_auto_read_default: false,
+  ai_welcome_message_en:
+    'Welcome to NEXORA AI Support! Ask me in English, বাংলা, or Banglish to find verified products, compare prices, check payments, track orders, or connect with human support.',
+  ai_welcome_message_bn:
+    'NEXORA AI সাপোর্টে স্বাগতম! বাংলা, English বা Banglish-এ জিজ্ঞাসা করুন — যাচাইকৃত পণ্য খোঁজা, তুলনা, পেমেন্ট গাইড, অর্ডার ট্র্যাকিং বা মানব সহায়তার জন্য আমি আছি।',
+  ai_response_tone: 'friendly',
+  ai_auto_escalate_disputes: true,
 };
 
 export const ALLOWED_SETTINGS_KEYS = new Set(Object.keys(DEFAULT_SITE_SETTINGS));
@@ -224,6 +232,8 @@ export const PUBLIC_SETTINGS_KEYS = new Set([
   'platform_commission_rate',
   'seller_min_withdrawal',
   'seller_max_products',
+  'seller_product_upload_enabled',
+  'product_require_admin_approval',
   'product_low_stock_threshold',
   'order_allow_customer_cancel',
   'order_min_amount',
@@ -253,6 +263,10 @@ export const PUBLIC_SETTINGS_KEYS = new Set([
   'ai_reasoning_mode',
   'ai_cache_enabled',
   'ai_voice_auto_read_default',
+  'ai_welcome_message_en',
+  'ai_welcome_message_bn',
+  'ai_response_tone',
+  'ai_auto_escalate_disputes',
 ]);
 
 export function parseStoredSetting(raw: string): unknown {

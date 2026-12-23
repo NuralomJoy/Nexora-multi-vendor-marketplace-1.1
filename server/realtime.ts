@@ -12,7 +12,8 @@ export type RealtimeEventType =
   | 'banner:changed'
   | 'settings:changed'
   | 'store:changed'
-  | 'order:changed';
+  | 'order:changed'
+  | 'ai:message';
 
 export interface RealtimeMessage {
   type: RealtimeEventType;
@@ -160,7 +161,7 @@ export function initRealtimeServer(server: http.Server): void {
   heartbeat.unref();
 }
 
-export function broadcastPublicEvent(type: Exclude<RealtimeEventType, 'connected' | 'order:changed'>, payload: Record<string, unknown> = {}): void {
+export function broadcastPublicEvent(type: Exclude<RealtimeEventType, 'connected' | 'order:changed' | 'ai:message'>, payload: Record<string, unknown> = {}): void {
   const message: RealtimeMessage = {
     type,
     payload,
@@ -223,6 +224,30 @@ export function broadcastOrderChange(details: {
     const isWatcher = meta.watchedOrders.has(upperNum);
 
     if (isAdmin || isCustomer || isSeller || isWatcher) {
+      safeSend(meta.ws, message);
+    }
+  }
+}
+
+export function broadcastAiMessage(details: {
+  conversationId: number;
+  customerId: number | null;
+  message: Record<string, unknown>;
+  aiPaused?: boolean;
+}): void {
+  const message: RealtimeMessage = {
+    type: 'ai:message',
+    payload: {
+      conversationId: details.conversationId,
+      message: details.message,
+      ...(details.aiPaused !== undefined ? { aiPaused: details.aiPaused } : {}),
+    },
+    timestamp: new Date().toISOString(),
+  };
+  for (const meta of clients) {
+    const isAdmin = meta.user?.role === 'admin';
+    const isCustomer = Boolean(meta.user && details.customerId && meta.user.id === details.customerId);
+    if (isAdmin || isCustomer) {
       safeSend(meta.ws, message);
     }
   }

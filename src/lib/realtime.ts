@@ -8,7 +8,8 @@ export type ClientRealtimeEventType =
   | 'banner:changed'
   | 'settings:changed'
   | 'store:changed'
-  | 'order:changed';
+  | 'order:changed'
+  | 'ai:message';
 
 export interface ClientRealtimeMessage {
   type: ClientRealtimeEventType;

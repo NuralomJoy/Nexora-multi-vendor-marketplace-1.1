@@ -48,6 +48,7 @@ export async function apiFetch<T = unknown>(path: string, options: ApiFetchOptio
 
   const res = await fetch(fullPath, {
     cache: cacheMode,
+    credentials: 'include',
     ...fetchOptions,
     headers,
   });

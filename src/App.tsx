@@ -461,7 +461,7 @@ export default function App() {
     const unsubscribe = realtimeClient.subscribe((msg) => {
       if (msg.type === 'product:created') {
         const prod = msg.payload?.product as Product | undefined;
-        if (prod && prod.status === 'approved') {
+        if (prod && (prod.status === 'approved' || prod.status === 'published')) {
           setHomeProducts((prev) => (prev.some((p) => p.id === prod.id) ? prev.map((p) => (p.id === prod.id ? prod : p)) : [prod, ...prev]));
           scheduleBootstrap();
         }
@@ -469,7 +469,7 @@ export default function App() {
         const prod = msg.payload?.product as Product | undefined;
         if (!prod) return;
         setHomeProducts((prev) => {
-          if (prod.status !== 'approved') {
+          if (prod.status !== 'approved' && prod.status !== 'published') {
             return prev.filter((p) => p.id !== prod.id);
           }
           return prev.some((p) => p.id === prod.id) ? prev.map((p) => (p.id === prod.id ? prod : p)) : [prod, ...prev];
@@ -1743,6 +1743,9 @@ export default function App() {
         <NexoraAiPro
           user={user}
           lang={activeLang}
+          recentlyViewedIds={recentlyViewed.map((p) => p.id)}
+          paymentMethods={bootstrap?.paymentMethods || []}
+          settings={liveSettings}
           onAddProductToCart={(p) => handleAddToCart(p, 1, 'Standard')}
           onOpenProduct={(slug) => navigate({ name: 'product', slug })}
           onNavigate={navigate}

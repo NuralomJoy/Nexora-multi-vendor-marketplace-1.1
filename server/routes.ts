@@ -39,6 +39,14 @@ import {
 } from './payments.ts';
 import { registerExtendedMarketplaceRoutes } from './routesExtended.ts';
 import { registerCourierAndAiRoutes } from './routesCourierAi.ts';
+import { invalidateAiReadCache } from './nexoraAi.ts';
+import { registerFacebookSyncRoutes } from './routesFacebookSync.ts';
+import { registerCommerceHubRoutes } from './routesCommerceHub.ts';
+import {
+  PRODUCT_LIFECYCLE_STATUSES,
+  type ProductLifecycleStatus,
+  registerCentralProductManagerRoutes,
+} from './routesProductManager.ts';
 import { broadcastOrderChange, broadcastProductEvent, broadcastPublicEvent } from './realtime.ts';
 import {
   ALLOWED_SETTINGS_KEYS,
@@ -104,6 +112,16 @@ function escapeSqlLike(raw: string): string {
 function stripPublicProductInternals<T extends Record<string, unknown>>(row: T): T {
   const copy = { ...row };
   delete (copy as Record<string, unknown>).source_reference;
+  delete (copy as Record<string, unknown>).fb_post_id;
+  delete (copy as Record<string, unknown>).rejection_reason;
+  delete (copy as Record<string, unknown>).reviewed_by;
+  delete (copy as Record<string, unknown>).reviewed_at;
+  delete (copy as Record<string, unknown>).fb_caption_en;
+  delete (copy as Record<string, unknown>).fb_caption_bn;
+  delete (copy as Record<string, unknown>).fb_post_url;
+  delete (copy as Record<string, unknown>).fb_page_name;
+  delete (copy as Record<string, unknown>).fb_posted_at;
+  delete (copy as Record<string, unknown>).fb_post_count;
   return copy;
 }
 
@@ -461,6 +479,12 @@ export function createApiRouter() {
     keyPrefix: 'order',
     message: 'Too many order submissions. Please wait a moment before trying again.',
   });
+  const aiAssistantLimiter = createRateLimiter({
+    windowMs: 10 * 60_000,
+    max: 60,
+    keyPrefix: 'ai-prod-assist',
+    message: 'Too many AI product assistant requests. Please wait a moment and try again.',
+  });
 
   router.use((_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -634,7 +658,7 @@ export function createApiRouter() {
     res: express.Response,
     params: { passcode: string; rememberMe?: boolean }
   ): Promise<void> {
-    const passcode = String(params.passcode || '');
+    const passcode = String(params.passcode || '').trim();
     if (!passcode || passcode.length > 128) {
       res.status(400).json({ error: 'Admin Passcode is required.' });
       return;
@@ -1486,7 +1510,7 @@ export function createApiRouter() {
       recentReviews,
       homeProducts,
     ] = await Promise.all([
-      db.all(`SELECT c.*, COUNT(CASE WHEN p.status = 'approved' AND s.status = 'active' THEN 1 END) as product_count
+      db.all(`SELECT c.*, COUNT(CASE WHEN p.status IN ('approved', 'published') AND s.status = 'active' THEN 1 END) as product_count
          FROM categories c
          LEFT JOIN products p ON p.category_id = c.id
          LEFT JOIN stores s ON s.id = p.store_id
@@ -1494,7 +1518,7 @@ export function createApiRouter() {
          GROUP BY c.id
          ORDER BY c.sort_order ASC, c.id ASC`),
       db.all('SELECT * FROM banners WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'),
-      db.all(`SELECT s.*, COUNT(CASE WHEN p.status = 'approved' THEN 1 END) as product_count
+      db.all(`SELECT s.*, COUNT(CASE WHEN p.status IN ('approved', 'published') THEN 1 END) as product_count
          FROM stores s
          LEFT JOIN products p ON p.store_id = s.id
          WHERE s.status = 'active'
@@ -1511,12 +1535,12 @@ export function createApiRouter() {
            COALESCE(SUM(CASE WHEN p.verification_status = 'awaiting_verification' THEN 1 ELSE 0 END), 0) as awaiting_count
          FROM products p
          JOIN stores s ON s.id = p.store_id
-         WHERE p.status = 'approved' AND s.status = 'active'`),
+         WHERE p.status IN ('approved', 'published') AND s.status = 'active'`),
       db.all(`SELECT r.*, p.name as product_name, p.slug as product_slug
          FROM reviews r
          JOIN products p ON p.id = r.product_id
          JOIN stores s ON s.id = p.store_id
-         WHERE r.status = 'approved' AND p.status = 'approved' AND s.status = 'active'
+         WHERE r.status = 'approved' AND p.status IN ('approved', 'published') AND s.status = 'active'
          ORDER BY r.created_at DESC LIMIT 6`),
       includeProducts
         ? (async () => {
@@ -1527,7 +1551,7 @@ export function createApiRouter() {
               JOIN categories c ON c.id = p.category_id
               JOIN stores s ON s.id = p.store_id
               ${SOLD_COUNT_SUBQUERY}
-              WHERE p.status = 'approved' AND c.is_visible = 1 AND s.status = 'active'`;
+              WHERE p.status IN ('approved', 'published') AND c.is_visible = 1 AND s.status = 'active'`;
             const [featuredRows, flashRows, newRows, trendingRows, topRatedRows] = await Promise.all([
               db.all(`${baseQuery} ORDER BY p.is_featured DESC, p.is_best_seller DESC, p.id ASC LIMIT 30`) as Promise<Array<Record<string, unknown>>>,
               db.all(`${baseQuery} AND (p.is_flash_sale = 1 OR p.discount_percent >= 8) ORDER BY p.discount_percent DESC, p.id DESC LIMIT 12`) as Promise<Array<Record<string, unknown>>>,
@@ -1611,7 +1635,7 @@ export function createApiRouter() {
       includeFacets = '1',
     } = req.query as Record<string, string>;
 
-    const where: string[] = ["p.status = 'approved'", 'c.is_visible = 1', "s.status = 'active'"];
+    const where: string[] = ["p.status IN ('approved', 'published')", 'c.is_visible = 1', "s.status = 'active'"];
     const params: unknown[] = [];
 
     if (q.trim()) {
@@ -1720,8 +1744,8 @@ export function createApiRouter() {
     const whereSql = where.join(' AND ');
 
     const facetWhere = category.trim()
-      ? ["p.status = 'approved'", 'c.is_visible = 1', "s.status = 'active'", /^\d+$/.test(category.trim()) ? 'p.category_id = ?' : 'c.slug = ?']
-      : ["p.status = 'approved'", 'c.is_visible = 1', "s.status = 'active'"];
+      ? ["p.status IN ('approved', 'published')", 'c.is_visible = 1', "s.status = 'active'", /^\d+$/.test(category.trim()) ? 'p.category_id = ?' : 'c.slug = ?']
+      : ["p.status IN ('approved', 'published')", 'c.is_visible = 1', "s.status = 'active'"];
     const facetParams = category.trim() ? [/^\d+$/.test(category.trim()) ? Number(category.trim()) : category.trim()] : [];
 
     const [countRow, items, brandRows, subcategoryRows, sellerRows] = await Promise.all([
@@ -1808,7 +1832,7 @@ export function createApiRouter() {
       return;
     }
 
-    const isApproved = product.status === 'approved' && product.store_status === 'active';
+    const isApproved = (product.status === 'approved' || product.status === 'published') && product.store_status === 'active';
     const isAdmin = req.user?.role === 'admin';
     const isOwningSeller = Boolean(req.user?.role === 'seller' && req.user.id === Number(product.seller_id));
     if (!isApproved && !isAdmin && !isOwningSeller) {
@@ -1824,7 +1848,7 @@ export function createApiRouter() {
          JOIN categories c ON c.id = p.category_id
          JOIN stores s ON s.id = p.store_id
          ${SOLD_COUNT_SUBQUERY}
-         WHERE p.category_id = ? AND p.id != ? AND p.status = 'approved' AND s.status = 'active'
+         WHERE p.category_id = ? AND p.id != ? AND p.status IN ('approved', 'published') AND s.status = 'active'
          LIMIT 5`, product.category_id, product.id),
       db.all(`SELECT p.*, c.name as category_name, c.slug as category_slug, s.name as store_name, s.slug as store_slug, s.verified as store_verified,
                 COALESCE(sc.sold_qty, 0) as sold_count
@@ -1832,7 +1856,7 @@ export function createApiRouter() {
          JOIN categories c ON c.id = p.category_id
          JOIN stores s ON s.id = p.store_id
          ${SOLD_COUNT_SUBQUERY}
-         WHERE p.store_id = ? AND p.id != ? AND p.status = 'approved' AND s.status = 'active'
+         WHERE p.store_id = ? AND p.id != ? AND p.status IN ('approved', 'published') AND s.status = 'active'
          LIMIT 5`, product.store_id, product.id),
     ]);
 
@@ -1863,7 +1887,7 @@ export function createApiRouter() {
         `SELECT p.id, p.store_id
          FROM products p
          JOIN stores s ON s.id = p.store_id
-         WHERE p.id = ? AND p.status = 'approved' AND s.status = 'active'`,
+         WHERE p.id = ? AND p.status IN ('approved', 'published') AND s.status = 'active'`,
         productId
       )) as { id: number; store_id: number } | undefined;
       if (!product) {
@@ -1989,7 +2013,7 @@ export function createApiRouter() {
          JOIN categories c ON c.id = p.category_id
          JOIN stores s ON s.id = p.store_id
          ${SOLD_COUNT_SUBQUERY}
-         WHERE p.store_id = ? AND p.status = 'approved'
+         WHERE p.store_id = ? AND p.status IN ('approved', 'published')
          ORDER BY p.is_featured DESC, p.id DESC`, store.id)) as Array<Record<string, unknown>>;
     const payload = { store, products: products.map((row) => stripPublicProductInternals(row)) };
     setPublicCached(cacheKey, payload);
@@ -2022,7 +2046,7 @@ export function createApiRouter() {
          FROM cart_items ci
          JOIN products p ON p.id = ci.product_id
          JOIN stores s ON s.id = p.store_id
-         WHERE ${filter.clause} AND p.status = 'approved' AND s.status = 'active'
+         WHERE ${filter.clause} AND p.status IN ('approved', 'published') AND s.status = 'active'
          ORDER BY ci.id DESC`, filter.value));
   }
 
@@ -2045,7 +2069,7 @@ export function createApiRouter() {
     const prod = (await db.get(`SELECT p.id, p.stock_qty, p.status
          FROM products p
          JOIN stores s ON s.id = p.store_id
-         WHERE p.id = ? AND p.status = 'approved' AND s.status = 'active'`, pid)) as { id: number; stock_qty: number; status: string } | undefined;
+         WHERE p.id = ? AND p.status IN ('approved', 'published') AND s.status = 'active'`, pid)) as { id: number; stock_qty: number; status: string } | undefined;
 
     if (!prod) {
       res.status(404).json({ error: 'Product unavailable.' });
@@ -2158,7 +2182,7 @@ export function createApiRouter() {
              WHERE p.id = ?`,
             gi.product_id
           )) as { stock_qty: number; status: string; store_status: string } | undefined;
-          if (!prod || prod.status !== 'approved' || prod.store_status !== 'active' || prod.stock_qty < 1) {
+          if (!prod || (prod.status !== 'approved' && prod.status !== 'published') || prod.store_status !== 'active' || prod.stock_qty < 1) {
             await tx.run('DELETE FROM cart_items WHERE id = ?', gi.id);
             continue;
           }
@@ -2260,7 +2284,7 @@ export function createApiRouter() {
       res.status(400).json({ error: 'Valid productId is required.' });
       return;
     }
-    const prod = (await db.get("SELECT id FROM products WHERE id = ? AND status = 'approved'", productId));
+    const prod = (await db.get("SELECT id FROM products WHERE id = ? AND status IN ('approved', 'published')", productId));
     if (!prod) {
       res.status(404).json({ error: 'Product not found.' });
       return;
@@ -2546,7 +2570,7 @@ export function createApiRouter() {
               }
             | undefined;
 
-          if (!prod || prod.status !== 'approved' || prod.store_status !== 'active') {
+          if (!prod || (prod.status !== 'approved' && prod.status !== 'published') || prod.store_status !== 'active') {
             throw new Error(`Product #${item.productId} is no longer available.`);
           }
           if (prod.stock_qty < item.quantity) {
@@ -3347,6 +3371,13 @@ export function createApiRouter() {
       });
       return;
     }
+    const liveSettings = await getAllSettingsMap();
+    if (liveSettings.seller_product_upload_enabled === false) {
+      res.status(403).json({
+        error: 'Seller product uploads are currently paused by the marketplace administrator.',
+      });
+      return;
+    }
     const {
       categoryId,
       subcategory = '',
@@ -3365,6 +3396,10 @@ export function createApiRouter() {
       images,
       variants = ['Standard'],
       sourceReference = '',
+      submitMode,
+      status: requestedStatus,
+      seoTitle = '',
+      seoDescription = '',
     } = req.body as {
       categoryId?: number;
       subcategory?: string;
@@ -3383,7 +3418,17 @@ export function createApiRouter() {
       images?: string[];
       variants?: string[];
       sourceReference?: string;
+      submitMode?: string;
+      status?: string;
+      seoTitle?: string;
+      seoDescription?: string;
     };
+
+    const rawRequestedStatus = String(requestedStatus || submitMode || '').trim().toLowerCase();
+    if (['approved', 'published', 'archived'].includes(rawRequestedStatus)) {
+      res.status(403).json({ error: 'Sellers cannot approve or publish products directly. Submit your product for Admin review.' });
+      return;
+    }
 
     if (!name?.trim() || !brand?.trim() || !description?.trim() || !categoryId) {
       res.status(400).json({ error: 'Category, product name, brand, and description are required.' });
@@ -3405,7 +3450,6 @@ export function createApiRouter() {
       return;
     }
 
-    const liveSettings = await getAllSettingsMap();
     const maxProducts = Math.max(1, Number(liveSettings.seller_max_products || 500));
     const currentProductCount = ((await db.get('SELECT COUNT(*) as c FROM products WHERE store_id = ?', storeId)) as { c: number }).c;
     if (currentProductCount >= maxProducts) {
@@ -3423,9 +3467,16 @@ export function createApiRouter() {
     const slug = `${slugify(name)}-${Date.now().toString(36)}`;
     const parsedDisc = Number(discountPercent);
     const parsedStock = Number(stockQty);
-    const initialStatus = liveSettings.product_require_admin_approval === false ? 'approved' : 'pending';
+    const initialStatus =
+      rawRequestedStatus === 'draft'
+        ? 'draft'
+        : liveSettings.product_require_admin_approval === false
+          ? 'approved'
+          : 'pending_review';
     const cleanCondition = condition === 'refurbished' ? 'refurbished' : 'new';
     const cleanFreeDelivery = freeDelivery !== undefined ? (freeDelivery ? 1 : 0) : sellingPrice >= 3000 ? 1 : 0;
+    const cleanSeoTitle = String(seoTitle || '').trim().slice(0, 120);
+    const cleanSeoDesc = String(seoDescription || '').trim().slice(0, 320);
 
     const parsedVariants = Array.isArray(variants)
       ? variants.map((v) => String(v || '').trim().slice(0, 80)).filter(Boolean).slice(0, 25)
@@ -3437,8 +3488,8 @@ export function createApiRouter() {
     const r = (await db.run(`INSERT INTO products (
           seller_id, store_id, category_id, subcategory, name, slug, brand, description,
           specifications_json, reference_price, selling_price, discount_percent, free_delivery, condition, stock_qty,
-          image_url, gallery_json, variants_json, status, verification_status, source_reference, is_new_arrival
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_verification', ?, 1)`, req.user!.id,
+          image_url, gallery_json, variants_json, status, seo_title, seo_description, verification_status, source_reference, is_new_arrival
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'awaiting_verification', ?, 1)`, req.user!.id,
         storeId,
         Number(categoryId),
         subcategory.trim(),
@@ -3457,13 +3508,17 @@ export function createApiRouter() {
         JSON.stringify(cleanImages),
         JSON.stringify(safeVariants),
         initialStatus,
+        cleanSeoTitle,
+        cleanSeoDesc,
         sourceReference.trim()));
 
-    (await db.run('INSERT INTO notifications (user_id, role_target, title, message) VALUES (NULL, ?, ?, ?)', 'admin',
-      initialStatus === 'pending' ? 'New Seller Product Pending Approval' : 'New Seller Product Published',
-      `${name.trim()} submitted by ${req.user!.name} (${initialStatus}).`));
+    if (initialStatus !== 'draft') {
+      (await db.run('INSERT INTO notifications (user_id, role_target, title, message) VALUES (NULL, ?, ?, ?)', 'admin',
+        initialStatus === 'pending_review' ? 'New Seller Product Pending Approval' : 'New Seller Product Published',
+        `${name.trim()} submitted by ${req.user!.name} (${initialStatus}).`));
+    }
 
-    await logActivity(req.user!.id, req.user!.name, 'seller', 'SELLER_PRODUCT_CREATED', 'product', String(r.lastInsertRowid), name.trim());
+    await logActivity(req.user!.id, req.user!.name, 'seller', 'SELLER_PRODUCT_CREATED', 'product', String(r.lastInsertRowid), `${name.trim()} (${initialStatus})`);
     const createdProd = await fetchEnrichedProductById(Number(r.lastInsertRowid));
     if (createdProd) {
       broadcastProductEvent('product:created', { product: createdProd }, { status: String(createdProd.status), storeId });
@@ -3554,6 +3609,11 @@ export function createApiRouter() {
       freeDelivery,
       imageUrl,
       images,
+      status: requestedStatus,
+      action,
+      submitForReview,
+      seoTitle,
+      seoDescription,
     } = req.body as {
       name?: string;
       brand?: string;
@@ -3570,7 +3630,32 @@ export function createApiRouter() {
       freeDelivery?: boolean;
       imageUrl?: string;
       images?: string[];
+      status?: string;
+      action?: string;
+      submitForReview?: boolean;
+      seoTitle?: string;
+      seoDescription?: string;
     };
+
+    const reqStatusNorm = String(requestedStatus || '').trim().toLowerCase();
+    if (['approved', 'published'].includes(reqStatusNorm)) {
+      res.status(403).json({ error: 'Sellers cannot approve or publish their own products. Admin approval is required.' });
+      return;
+    }
+
+    let nextStatus: string | null = null;
+    let shouldClearRejection = false;
+    if (submitForReview === true || action === 'submit_for_review' || reqStatusNorm === 'pending_review' || reqStatusNorm === 'pending') {
+      nextStatus = 'pending_review';
+      shouldClearRejection = true;
+    } else if (action === 'save_draft' || reqStatusNorm === 'draft') {
+      nextStatus = 'draft';
+    } else if (reqStatusNorm === 'archived') {
+      nextStatus = 'archived';
+    } else if (reqStatusNorm && !['draft', 'pending', 'pending_review', 'archived'].includes(reqStatusNorm)) {
+      res.status(403).json({ error: 'Sellers may only save drafts, archive, or submit products for Admin review.' });
+      return;
+    }
 
     let nextImg: string | null = null;
     let nextGalleryJson: string | null = null;
@@ -3629,6 +3714,8 @@ export function createApiRouter() {
           : null;
     const hasStockDelta = stockDelta !== undefined && Number.isFinite(Number(stockDelta)) && stockQty === undefined;
     const cleanDelta = hasStockDelta ? Math.trunc(Number(stockDelta)) : 0;
+    const cleanSeoTitle = seoTitle !== undefined ? String(seoTitle).trim().slice(0, 120) : null;
+    const cleanSeoDesc = seoDescription !== undefined ? String(seoDescription).trim().slice(0, 320) : null;
 
     const oldUrls = extractProductImageUrls(existing);
     if (hasStockDelta) {
@@ -3648,6 +3735,10 @@ export function createApiRouter() {
           stock_qty = CASE WHEN stock_qty + ? < 0 THEN 0 ELSE stock_qty + ? END,
           image_url = COALESCE(?, image_url),
           gallery_json = COALESCE(?, gallery_json),
+          seo_title = COALESCE(?, seo_title),
+          seo_description = COALESCE(?, seo_description),
+          status = COALESCE(?, status),
+          rejection_reason = CASE WHEN ? = 1 THEN '' ELSE rejection_reason END,
           updated_at = datetime('now')
          WHERE id = ? AND store_id = ?`,
         name?.trim() || null,
@@ -3667,6 +3758,10 @@ export function createApiRouter() {
         cleanDelta,
         nextImg,
         nextGalleryJson,
+        cleanSeoTitle,
+        cleanSeoDesc,
+        nextStatus,
+        shouldClearRejection ? 1 : 0,
         productId,
         storeId
       );
@@ -3687,6 +3782,10 @@ export function createApiRouter() {
           stock_qty = COALESCE(?, stock_qty),
           image_url = COALESCE(?, image_url),
           gallery_json = COALESCE(?, gallery_json),
+          seo_title = COALESCE(?, seo_title),
+          seo_description = COALESCE(?, seo_description),
+          status = COALESCE(?, status),
+          rejection_reason = CASE WHEN ? = 1 THEN '' ELSE rejection_reason END,
           updated_at = datetime('now')
          WHERE id = ? AND store_id = ?`,
         name?.trim() || null,
@@ -3707,6 +3806,10 @@ export function createApiRouter() {
           : null,
         nextImg,
         nextGalleryJson,
+        cleanSeoTitle,
+        cleanSeoDesc,
+        nextStatus,
+        shouldClearRejection ? 1 : 0,
         productId,
         storeId
       );
@@ -3715,6 +3818,15 @@ export function createApiRouter() {
     if (nextGalleryJson !== null) {
       const nextSet = new Set<string>(JSON.parse(nextGalleryJson) as string[]);
       await cleanupUnusedProductImageFiles(oldUrls.filter((u) => !nextSet.has(u)));
+    }
+
+    if (nextStatus === 'pending_review') {
+      await db.run(
+        'INSERT INTO notifications (user_id, role_target, title, message) VALUES (NULL, ?, ?, ?)',
+        'admin',
+        'Seller Product Submitted for Review',
+        `${name?.trim() || String(existing.name || 'Product')} was submitted by ${req.user!.name} for approval.`
+      );
     }
 
     await logActivity(req.user!.id, req.user!.name, 'seller', 'SELLER_PRODUCT_UPDATED', 'product', String(productId), name?.trim() || 'Updated product');
@@ -4562,6 +4674,11 @@ export function createApiRouter() {
         res.status(403).json({ error: 'Your store is currently suspended or ownership could not be verified.' });
         return;
       }
+      const uploadSettings = await getAllSettingsMap();
+      if (uploadSettings.seller_product_upload_enabled === false) {
+        res.status(403).json({ error: 'Seller image uploads are currently paused by the marketplace administrator.' });
+        return;
+      }
     }
     await new Promise<void>((resolve, reject) => {
       productImageUpload.array('images', 10)(req, res, (uploadErr: unknown) => {
@@ -4670,7 +4787,18 @@ export function createApiRouter() {
       variants = ['Standard'],
       sourceReference = '',
       verificationStatus = 'verified_reference',
+      status: requestedStatus = 'approved',
+      seoTitle = '',
+      seoDescription = '',
+      fbCaptionEn = '',
+      fbCaptionBn = '',
     } = req.body as Record<string, unknown>;
+
+    const reqStatus = String(requestedStatus || 'approved').trim();
+    if (!PRODUCT_LIFECYCLE_STATUSES.includes(reqStatus as ProductLifecycleStatus)) {
+      res.status(400).json({ error: 'Invalid product status.' });
+      return;
+    }
 
     if (!String(name || '').trim() || !String(brand || '').trim() || !categoryId) {
       res.status(400).json({ error: 'Name, brand, and category are required.' });
@@ -4698,6 +4826,8 @@ export function createApiRouter() {
     const freeDelivery = freeDeliveryInput !== undefined ? (freeDeliveryInput ? 1 : 0) : sellingPrice >= 3000 ? 1 : 0;
     const cleanCondition = condition === 'refurbished' ? 'refurbished' : 'new';
     const slug = `${slugify(String(name))}-${Date.now().toString(36)}`;
+    const nowUtc = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const publishedAt = reqStatus === 'published' ? nowUtc : '';
 
     const parsedAdminVariants = Array.isArray(variants)
       ? variants.map((v) => String(v || '').trim().slice(0, 80)).filter(Boolean).slice(0, 25)
@@ -4709,8 +4839,9 @@ export function createApiRouter() {
     const r = (await db.run(`INSERT INTO products (
           seller_id, store_id, category_id, subcategory, name, slug, brand, description,
           specifications_json, reference_price, selling_price, discount_percent, free_delivery, condition,
-          stock_qty, image_url, gallery_json, variants_json, status, verification_status, source_reference, is_new_arrival
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, 1)`, store.owner_user_id,
+          stock_qty, image_url, gallery_json, variants_json, status, reviewed_by, reviewed_at, published_at,
+          seo_title, seo_description, fb_caption_en, fb_caption_bn, verification_status, source_reference, is_new_arrival
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`, store.owner_user_id,
         store.id,
         Number(categoryId),
         String(subcategory),
@@ -4728,9 +4859,18 @@ export function createApiRouter() {
         cleanImg,
         JSON.stringify(cleanImages),
         JSON.stringify(safeAdminVariants),
+        reqStatus,
+        ['approved', 'published'].includes(reqStatus) ? req.user!.name : '',
+        ['approved', 'published'].includes(reqStatus) ? nowUtc : '',
+        publishedAt,
+        String(seoTitle || '').trim().slice(0, 120),
+        String(seoDescription || '').trim().slice(0, 320),
+        String(fbCaptionEn || '').trim().slice(0, 3000),
+        String(fbCaptionBn || '').trim().slice(0, 3000),
         verificationStatus === 'verified_reference' ? 'verified_reference' : 'awaiting_verification',
         String(sourceReference || '')));
-    await logActivity(req.user!.id, req.user!.name, 'admin', 'PRODUCT_CREATED', 'product', String(r.lastInsertRowid), String(name));
+    invalidatePublicCache();
+    await logActivity(req.user!.id, req.user!.name, 'admin', 'PRODUCT_CREATED', 'product', String(r.lastInsertRowid), `${String(name)} (${reqStatus})`);
     const createdProd = await fetchEnrichedProductById(Number(r.lastInsertRowid));
     if (createdProd) {
       broadcastProductEvent('product:created', { product: createdProd }, { status: String(createdProd.status), storeId: store.id });
@@ -4745,11 +4885,16 @@ export function createApiRouter() {
       return;
     }
     const body = req.body as Record<string, unknown>;
-    const existingRow = (await db.get('SELECT image_url, gallery_json FROM products WHERE id = ?', id)) as
+    const existingRow = (await db.get('SELECT image_url, gallery_json, seller_id, name, status, selling_price FROM products WHERE id = ?', id)) as
       | Record<string, unknown>
       | undefined;
     if (!existingRow) {
       res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+
+    if (body.status !== undefined && !PRODUCT_LIFECYCLE_STATUSES.includes(String(body.status) as ProductLifecycleStatus)) {
+      res.status(400).json({ error: 'Invalid product status.' });
       return;
     }
 
@@ -4801,6 +4946,37 @@ export function createApiRouter() {
       ? body.variants.map((v) => String(v || '').trim()).filter(Boolean)
       : null;
 
+    const nextStatus = body.status ? String(body.status) : null;
+    const nowUtc = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const cleanRejReason = body.rejectionReason !== undefined ? String(body.rejectionReason).trim().slice(0, 500) : null;
+    const cleanSeoTitle = body.seoTitle !== undefined ? String(body.seoTitle).trim().slice(0, 120) : null;
+    const cleanSeoDesc = body.seoDescription !== undefined ? String(body.seoDescription).trim().slice(0, 320) : null;
+    const cleanFbEn = body.fbCaptionEn !== undefined ? String(body.fbCaptionEn).trim().slice(0, 3000) : null;
+    const cleanFbBn = body.fbCaptionBn !== undefined ? String(body.fbCaptionBn).trim().slice(0, 3000) : null;
+    const cleanFbPageName = body.fbPageName !== undefined ? String(body.fbPageName).trim().slice(0, 120) : null;
+    let cleanFbPostUrl: string | null = null;
+    if (body.fbPostUrl !== undefined) {
+      const rawUrl = String(body.fbPostUrl || '').trim();
+      if (rawUrl && !isSafeAssetOrHttpUrl(rawUrl)) {
+        res.status(400).json({ error: 'Facebook Post URL must start with https:// or http://.' });
+        return;
+      }
+      cleanFbPostUrl = rawUrl;
+    }
+    let computedDiscountPct =
+      body.discountPercent !== undefined ? Math.min(85, Math.max(0, Number(body.discountPercent))) : null;
+    if (body.discountPrice !== undefined && body.discountPrice !== null && body.discountPrice !== '') {
+      const dp = Number(body.discountPrice);
+      const baseSell = nextSellingPrice ?? Number(existingRow.selling_price || 0);
+      if (Number.isFinite(dp) && dp > 0 && baseSell > 0) {
+        if (dp >= baseSell) {
+          res.status(400).json({ error: 'Discount price must be lower than the selling price (BDT).' });
+          return;
+        }
+        computedDiscountPct = Math.min(90, Math.max(1, Math.round(((baseSell - dp) / baseSell) * 100)));
+      }
+    }
+
     const oldUrls = extractProductImageUrls(existingRow);
 
     (await db.run(`UPDATE products SET
@@ -4817,6 +4993,21 @@ export function createApiRouter() {
         discount_percent = COALESCE(?, discount_percent),
         stock_qty = COALESCE(?, stock_qty),
         status = COALESCE(?, status),
+        rejection_reason = CASE
+          WHEN ? IS NOT NULL THEN ?
+          WHEN ? IN ('approved', 'published') THEN ''
+          ELSE rejection_reason
+        END,
+        reviewed_by = CASE WHEN ? IN ('approved', 'published', 'rejected') THEN ? ELSE reviewed_by END,
+        reviewed_at = CASE WHEN ? IN ('approved', 'published', 'rejected') THEN ? ELSE reviewed_at END,
+        published_at = CASE WHEN ? = 'published' THEN ? ELSE published_at END,
+        archived_at = CASE WHEN ? = 'archived' THEN ? WHEN ? IN ('draft', 'approved', 'published') THEN '' ELSE archived_at END,
+        seo_title = COALESCE(?, seo_title),
+        seo_description = COALESCE(?, seo_description),
+        fb_caption_en = COALESCE(?, fb_caption_en),
+        fb_caption_bn = COALESCE(?, fb_caption_bn),
+        fb_page_name = COALESCE(?, fb_page_name),
+        fb_post_url = COALESCE(?, fb_post_url),
         verification_status = COALESCE(?, verification_status),
         is_featured = COALESCE(?, is_featured),
         is_flash_sale = COALESCE(?, is_flash_sale),
@@ -4835,9 +5026,27 @@ export function createApiRouter() {
       nextSellingPrice,
       nextFreeDelivery,
       body.condition !== undefined ? String(body.condition) : null,
-      body.discountPercent !== undefined ? Math.min(85, Math.max(0, Number(body.discountPercent))) : null,
+      computedDiscountPct,
       body.stockQty !== undefined ? Math.max(0, Math.floor(Number(body.stockQty))) : null,
-      body.status ? String(body.status) : null,
+      nextStatus,
+      cleanRejReason,
+      cleanRejReason,
+      nextStatus,
+      nextStatus,
+      req.user!.name,
+      nextStatus,
+      nowUtc,
+      nextStatus,
+      nowUtc,
+      nextStatus,
+      nowUtc,
+      nextStatus,
+      cleanSeoTitle,
+      cleanSeoDesc,
+      cleanFbEn,
+      cleanFbBn,
+      cleanFbPageName,
+      cleanFbPostUrl,
       body.verificationStatus ? String(body.verificationStatus) : null,
       body.isFeatured !== undefined ? (body.isFeatured ? 1 : 0) : null,
       body.isFlashSale !== undefined ? (body.isFlashSale ? 1 : 0) : null,
@@ -4853,6 +5062,7 @@ export function createApiRouter() {
       await cleanupUnusedProductImageFiles(removedUrls);
     }
 
+    invalidatePublicCache();
     await logActivity(req.user!.id, req.user!.name, 'admin', 'PRODUCT_UPDATED', 'product', String(id), 'Updated product fields');
     const updatedProd = await fetchEnrichedProductById(id);
     if (updatedProd) {
@@ -4876,17 +5086,19 @@ export function createApiRouter() {
     }
     const hasOrder = (await db.get('SELECT id FROM order_items WHERE product_id = ? LIMIT 1', id));
     if (hasOrder) {
-      (await db.run("UPDATE products SET status = 'rejected', stock_qty = 0, updated_at = datetime('now') WHERE id = ?", id));
+      (await db.run("UPDATE products SET status = 'archived', archived_at = datetime('now'), stock_qty = 0, updated_at = datetime('now') WHERE id = ?", id));
+      invalidatePublicCache();
       await logActivity(req.user!.id, req.user!.name, 'admin', 'PRODUCT_ARCHIVED', 'product', String(id), 'Archived product with existing orders');
       const archived = await fetchEnrichedProductById(id);
       if (archived) {
-        broadcastProductEvent('product:updated', { product: archived }, { status: 'rejected' });
+        broadcastProductEvent('product:updated', { product: archived }, { status: 'archived' });
       }
       res.json({ archived: true });
       return;
     }
     (await db.run('DELETE FROM products WHERE id = ?', id));
     await cleanupUnusedProductImageFiles(extractProductImageUrls(existingRow));
+    invalidatePublicCache();
     await logActivity(req.user!.id, req.user!.name, 'admin', 'PRODUCT_DELETED', 'product', String(id), 'Deleted product');
     broadcastProductEvent('product:deleted', { id });
     res.json({ ok: true });
@@ -4901,7 +5113,7 @@ export function createApiRouter() {
       res.status(400).json({ error: 'Select between 1 and 200 valid products.' });
       return;
     }
-    const allowedBulkActions = ['approve', 'reject', 'verify', 'clear-image', 'delete', 'category', 'discount'];
+    const allowedBulkActions = ['approve', 'publish', 'archive', 'reject', 'verify', 'clear-image', 'delete', 'category', 'discount'];
     if (!action || !allowedBulkActions.includes(action)) {
       res.status(400).json({ error: 'Invalid bulk edit action.' });
       return;
@@ -4922,10 +5134,17 @@ export function createApiRouter() {
     await db.transaction(async (tx) => {
       for (const id of cleanIds) {
         if (action === 'approve') {
-          (await tx.run("UPDATE products SET status = 'approved', updated_at = datetime('now') WHERE id = ?", id));
+          (await tx.run("UPDATE products SET status = 'approved', rejection_reason = '', reviewed_by = ?, reviewed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?", req.user!.name, id));
+          updatedIds.push(id);
+        } else if (action === 'publish') {
+          (await tx.run("UPDATE products SET status = 'published', rejection_reason = '', reviewed_by = ?, reviewed_at = datetime('now'), published_at = datetime('now'), archived_at = '', updated_at = datetime('now') WHERE id = ?", req.user!.name, id));
+          updatedIds.push(id);
+        } else if (action === 'archive') {
+          (await tx.run("UPDATE products SET status = 'archived', archived_at = datetime('now'), updated_at = datetime('now') WHERE id = ?", id));
           updatedIds.push(id);
         } else if (action === 'reject') {
-          (await tx.run("UPDATE products SET status = 'rejected', updated_at = datetime('now') WHERE id = ?", id));
+          const reasonText = typeof value === 'string' && value.trim() ? value.trim().slice(0, 500) : 'Bulk rejected by Admin';
+          (await tx.run("UPDATE products SET status = 'rejected', rejection_reason = ?, reviewed_by = ?, reviewed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?", reasonText, req.user!.name, id));
           updatedIds.push(id);
         } else if (action === 'verify') {
           (await tx.run("UPDATE products SET verification_status = 'verified_reference', updated_at = datetime('now') WHERE id = ?", id));
@@ -4936,7 +5155,7 @@ export function createApiRouter() {
         } else if (action === 'delete') {
           const hasOrder = (await tx.get('SELECT id FROM order_items WHERE product_id = ? LIMIT 1', id));
           if (hasOrder) {
-            (await tx.run("UPDATE products SET status = 'rejected', stock_qty = 0, updated_at = datetime('now') WHERE id = ?", id));
+            (await tx.run("UPDATE products SET status = 'archived', archived_at = datetime('now'), stock_qty = 0, updated_at = datetime('now') WHERE id = ?", id));
             updatedIds.push(id);
           } else {
             (await tx.run('DELETE FROM products WHERE id = ?', id));
@@ -4952,6 +5171,7 @@ export function createApiRouter() {
         }
       }
     });
+    invalidatePublicCache();
     for (const delId of deletedIds) {
       broadcastProductEvent('product:deleted', { id: delId });
     }
@@ -6229,6 +6449,8 @@ export function createApiRouter() {
       return;
     }
     const r = (await db.run('INSERT INTO faqs (category, question, answer, sort_order, is_active) VALUES (?, ?, ?, ?, ?)', String(category || 'General').trim(), String(question).trim(), String(answer).trim(), Number(sortOrder) || 1, isActive ? 1 : 0));
+    invalidateAiReadCache();
+    await db.run('DELETE FROM ai_response_cache').catch(() => {});
     await logActivity(req.user!.id, req.user!.name, 'admin', 'FAQ_CREATED', 'faq', String(r.lastInsertRowid), String(question).trim().slice(0, 80));
     broadcastPublicEvent('settings:changed', { section: 'faqs' });
     res.status(201).json({ faq: (await db.get('SELECT * FROM faqs WHERE id = ?', Number(r.lastInsertRowid))) });
@@ -6257,6 +6479,8 @@ export function createApiRouter() {
       res.status(404).json({ error: 'FAQ not found.' });
       return;
     }
+    invalidateAiReadCache();
+    await db.run('DELETE FROM ai_response_cache').catch(() => {});
     await logActivity(req.user!.id, req.user!.name, 'admin', 'FAQ_UPDATED', 'faq', String(id), 'Updated FAQ item');
     broadcastPublicEvent('settings:changed', { section: 'faqs' });
     res.json({ faq: (await db.get('SELECT * FROM faqs WHERE id = ?', id)) });
@@ -6269,6 +6493,8 @@ export function createApiRouter() {
       return;
     }
     (await db.run('DELETE FROM faqs WHERE id = ?', id));
+    invalidateAiReadCache();
+    await db.run('DELETE FROM ai_response_cache').catch(() => {});
     await logActivity(req.user!.id, req.user!.name, 'admin', 'FAQ_DELETED', 'faq', String(id), 'Deleted FAQ item');
     broadcastPublicEvent('settings:changed', { section: 'faqs' });
     res.json({ ok: true });
@@ -6440,7 +6666,8 @@ export function createApiRouter() {
       user: req.user,
       security: {
         passcodeConfigured,
-        passcodeSource: secRow?.passcode_hash?.trim() ? (secRow.passcode_source || 'rotated') : hasEnvPass ? 'env' : 'none',
+        passcodeSource: hasEnvPass ? 'env' : secRow?.passcode_hash?.trim() ? (secRow.passcode_source || 'rotated') : 'none',
+        envOverrideActive: hasEnvPass,
         passcodeUpdatedAt: secRow?.passcode_updated_at || '',
         passwordUpdatedAt: secRow?.password_updated_at || '',
         failedAttempts: Number(secRow?.failed_attempts || 0),
@@ -6573,12 +6800,18 @@ export function createApiRouter() {
   }));
 
   router.put('/admin/security/passcode', requireAdmin, asyncHandler(async (req, res) => {
+    if (getAppConfig().adminPasscode) {
+      res.status(409).json({
+        error: 'Admin Passcode is currently managed by the ADMIN_PASSCODE server environment variable. Update ADMIN_PASSCODE in your hosting secrets to change it.',
+      });
+      return;
+    }
     const { currentPassword, newPasscode, confirmPasscode } = req.body as {
       currentPassword?: string;
       newPasscode?: string;
       confirmPasscode?: string;
     };
-    const cleanPasscode = String(newPasscode || '');
+    const cleanPasscode = String(newPasscode || '').trim();
     if (!currentPassword || cleanPasscode.length < 8 || cleanPasscode.length > 128) {
       res.status(400).json({ error: 'Current password and a new Admin Passcode (8-128 characters) are required.' });
       return;
@@ -6855,6 +7088,28 @@ export function createApiRouter() {
     parsePositiveIntId,
     getOrderStoreIds,
     orderLimiter,
+  });
+
+  registerCentralProductManagerRoutes(router, {
+    asyncHandler,
+    parsePositiveIntId,
+    fetchEnrichedProductById,
+    invalidatePublicCache,
+    aiAssistantLimiter,
+    sanitizeProductImagesList,
+    resolveAdminTargetStore,
+    slugify,
+  });
+
+  registerFacebookSyncRoutes(router, {
+    asyncHandler,
+    parsePositiveIntId,
+    invalidatePublicCache,
+  });
+
+  registerCommerceHubRoutes(router, {
+    asyncHandler,
+    parsePositiveIntId,
   });
 
   router.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

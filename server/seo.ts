@@ -165,10 +165,9 @@ export async function buildSitemapEntries(options?: {
          FROM products p
          JOIN categories c ON c.id = p.category_id
          JOIN stores s ON s.id = p.store_id
-         WHERE p.status = ? AND c.is_visible = 1 AND s.status = ?
+         WHERE p.status IN ('approved', 'published') AND c.is_visible = 1 AND s.status = ?
          ORDER BY p.id DESC
          LIMIT 1000`,
-        'approved',
         'active'
       ),
       db.all<{ slug: string }>(
@@ -180,10 +179,9 @@ export async function buildSitemapEntries(options?: {
          FROM products p
          JOIN categories c ON c.id = p.category_id
          JOIN stores s ON s.id = p.store_id
-         WHERE p.status = ? AND c.is_visible = 1 AND s.status = ? AND p.brand <> '' AND LOWER(p.brand) <> 'generic'
+         WHERE p.status IN ('approved', 'published') AND c.is_visible = 1 AND s.status = ? AND p.brand <> '' AND LOWER(p.brand) <> 'generic'
          ORDER BY p.brand ASC
          LIMIT 100`,
-        'approved',
         'active'
       ),
     ]);
@@ -355,10 +353,9 @@ export async function resolvePageSeo(
            FROM products p
            JOIN categories c ON c.id = p.category_id
            JOIN stores s ON s.id = p.store_id
-           WHERE p.status = ? AND c.is_visible = 1 AND s.status = ?
+           WHERE p.status IN ('approved', 'published') AND c.is_visible = 1 AND s.status = ?
            ORDER BY p.is_featured DESC, p.id DESC
            LIMIT 12`,
-          'approved',
           'active'
         ),
       ]);
@@ -446,10 +443,9 @@ export async function resolvePageSeo(
          FROM products p
          JOIN categories c ON c.id = p.category_id
          JOIN stores s ON s.id = p.store_id
-         WHERE p.status = ? AND c.is_visible = 1 AND s.status = ?
+         WHERE p.status IN ('approved', 'published') AND c.is_visible = 1 AND s.status = ?
          ORDER BY p.id DESC
          LIMIT 24`,
-        'approved',
         'active'
       );
     } catch {
@@ -513,10 +509,9 @@ export async function resolvePageSeo(
          FROM products p
          JOIN categories c ON c.id = p.category_id
          JOIN stores s ON s.id = p.store_id
-         WHERE p.status = ? AND c.is_visible = 1 AND s.status = ? AND LOWER(p.brand) = LOWER(?)
+         WHERE p.status IN ('approved', 'published') AND c.is_visible = 1 AND s.status = ? AND LOWER(p.brand) = LOWER(?)
          ORDER BY p.id DESC
          LIMIT 24`,
-        'approved',
         'active',
         brandName
       );
@@ -582,11 +577,10 @@ export async function resolvePageSeo(
           `SELECT p.name, p.slug, p.brand, p.selling_price, p.discount_percent
            FROM products p
            JOIN stores s ON s.id = p.store_id
-           WHERE p.category_id = ? AND p.status = ? AND s.status = ?
+           WHERE p.category_id = ? AND p.status IN ('approved', 'published') AND s.status = ?
            ORDER BY p.id DESC
            LIMIT 24`,
           cat.id,
-          'approved',
           'active'
         );
       }
@@ -678,6 +672,8 @@ export async function resolvePageSeo(
       image_url: string;
       rating_avg: number;
       review_count: number;
+      seo_title?: string;
+      seo_description?: string;
       category_name: string;
       category_slug: string;
       store_name: string;
@@ -689,16 +685,15 @@ export async function resolvePageSeo(
       if (options?.ensureReady) await options.ensureReady();
       prod = await db.get<SeoProductRow>(
         `SELECT p.id, p.name, p.slug, p.brand, p.description, p.selling_price, p.discount_percent,
-                p.stock_qty, p.image_url, p.rating_avg, p.review_count,
+                p.stock_qty, p.image_url, p.rating_avg, p.review_count, p.seo_title, p.seo_description,
                 c.name AS category_name, c.slug AS category_slug,
                 s.name AS store_name, s.slug AS store_slug
          FROM products p
          JOIN categories c ON c.id = p.category_id
          JOIN stores s ON s.id = p.store_id
-         WHERE p.slug = ? AND p.status = ? AND c.is_visible = 1 AND s.status = ?
+         WHERE p.slug = ? AND p.status IN ('approved', 'published') AND c.is_visible = 1 AND s.status = ?
          LIMIT 1`,
         slug,
-        'approved',
         'active'
       );
       dbChecked = true;
@@ -722,9 +717,11 @@ export async function resolvePageSeo(
     if (prod) {
       const effectivePrice = getEffectivePrice(prod.selling_price, prod.discount_percent);
       const canonicalUrl = `${origin}/product/${encodeURIComponent(prod.slug)}`;
-      const title = `${prod.name} — ${prod.brand} | NEXORA`;
+      const title = String(prod.seo_title || '').trim() || `${prod.name} — ${prod.brand} | NEXORA`;
       const desc = cleanDescription(
-        prod.description || `Buy ${prod.name} by ${prod.brand} for ৳${effectivePrice.toLocaleString('en-US')} in Bangladesh on NEXORA.`,
+        String(prod.seo_description || '').trim() ||
+          prod.description ||
+          `Buy ${prod.name} by ${prod.brand} for ৳${effectivePrice.toLocaleString('en-US')} in Bangladesh on NEXORA.`,
         defaultDesc
       );
       const ogImage = toAbsoluteImageUrl(origin, prod.image_url);
@@ -819,11 +816,10 @@ export async function resolvePageSeo(
         prods = await db.all(
           `SELECT name, slug, selling_price, discount_percent
            FROM products
-           WHERE store_id = ? AND status = ?
+           WHERE store_id = ? AND status IN ('approved', 'published')
            ORDER BY id DESC
            LIMIT 24`,
-          store.id,
-          'approved'
+          store.id
         );
       }
     } catch {

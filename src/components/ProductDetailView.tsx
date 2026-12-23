@@ -148,7 +148,7 @@ export function ProductDetailView({
       if (msg.type === 'product:updated') {
         const updated = msg.payload?.product as Product | undefined;
         if (updated && (updated.slug === slug || (current && updated.id === current.id))) {
-          if (updated.status !== 'approved') {
+          if (updated.status !== 'approved' && updated.status !== 'published') {
             setProduct(null);
           } else {
             setProduct(updated);

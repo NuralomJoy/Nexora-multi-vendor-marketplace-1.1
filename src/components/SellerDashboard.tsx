@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  Archive,
   ArrowLeft,
   BarChart3,
   Bell,
@@ -11,8 +13,10 @@ import {
   Pencil,
   PlusCircle,
   Receipt,
+  Send,
   ShieldCheck,
   ShoppingBag,
+  Sparkles,
   Star,
   Store as StoreIcon,
   Trash2,
@@ -24,6 +28,7 @@ import type {
   OrderItem,
   Payout,
   Product,
+  ProductAssistantOutput,
   Review,
   SellerAnalyticsResponse,
   SellerFinancials,
@@ -160,8 +165,16 @@ export function SellerDashboard({
   const [pCondition, setPCondition] = useState<'new' | 'refurbished'>('new');
   const [pFreeDelivery, setPFreeDelivery] = useState(false);
   const [pDesc, setPDesc] = useState('');
+  const [pSeoTitle, setPSeoTitle] = useState('');
+  const [pSeoDesc, setPSeoDesc] = useState('');
   const [pImages, setPImages] = useState<string[]>([]);
   const [pUploading, setPUploading] = useState(false);
+  const [pAiBusy, setPAiBusy] = useState(false);
+  const [pSubmitMode, setPSubmitMode] = useState<'pending_review' | 'draft'>('pending_review');
+
+  // Product list filter & quick status busy state
+  const [prodStatusFilter, setProdStatusFilter] = useState<'all' | 'pending_review' | 'draft' | 'approved' | 'published' | 'rejected' | 'archived'>('all');
+  const [prodBusyId, setProdBusyId] = useState<number | null>(null);
 
   // Payout request state (bKash / Bank Transfer)
   const [payAmount, setPayAmount] = useState('');
@@ -176,6 +189,8 @@ export function SellerDashboard({
   const [editSubcat, setEditSubcat] = useState('');
   const [editVariants, setEditVariants] = useState('');
   const [editDesc, setEditDesc] = useState('');
+  const [editSeoTitle, setEditSeoTitle] = useState('');
+  const [editSeoDesc, setEditSeoDesc] = useState('');
   const [editPrice, setEditPrice] = useState('');
   const [editDiscount, setEditDiscount] = useState('');
   const [editStock, setEditStock] = useState('');
@@ -183,6 +198,8 @@ export function SellerDashboard({
   const [editFreeDelivery, setEditFreeDelivery] = useState(false);
   const [editImages, setEditImages] = useState<string[]>([]);
   const [editUploading, setEditUploading] = useState(false);
+  const [editAiBusy, setEditAiBusy] = useState(false);
+  const [editResubmitFlag, setEditResubmitFlag] = useState(true);
 
   // Exact Inventory stock edit state
   const [stockEdits, setStockEdits] = useState<Record<number, string>>({});
@@ -418,12 +435,84 @@ export function SellerDashboard({
     }
   };
 
-  const handleCreateProduct = async (e: React.FormEvent) => {
+  const handleSellerAiAssist = async (mode: 'create' | 'edit') => {
+    const name = (mode === 'create' ? pName : editName).trim();
+    if (!name) {
+      notify(lang === 'bn' ? 'প্রথমে পণ্যের নাম লিখুন।' : 'Enter Product Name first to generate AI copy & SEO.');
+      return;
+    }
+    if (mode === 'create') setPAiBusy(true);
+    else setEditAiBusy(true);
+    try {
+      const catId = mode === 'create' ? pCatId : editCatId;
+      const catName = categories.find((c) => c.id === catId)?.name || '';
+      const priceBdt =
+        mode === 'create'
+          ? pApply50
+            ? Math.max(1, (Number(pRefPrice) || 0) + 50)
+            : Math.max(1, Number(pCustomPrice) || 0)
+          : Math.max(1, Number(editPrice) || 0);
+      const res = await apiFetch<{ assistant: ProductAssistantOutput }>('/ai/product-assistant', {
+        method: 'POST',
+        body: JSON.stringify({
+          productId: mode === 'edit' ? editingProdId : undefined,
+          name,
+          brand: (mode === 'create' ? pBrand : editBrand).trim(),
+          categoryId: catId,
+          categoryName: catName,
+          priceBdt: Number.isFinite(priceBdt) && priceBdt > 0 ? priceBdt : undefined,
+          discountPercent: mode === 'edit' ? Number(editDiscount) || 0 : 0,
+          stockQty: Number(mode === 'create' ? pStock : editStock),
+          condition: mode === 'create' ? pCondition : editCondition,
+          freeDelivery: mode === 'create' ? pFreeDelivery : editFreeDelivery,
+          notes: (mode === 'create' ? pDesc : editDesc).trim(),
+        }),
+      });
+      const out = res.assistant;
+      if (mode === 'create') {
+        if (out.description) setPDesc(out.description);
+        if (out.seoTitle) setPSeoTitle(out.seoTitle);
+        if (out.seoDescription) setPSeoDesc(out.seoDescription);
+      } else {
+        if (out.description) setEditDesc(out.description);
+        if (out.seoTitle) setEditSeoTitle(out.seoTitle);
+        if (out.seoDescription) setEditSeoDesc(out.seoDescription);
+      }
+      notify(lang === 'bn' ? 'AI বিবরণ ও SEO তথ্য তৈরি হয়েছে।' : `AI Assist generated copy & SEO (${out.modelUsed}).`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'AI Assistant unavailable.');
+    } finally {
+      setPAiBusy(false);
+      setEditAiBusy(false);
+    }
+  };
+
+  const handleSellerLifecycleAction = async (prodId: number, action: 'submit' | 'archive' | 'draft') => {
+    setProdBusyId(prodId);
+    try {
+      await apiFetch(`/seller/products/${prodId}/${action}`, { method: 'POST' });
+      const msgMap: Record<typeof action, string> = {
+        submit: lang === 'bn' ? 'অ্যাডমিন অনুমোদনের জন্য পাঠানো হয়েছে।' : 'Submitted for Admin approval.',
+        archive: lang === 'bn' ? 'পণ্য আর্কাইভ করা হয়েছে।' : 'Product archived.',
+        draft: lang === 'bn' ? 'খসড়া হিসেবে সরানো হয়েছে।' : 'Moved to drafts.',
+      };
+      notify(msgMap[action]);
+      await loadDashboard(true);
+      onRefreshCatalog();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : `Unable to ${action} product.`);
+    } finally {
+      setProdBusyId(null);
+    }
+  };
+
+  const handleCreateProduct = async (e: React.FormEvent, modeOverride?: 'draft' | 'pending_review') => {
     e.preventDefault();
     if (pUploading) {
       notify(lang === 'bn' ? 'ছবি আপলোড সম্পন্ন হওয়া পর্যন্ত অপেক্ষা করুন।' : 'Please wait for image uploads to finish.');
       return;
     }
+    const effectiveMode = modeOverride || pSubmitMode;
     try {
       const variantList = pVariants
         .split(',')
@@ -438,6 +527,8 @@ export function SellerDashboard({
           name: pName,
           brand: pBrand,
           description: pDesc,
+          seoTitle: pSeoTitle.trim(),
+          seoDescription: pSeoDesc.trim(),
           referencePrice: Number(pRefPrice),
           applyPlus50: pApply50,
           customSellingPrice: Number(pCustomPrice),
@@ -445,6 +536,7 @@ export function SellerDashboard({
           condition: pCondition,
           freeDelivery: pFreeDelivery,
           images: pImages,
+          submitMode: effectiveMode,
         }),
       });
       setPName('');
@@ -454,8 +546,18 @@ export function SellerDashboard({
       setPCondition('new');
       setPFreeDelivery(false);
       setPDesc('');
+      setPSeoTitle('');
+      setPSeoDesc('');
       setPImages([]);
-      notify(lang === 'bn' ? 'পণ্য অ্যাডমিন অনুমোদনের জন্য জমা হয়েছে।' : 'Product submitted for Admin approval.');
+      notify(
+        effectiveMode === 'draft'
+          ? lang === 'bn'
+            ? 'পণ্যটি খসড়া হিসেবে সংরক্ষিত হয়েছে।'
+            : 'Product saved as Draft.'
+          : lang === 'bn'
+            ? 'পণ্য অ্যাডমিন অনুমোদনের জন্য জমা হয়েছে।'
+            : 'Product submitted for Admin approval.'
+      );
       setTab('products');
       await loadDashboard();
       onRefreshCatalog();
@@ -957,7 +1059,41 @@ export function SellerDashboard({
               </div>
             )}
 
-            {tab === 'products' && (
+            {tab === 'products' && (() => {
+              const statusCounts = {
+                all: products.length,
+                pending_review: products.filter((p) => p.status === 'pending_review' || p.status === 'pending').length,
+                draft: products.filter((p) => p.status === 'draft').length,
+                approved: products.filter((p) => p.status === 'approved').length,
+                published: products.filter((p) => p.status === 'published').length,
+                rejected: products.filter((p) => p.status === 'rejected').length,
+                archived: products.filter((p) => p.status === 'archived').length,
+              };
+              const filteredSellerProducts = products.filter((p) => {
+                if (prodStatusFilter === 'all') return true;
+                if (prodStatusFilter === 'pending_review') return p.status === 'pending_review' || p.status === 'pending';
+                return p.status === prodStatusFilter;
+              });
+              const beginEditSellerProduct = (p: Product) => {
+                setEditingProdId(p.id);
+                setEditName(p.name);
+                setEditBrand(p.brand);
+                setEditCatId(p.category_id);
+                setEditSubcat(p.subcategory || '');
+                setEditVariants(parseSellerVariantsText(p));
+                setEditDesc(p.description || '');
+                setEditSeoTitle(p.seo_title || '');
+                setEditSeoDesc(p.seo_description || '');
+                setEditPrice(String(p.selling_price));
+                setEditDiscount(String(p.discount_percent || 0));
+                setEditStock(String(p.stock_qty));
+                setEditCondition(p.condition === 'refurbished' ? 'refurbished' : 'new');
+                setEditFreeDelivery(Boolean(p.free_delivery));
+                setEditImages(parseSellerGallery(p));
+                setEditResubmitFlag(p.status === 'rejected' || p.status === 'draft');
+              };
+
+              return (
               <div className="space-y-4">
                 <div className={`${cardCls} p-4 flex flex-wrap items-center justify-between gap-3`}>
                   <div>
@@ -965,14 +1101,22 @@ export function SellerDashboard({
                       {lang === 'bn' ? `স্টোর ক্যাটালগ (${products.length}/${maxProducts})` : `Store Catalog (${products.length}/${maxProducts})`}
                     </p>
                     <p className="text-xs text-[#667085] dark:text-slate-400">
-                      {lang === 'bn' ? 'CSV এর মাধ্যমে একসাথে পণ্য রপ্তানি বা আমদানি করুন।' : 'Bulk export or import store inventory via CSV.'}
+                      {lang === 'bn' ? 'অ্যাডমিন অনুমোদনের পর পণ্য ক্রেতাদের কাছে লাইভ হবে।' : 'Products go live on NEXORA after Admin review and approval.'}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      onClick={() => setTab('add-product')}
+                      className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg bg-[#1746A2] hover:bg-[#2563EB] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <PlusCircle className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'নতুন পণ্য যোগ' : 'Add Product'}</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={handleExportCsv}
-                      className="inline-flex items-center gap-1.5 px-3.5 min-h-[36px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#101828] dark:text-slate-100 hover:border-[#1746A2] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#101828] dark:text-slate-100 hover:border-[#1746A2] cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>{lang === 'bn' ? 'CSV ডাউনলোড' : 'Export CSV'}</span>
@@ -980,12 +1124,44 @@ export function SellerDashboard({
                     <button
                       type="button"
                       onClick={() => setShowCsvImport((v) => !v)}
-                      className="inline-flex items-center gap-1.5 px-3.5 min-h-[36px] rounded-lg bg-[#1746A2] hover:bg-[#2563EB] text-white text-xs font-semibold cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#1746A2] dark:text-blue-400 cursor-pointer"
                     >
                       <Upload className="w-3.5 h-3.5" />
-                      <span>{lang === 'bn' ? 'বাল্ক CSV আপলোড' : 'Bulk Import CSV'}</span>
+                      <span>{lang === 'bn' ? 'CSV ইমপোর্ট' : 'Import CSV'}</span>
                     </button>
                   </div>
+                </div>
+
+                {/* Status Filter Pills */}
+                <div className={`${cardCls} p-3 flex flex-wrap gap-2`}>
+                  {(
+                    [
+                      { id: 'all', label: lang === 'bn' ? 'সব' : 'All', count: statusCounts.all },
+                      { id: 'pending_review', label: lang === 'bn' ? 'রিভিউ অপেক্ষায়' : 'Pending Review', count: statusCounts.pending_review },
+                      { id: 'published', label: lang === 'bn' ? 'প্রকাশিত' : 'Published', count: statusCounts.published },
+                      { id: 'approved', label: lang === 'bn' ? 'অনুমোদিত' : 'Approved', count: statusCounts.approved },
+                      { id: 'draft', label: lang === 'bn' ? 'খসড়া' : 'Draft', count: statusCounts.draft },
+                      { id: 'rejected', label: lang === 'bn' ? 'প্রত্যাখ্যাত' : 'Rejected', count: statusCounts.rejected },
+                      { id: 'archived', label: lang === 'bn' ? 'আর্কাইভ' : 'Archived', count: statusCounts.archived },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => {
+                        setProdStatusFilter(st.id);
+                        setSellerProdPage(1);
+                      }}
+                      className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        prodStatusFilter === st.id
+                          ? 'bg-[#1746A2] text-white'
+                          : 'bg-[#F8FAFC] dark:bg-slate-800 text-[#475467] dark:text-slate-300 border border-[#E4E7EC] dark:border-slate-700'
+                      }`}
+                    >
+                      <span>{st.label}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 text-[10px] tabular-nums">{st.count}</span>
+                    </button>
+                  ))}
                 </div>
 
                 {showCsvImport && (
@@ -1027,6 +1203,7 @@ export function SellerDashboard({
                     </div>
                   </form>
                 )}
+
                 {editingProdId !== null && (
                   <form
                     onSubmit={async (e) => {
@@ -1049,12 +1226,15 @@ export function SellerDashboard({
                             subcategory: editSubcat.trim(),
                             variants: variantList.length > 0 ? variantList : ['Standard'],
                             description: editDesc,
+                            seoTitle: editSeoTitle.trim(),
+                            seoDescription: editSeoDesc.trim(),
                             sellingPrice: Number(editPrice),
                             discountPercent: Number(editDiscount),
                             stockQty: Number(editStock),
                             condition: editCondition,
                             freeDelivery: editFreeDelivery,
                             images: editImages,
+                            submitForReview: editResubmitFlag,
                           }),
                         });
                         const savedProdId = editingProdId;
@@ -1065,7 +1245,15 @@ export function SellerDashboard({
                           delete next[savedProdId];
                           return next;
                         });
-                        notify(lang === 'bn' ? 'পণ্য আপডেট ও লাইভ সিঙ্ক হয়েছে।' : 'Product updated and synced live.');
+                        notify(
+                          editResubmitFlag
+                            ? lang === 'bn'
+                              ? 'পণ্যটি আপডেট করে অ্যাডমিন রিভিউয়ের জন্য পুনরায় পাঠানো হয়েছে।'
+                              : 'Product updated and submitted for Admin approval.'
+                            : lang === 'bn'
+                              ? 'পণ্য আপডেট সংরক্ষিত হয়েছে।'
+                              : 'Product changes saved.'
+                        );
                         await loadDashboard(true);
                         onRefreshCatalog();
                       } catch (err) {
@@ -1074,17 +1262,28 @@ export function SellerDashboard({
                     }}
                     className="bg-white dark:bg-slate-900 border border-[#1746A2] rounded-2xl p-5 space-y-4"
                   >
-                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E4E7EC] dark:border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E4E7EC] dark:border-slate-800">
                       <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">
                         {lang === 'bn' ? `পণ্য সম্পাদনা #${editingProdId}` : `Edit Product #${editingProdId}`}
                       </h3>
-                      <button
-                        type="button"
-                        onClick={() => setEditingProdId(null)}
-                        className="text-xs font-medium text-[#667085] dark:text-slate-400 hover:text-[#101828] dark:hover:text-white cursor-pointer"
-                      >
-                        {lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={editAiBusy}
+                          onClick={() => handleSellerAiAssist('edit')}
+                          className="min-h-[36px] px-3 rounded-lg bg-[#1746A2] hover:bg-[#2563EB] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>{editAiBusy ? 'Generating...' : 'AI Assist Copy & SEO'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingProdId(null)}
+                          className="text-xs font-medium text-[#667085] dark:text-slate-400 hover:text-[#101828] dark:hover:text-white cursor-pointer"
+                        >
+                          {lang === 'bn' ? 'বন্ধ করুন' : 'Close'}
+                        </button>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
@@ -1141,10 +1340,16 @@ export function SellerDashboard({
                           <option value="refurbished">Refurbished</option>
                         </select>
                       </div>
-                      <div className="sm:col-span-3 flex items-center pb-2">
+                      <div className="sm:col-span-4 flex items-center pb-2">
                         <label className="flex items-center gap-2 text-xs font-medium cursor-pointer">
                           <input type="checkbox" checked={editFreeDelivery} onChange={(e) => setEditFreeDelivery(e.target.checked)} />
                           <span>Free Delivery</span>
+                        </label>
+                      </div>
+                      <div className="sm:col-span-5 flex items-center pb-2">
+                        <label className="flex items-center gap-2 text-xs font-semibold text-[#1746A2] dark:text-blue-400 cursor-pointer">
+                          <input type="checkbox" checked={editResubmitFlag} onChange={(e) => setEditResubmitFlag(e.target.checked)} />
+                          <span>{lang === 'bn' ? 'সেভের পর অ্যাডমিন রিভিউতে পাঠান' : 'Submit / Resubmit for Admin Approval'}</span>
                         </label>
                       </div>
                       <div className="sm:col-span-12">
@@ -1156,6 +1361,14 @@ export function SellerDashboard({
                           onChange={(e) => setEditDesc(e.target.value)}
                           className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-[#101828] dark:text-slate-100"
                         />
+                      </div>
+                      <div className="sm:col-span-5">
+                        <label className="block text-[11px] font-medium mb-1">SEO Title (optional)</label>
+                        <input value={editSeoTitle} onChange={(e) => setEditSeoTitle(e.target.value)} className={compactInputCls} />
+                      </div>
+                      <div className="sm:col-span-7">
+                        <label className="block text-[11px] font-medium mb-1">SEO Meta Description (optional)</label>
+                        <input value={editSeoDesc} onChange={(e) => setEditSeoDesc(e.target.value)} className={compactInputCls} />
                       </div>
                     </div>
 
@@ -1172,22 +1385,136 @@ export function SellerDashboard({
                       <button
                         type="button"
                         onClick={() => setEditingProdId(null)}
-                        className="min-h-[38px] px-4 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-medium cursor-pointer"
+                        className="min-h-[40px] px-4 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-medium cursor-pointer"
                       >
                         {lang === 'bn' ? 'বাতিল' : 'Cancel'}
                       </button>
                       <button
                         type="submit"
                         disabled={editUploading}
-                        className="min-h-[38px] px-5 rounded-lg bg-[#1746A2] hover:bg-[#2563EB] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                        className="min-h-[40px] px-5 rounded-lg bg-[#1746A2] hover:bg-[#2563EB] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                       >
-                        {editUploading ? 'Uploading Images...' : lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save Changes'}
+                        {editUploading
+                          ? 'Uploading Images...'
+                          : editResubmitFlag
+                            ? lang === 'bn'
+                              ? 'সেভ ও অনুমোদনে পাঠান'
+                              : 'Save & Submit for Review'
+                            : lang === 'bn'
+                              ? 'সংরক্ষণ করুন'
+                              : 'Save Changes'}
                       </button>
                     </div>
                   </form>
                 )}
 
-                <div className={`${cardCls} overflow-x-auto`}>
+                {/* Mobile Android Cards */}
+                <div className="md:hidden space-y-3">
+                  {filteredSellerProducts.length === 0 ? (
+                    <div className={`${cardCls} p-6 text-center text-xs text-[#667085] dark:text-slate-400`}>
+                      {lang === 'bn'
+                        ? 'এই স্ট্যাটাসে কোনো পণ্য পাওয়া যায়নি।'
+                        : 'No products in this status. Use Add Product to create a listing.'}
+                    </div>
+                  ) : (
+                    filteredSellerProducts.slice((sellerProdPage - 1) * SELLER_PAGE_SIZE, sellerProdPage * SELLER_PAGE_SIZE).map((p) => {
+                      const canSubmit = p.status === 'draft' || p.status === 'rejected';
+                      return (
+                        <div key={p.id} className={`${cardCls} p-4 space-y-3`}>
+                          <div className="flex items-start gap-3">
+                            <div className="w-14 h-14 rounded-xl overflow-hidden border border-[#E4E7EC] dark:border-slate-700 shrink-0">
+                              <ProductVisual
+                                imageUrl={p.image_url}
+                                title={p.name}
+                                brand={p.brand}
+                                categorySlug={p.category_slug}
+                                width={56}
+                                height={56}
+                                className="w-full h-full"
+                                iconSize="w-5 h-5"
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-start justify-between gap-2">
+                                <p className="font-bold text-sm text-[#101828] dark:text-white leading-snug">{p.name}</p>
+                                <span className="text-xs font-bold text-[#1746A2] dark:text-blue-400 tabular-nums shrink-0">{formatBDT(p.selling_price)}</span>
+                              </div>
+                              <p className="text-[11px] text-[#667085] dark:text-slate-400 mt-0.5 tabular-nums">
+                                {p.category_name} · Stock: {p.stock_qty} · {p.discount_percent}% off
+                              </p>
+                              <span className={`inline-block mt-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold capitalize ${
+                                p.status === 'published' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300' :
+                                p.status === 'approved' ? 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300' :
+                                p.status === 'rejected' ? 'bg-red-100 text-red-800 dark:bg-red-500/20 dark:text-red-300' :
+                                p.status === 'archived' ? 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300' :
+                                'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                              }`}>
+                                {localizeStatus(p.status, lang)}
+                              </span>
+                            </div>
+                          </div>
+
+                          {p.status === 'rejected' && p.rejection_reason && (
+                            <div className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 p-3 text-xs text-red-800 dark:text-red-200 flex items-start gap-2">
+                              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                              <div>
+                                <p className="font-bold">{lang === 'bn' ? 'অ্যাডমিনের প্রত্যাখ্যানের কারণ:' : 'Admin Rejection Reason:'}</p>
+                                <p>{p.rejection_reason}</p>
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#E4E7EC] dark:border-slate-800">
+                            <button
+                              type="button"
+                              onClick={() => beginEditSellerProduct(p)}
+                              className="min-h-[44px] rounded-xl border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#1746A2] dark:text-blue-400 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>{p.status === 'rejected' ? 'Edit & Fix' : lang === 'bn' ? 'সম্পাদনা' : 'Edit'}</span>
+                            </button>
+
+                            {canSubmit && (
+                              <button
+                                type="button"
+                                disabled={prodBusyId === p.id}
+                                onClick={() => handleSellerLifecycleAction(p.id, 'submit')}
+                                className="min-h-[44px] rounded-xl bg-[#1746A2] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <Send className="w-3.5 h-3.5" />
+                                <span>{lang === 'bn' ? 'রিভিউতে পাঠান' : 'Submit for Approval'}</span>
+                              </button>
+                            )}
+
+                            {p.status === 'archived' ? (
+                              <button
+                                type="button"
+                                disabled={prodBusyId === p.id}
+                                onClick={() => handleSellerLifecycleAction(p.id, 'draft')}
+                                className="min-h-[44px] rounded-xl bg-amber-600 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <span>Restore to Draft</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={prodBusyId === p.id}
+                                onClick={() => handleSellerLifecycleAction(p.id, 'archive')}
+                                className="min-h-[44px] rounded-xl border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#475467] dark:text-slate-300 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <Archive className="w-3.5 h-3.5" />
+                                <span>{lang === 'bn' ? 'আর্কাইভ' : 'Archive'}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Desktop Table */}
+                <div className={`hidden md:block ${cardCls} overflow-x-auto`}>
                   <table className="w-full text-xs text-left">
                     <thead className="bg-[#F8FAFC] dark:bg-slate-800 border-b border-[#E4E7EC] dark:border-slate-800 text-[#667085] dark:text-slate-400">
                       <tr>
@@ -1196,22 +1523,23 @@ export function SellerDashboard({
                         <th className="p-3.5 text-right">{lang === 'bn' ? 'বিক্রয়মূল্য' : 'Selling Price'}</th>
                         <th className="p-3.5 text-right">{lang === 'bn' ? 'ছাড়' : 'Discount'}</th>
                         <th className="p-3.5 text-right">{lang === 'bn' ? 'স্টক' : 'Stock'}</th>
-                        <th className="p-3.5">{lang === 'bn' ? 'অবস্থা' : 'Status'}</th>
+                        <th className="p-3.5">{lang === 'bn' ? 'অবস্থা ও মন্তব্য' : 'Status & Review'}</th>
                         <th className="p-3.5 text-right">{lang === 'bn' ? 'কার্যক্রম' : 'Action'}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
-                      {products.length === 0 ? (
+                      {filteredSellerProducts.length === 0 ? (
                         <tr>
                           <td colSpan={7} className="p-8 text-center text-[#667085] dark:text-slate-400">
                             {lang === 'bn'
-                              ? 'এখনো কোনো পণ্য যোগ করা হয়নি। "নতুন পণ্য" থেকে আপনার প্রথম পণ্য যোগ করুন।'
-                              : 'No products added yet. Use Add Product to publish your first item.'}
+                              ? 'এই স্ট্যাটাসে কোনো পণ্য পাওয়া যায়নি।'
+                              : 'No products in this status. Use Add Product to submit a new listing.'}
                           </td>
                         </tr>
                       ) : (
-                        products.slice((sellerProdPage - 1) * SELLER_PAGE_SIZE, sellerProdPage * SELLER_PAGE_SIZE).map((p) => {
+                        filteredSellerProducts.slice((sellerProdPage - 1) * SELLER_PAGE_SIZE, sellerProdPage * SELLER_PAGE_SIZE).map((p) => {
                           const prodGallery = parseSellerGallery(p);
+                          const canSubmit = p.status === 'draft' || p.status === 'rejected';
                           return (
                             <tr key={p.id} className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/50">
                               <td className="p-3.5">
@@ -1240,29 +1568,59 @@ export function SellerDashboard({
                               <td className="p-3.5 text-right font-semibold tabular-nums">{formatBDT(p.selling_price)}</td>
                               <td className="p-3.5 text-right tabular-nums text-[#475467] dark:text-slate-400">{p.discount_percent}%</td>
                               <td className="p-3.5 text-right tabular-nums">{p.stock_qty}</td>
-                              <td className="p-3.5 capitalize">{localizeStatus(p.status, lang)}</td>
-                              <td className="p-3.5 text-right space-x-3 whitespace-nowrap">
+                              <td className="p-3.5 max-w-[220px]">
+                                <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold capitalize ${
+                                  p.status === 'published' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300' :
+                                  p.status === 'approved' ? 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300' :
+                                  p.status === 'rejected' ? 'bg-red-100 text-red-800 dark:bg-red-500/20 dark:text-red-300' :
+                                  p.status === 'archived' ? 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300' :
+                                  'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                                }`}>
+                                  {localizeStatus(p.status, lang)}
+                                </span>
+                                {p.status === 'rejected' && p.rejection_reason && (
+                                  <p className="text-[11px] text-red-600 dark:text-red-400 mt-1 break-words">
+                                    Reason: {p.rejection_reason}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="p-3.5 text-right space-x-2.5 whitespace-nowrap">
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setEditingProdId(p.id);
-                                    setEditName(p.name);
-                                    setEditBrand(p.brand);
-                                    setEditCatId(p.category_id);
-                                    setEditSubcat(p.subcategory || '');
-                                    setEditVariants(parseSellerVariantsText(p));
-                                    setEditDesc(p.description || '');
-                                    setEditPrice(String(p.selling_price));
-                                    setEditDiscount(String(p.discount_percent || 0));
-                                    setEditStock(String(p.stock_qty));
-                                    setEditCondition(p.condition === 'refurbished' ? 'refurbished' : 'new');
-                                    setEditFreeDelivery(Boolean(p.free_delivery));
-                                    setEditImages(prodGallery);
-                                  }}
+                                  onClick={() => beginEditSellerProduct(p)}
                                   className="text-[#1746A2] dark:text-blue-400 font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer"
                                 >
-                                  <Pencil className="w-3 h-3" /> {lang === 'bn' ? 'সম্পাদনা' : 'Edit'}
+                                  <Pencil className="w-3 h-3" /> {p.status === 'rejected' ? 'Edit & Fix' : lang === 'bn' ? 'সম্পাদনা' : 'Edit'}
                                 </button>
+                                {canSubmit && (
+                                  <button
+                                    type="button"
+                                    disabled={prodBusyId === p.id}
+                                    onClick={() => handleSellerLifecycleAction(p.id, 'submit')}
+                                    className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline cursor-pointer"
+                                  >
+                                    {lang === 'bn' ? 'রিভিউতে পাঠান' : 'Submit'}
+                                  </button>
+                                )}
+                                {p.status === 'archived' ? (
+                                  <button
+                                    type="button"
+                                    disabled={prodBusyId === p.id}
+                                    onClick={() => handleSellerLifecycleAction(p.id, 'draft')}
+                                    className="text-amber-700 dark:text-amber-400 font-semibold hover:underline cursor-pointer"
+                                  >
+                                    Draft
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={prodBusyId === p.id}
+                                    onClick={() => handleSellerLifecycleAction(p.id, 'archive')}
+                                    className="text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
+                                  >
+                                    Archive
+                                  </button>
+                                )}
                                 <button type="button" onClick={() => handleDeleteProduct(p.id)} className="text-red-600 dark:text-red-400 hover:underline inline-flex items-center gap-1 cursor-pointer">
                                   <Trash2 className="w-3.5 h-3.5" /> {lang === 'bn' ? 'মুছুন' : 'Delete'}
                                 </button>
@@ -1273,10 +1631,10 @@ export function SellerDashboard({
                       )}
                     </tbody>
                   </table>
-                  {products.length > SELLER_PAGE_SIZE && (
+                  {filteredSellerProducts.length > SELLER_PAGE_SIZE && (
                     <div className="px-4 py-3 border-t border-[#E4E7EC] dark:border-slate-800 flex items-center justify-between text-xs text-[#667085] dark:text-slate-400">
                       <span className="tabular-nums">
-                        Showing {(sellerProdPage - 1) * SELLER_PAGE_SIZE + 1}–{Math.min(sellerProdPage * SELLER_PAGE_SIZE, products.length)} of {products.length}
+                        Showing {(sellerProdPage - 1) * SELLER_PAGE_SIZE + 1}–{Math.min(sellerProdPage * SELLER_PAGE_SIZE, filteredSellerProducts.length)} of {filteredSellerProducts.length}
                       </span>
                       <div className="flex items-center gap-2">
                         <button
@@ -1289,7 +1647,7 @@ export function SellerDashboard({
                         </button>
                         <button
                           type="button"
-                          disabled={sellerProdPage * SELLER_PAGE_SIZE >= products.length}
+                          disabled={sellerProdPage * SELLER_PAGE_SIZE >= filteredSellerProducts.length}
                           onClick={() => setSellerProdPage((p) => p + 1)}
                           className="px-3 min-h-[34px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold disabled:opacity-40 cursor-pointer"
                         >
@@ -1300,18 +1658,36 @@ export function SellerDashboard({
                   )}
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {tab === 'add-product' && (
-              <form onSubmit={handleCreateProduct} className={`max-w-4xl ${cardCls} p-6 space-y-5`}>
+              <form onSubmit={(e) => handleCreateProduct(e)} className={`max-w-4xl ${cardCls} p-4 sm:p-6 space-y-5`}>
+                {settings?.seller_product_upload_enabled === false && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 p-3.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                    {lang === 'bn'
+                      ? 'অ্যাডমিন বর্তমানে সেলারদের নতুন পণ্য আপলোড সাময়িকভাবে বন্ধ রেখেছেন।'
+                      : 'New seller product uploads are currently paused by the marketplace administrator. You can still manage existing listings.'}
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
-                    {lang === 'bn' ? 'নতুন পণ্য তালিকাভুক্ত করুন' : 'List New Product'}
-                  </h2>
-                  <span className="text-xs text-[#667085] dark:text-slate-400 tabular-nums">
-                    Listings: {products.length} / {maxProducts}
-                    {settings?.product_require_admin_approval ? ' · Admin approval required' : ''}
-                  </span>
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
+                      {lang === 'bn' ? 'নতুন পণ্য তালিকাভুক্ত করুন' : 'List New Product'}
+                    </h2>
+                    <span className="text-xs text-[#667085] dark:text-slate-400 tabular-nums">
+                      Listings: {products.length} / {maxProducts} · {settings?.product_require_admin_approval === false ? 'Auto-approved upon submission' : 'Admin approval required before going live'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={pAiBusy}
+                    onClick={() => handleSellerAiAssist('create')}
+                    className="min-h-[40px] px-3.5 rounded-xl bg-[#1746A2] hover:bg-[#2563EB] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{pAiBusy ? 'Generating...' : 'AI Assist Copy & SEO'}</span>
+                  </button>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
@@ -1405,13 +1781,36 @@ export function SellerDashboard({
                   />
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={pUploading}
-                  className="px-5 min-h-[42px] rounded-xl bg-[#1746A2] hover:bg-[#2563EB] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                >
-                  {pUploading ? 'Uploading Images...' : lang === 'bn' ? 'পণ্য জমা দিন' : 'Submit Product'}
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">SEO Title (optional)</label>
+                    <input value={pSeoTitle} onChange={(e) => setPSeoTitle(e.target.value)} placeholder="Auto-filled via AI Assist" className={inputCls} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">SEO Meta Description (optional)</label>
+                    <input value={pSeoDesc} onChange={(e) => setPSeoDesc(e.target.value)} placeholder="Concise summary for search engines" className={inputCls} />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-3 pt-2">
+                  <button
+                    type="submit"
+                    disabled={pUploading}
+                    onClick={() => setPSubmitMode('pending_review')}
+                    className="flex-1 min-w-[180px] px-5 min-h-[44px] rounded-xl bg-[#1746A2] hover:bg-[#2563EB] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{pUploading ? 'Uploading Images...' : lang === 'bn' ? 'অনুমোদনের জন্য জমা দিন' : 'Submit for Admin Approval'}</span>
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={pUploading}
+                    onClick={() => setPSubmitMode('draft')}
+                    className="min-h-[44px] px-5 rounded-xl border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-[#1746A2] disabled:opacity-50 text-xs font-semibold text-[#101828] dark:text-slate-100 cursor-pointer"
+                  >
+                    {lang === 'bn' ? 'খসড়া হিসেবে সেভ করুন' : 'Save as Draft'}
+                  </button>
+                </div>
               </form>
             )}
 

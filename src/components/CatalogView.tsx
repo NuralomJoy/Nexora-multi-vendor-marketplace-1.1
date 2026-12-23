@@ -216,7 +216,9 @@ export function CatalogView({
         const prod = msg.payload?.product as Product | undefined;
         if (prod) {
           setProducts((prev) =>
-            prod.status === 'approved' ? prev.map((p) => (p.id === prod.id ? prod : p)) : prev.filter((p) => p.id !== prod.id)
+            prod.status === 'approved' || prod.status === 'published'
+              ? prev.map((p) => (p.id === prod.id ? prod : p))
+              : prev.filter((p) => p.id !== prod.id)
           );
         }
         scheduleReload();

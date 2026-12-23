@@ -2,6 +2,7 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import {
   Activity,
   AlertTriangle,
+  Archive,
   ArrowDownRight,
   ArrowLeft,
   ArrowRight,
@@ -23,6 +24,7 @@ import {
   Eye,
   FileSpreadsheet,
   FolderTree,
+  Globe,
   Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
@@ -40,8 +42,10 @@ import {
   Percent,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   ShoppingBag,
@@ -81,6 +85,8 @@ import type {
   PaymentTransaction,
   Payout,
   Product,
+  ProductAssistantOutput,
+  ProductStatus,
   Review,
   SettingsHistoryEntry,
   SiteSettings,
@@ -99,6 +105,19 @@ import { ProductVisual } from './ProductVisual.tsx';
 const AdminSettingsCenter = React.lazy(() =>
   import('./AdminSettingsCenter.tsx').then((m) => ({ default: m.AdminSettingsCenter }))
 );
+const AdminFacebookPublisher = React.lazy(() =>
+  import('./AdminFacebookPublisher.tsx').then((m) => ({ default: m.AdminFacebookPublisher }))
+);
+const AdminFacebookImportCenter = React.lazy(() =>
+  import('./AdminFacebookImportCenter.tsx').then((m) => ({ default: m.AdminFacebookImportCenter }))
+);
+const AdminAiControlCenter = React.lazy(() =>
+  import('./AdminAiControlCenter.tsx').then((m) => ({ default: m.AdminAiControlCenter }))
+);
+const AdminCommerceHub = React.lazy(() =>
+  import('./AdminCommerceHub.tsx').then((m) => ({ default: m.AdminCommerceHub }))
+);
+import type { AdminAiAnalyticsData, AdminAiOverviewData } from './AdminAiControlCenter.tsx';
 
 function formatRelativeTime(raw: string): string {
   const s = String(raw || '').trim();
@@ -217,7 +236,10 @@ interface AdminDashboardProps {
 
 type AdminTab =
   | 'overview'
+  | 'commerce_hub'
   | 'ai_pro'
+  | 'facebook_import'
+  | 'facebook_sync'
   | 'products'
   | 'categories'
   | 'sellers'
@@ -302,6 +324,9 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
   const [data, setData] = useState<AdminPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState('');
+  const [fbPendingCount, setFbPendingCount] = useState(0);
+  const [fbImportCount, setFbImportCount] = useState(0);
+  const [fbTargetProductId, setFbTargetProductId] = useState<number | null>(null);
 
   // Premium UI Shell & Navigation States
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -341,6 +366,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
   // Product filters & bulk
   const [prodSearch, setProdSearch] = useState('');
   const [prodCatFilter, setProdCatFilter] = useState('');
+  const [prodStatusFilter, setProdStatusFilter] = useState<'all' | 'pending_review' | 'draft' | 'approved' | 'published' | 'rejected' | 'archived'>('all');
   const [selectedProdIds, setSelectedProdIds] = useState<number[]>([]);
   const [csvText, setCsvText] = useState('');
   const [showCsvBox, setShowCsvBox] = useState(false);
@@ -362,6 +388,12 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
   const [newProdImages, setNewProdImages] = useState<string[]>([]);
   const [newProdUploading, setNewProdUploading] = useState(false);
   const [newProdDesc, setNewProdDesc] = useState('');
+  const [newProdStatus, setNewProdStatus] = useState<'draft' | 'approved' | 'published'>('published');
+  const [newProdSeoTitle, setNewProdSeoTitle] = useState('');
+  const [newProdSeoDesc, setNewProdSeoDesc] = useState('');
+  const [newProdAiBusy, setNewProdAiBusy] = useState(false);
+  const [rejectProdModal, setRejectProdModal] = useState<{ id: number; name: string; reason: string } | null>(null);
+  const [prodActionBusyId, setProdActionBusyId] = useState<number | null>(null);
 
   // New / Edit Category
   const [newCatName, setNewCatName] = useState('');
@@ -425,6 +457,11 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
   const [editIsBestSeller, setEditIsBestSeller] = useState(false);
   const [editImages, setEditImages] = useState<string[]>([]);
   const [editUploading, setEditUploading] = useState(false);
+  const [editStatus, setEditStatus] = useState<ProductStatus>('approved');
+  const [editSeoTitle, setEditSeoTitle] = useState('');
+  const [editSeoDesc, setEditSeoDesc] = useState('');
+  const [editRejectionReason, setEditRejectionReason] = useState('');
+  const [editAiBusy, setEditAiBusy] = useState(false);
 
   // Inline Delivery Edit
   const [editingZoneId, setEditingZoneId] = useState<number | null>(null);
@@ -512,59 +549,11 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
   } | null>(null);
 
   // NEXORA AI PRO Admin Workspace state
-  const [aiOverview, setAiOverview] = useState<{
-    geminiConfigured: boolean;
-    modules: Array<string | { id: string; title: string; description: string }>;
-    orderRequests: AiOrderRequestRecord[];
-    knowledgeBase: AiKnowledgeArticle[];
-    recentLogs: Array<{ id: number; module_name: string; prompt?: string; prompt_summary?: string; model_used: string; created_at: string }>;
-    conversations: Array<{
-      id: number;
-      customer_name?: string;
-      language: string;
-      ai_paused?: number;
-      issue_category?: string;
-      urgency?: string;
-      message_count: number;
-      escalated_ticket_id: number | null;
-      created_at: string;
-    }>;
-    settings?: {
-      ai_assistant_enabled: boolean;
-      ai_text_enabled: boolean;
-      ai_voice_enabled: boolean;
-      ai_default_language: string;
-      ai_reasoning_mode: string;
-      ai_cache_enabled: boolean;
-      ai_voice_auto_read_default: boolean;
-    };
-  } | null>(null);
-  const [aiAnalytics, setAiAnalytics] = useState<{
-    totalRequests: number;
-    totalTokens: number;
-    estimatedCostUsd: number;
-    avgLatencyMs: number;
-    cacheHitRate: number;
-    satisfactionRate: number | null;
-    thumbsUp: number;
-    thumbsDown: number;
-    avgTicketRating: number;
-    ratedTickets: number;
-    topIntents: Array<{ intent: string; cnt: number }>;
-  } | null>(null);
+  const [aiOverview, setAiOverview] = useState<AdminAiOverviewData | null>(null);
+  const [aiAnalytics, setAiAnalytics] = useState<AdminAiAnalyticsData | null>(null);
   const [aiSettingsBusy, setAiSettingsBusy] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiSelectedModule, setAiSelectedModule] = useState('marketplace_overview');
-  const [aiCustomPrompt, setAiCustomPrompt] = useState('');
-  const [aiModuleOutput, setAiModuleOutput] = useState<{ moduleName: string; output: string; modelUsed?: string } | null>(null);
-  const [aiModuleBusy, setAiModuleBusy] = useState(false);
-  const [aiDecisionNotes, setAiDecisionNotes] = useState<Record<number, string>>({});
-  const [aiDecisionBusyId, setAiDecisionBusyId] = useState<number | null>(null);
-  const [kbCategory, setKbCategory] = useState('Delivery & Courier');
-  const [kbLang, setKbLang] = useState<'en' | 'bn'>('en');
-  const [kbTitle, setKbTitle] = useState('');
-  const [kbKeywords, setKbKeywords] = useState('');
-  const [kbContent, setKbContent] = useState('');
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -848,6 +837,11 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
   useEffect(() => {
     loadAdmin(false);
     loadAnalytics('30d', customDateFrom, customDateTo, false);
+    if (hasPerm('products')) {
+      apiFetch<{ stats?: { unpostedLiveCount?: number } }>('/admin/facebook-publisher/overview')
+        .then((res) => setFbPendingCount(Number(res.stats?.unpostedLiveCount || 0)))
+        .catch(() => {});
+    }
     const onFullscreenChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
     };
@@ -906,6 +900,11 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
     [data?.supportTickets]
   );
 
+  const pendingReviewProductsCount = useMemo(
+    () => (data?.products || []).filter((p) => p.status === 'pending_review' || p.status === 'pending').length,
+    [data?.products]
+  );
+
   const allNavItems: Array<{
     id: AdminTab;
     label: string;
@@ -914,7 +913,33 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
     badge?: number;
   }> = [
     { id: 'overview', label: isBn ? 'ড্যাশবোর্ড' : 'Dashboard', icon: LayoutDashboard },
-    { id: 'products', label: isBn ? 'পণ্যসমূহ' : 'Products', icon: Package, perm: 'products' },
+    {
+      id: 'commerce_hub',
+      label: isBn ? 'এআই কমার্স হাব' : 'AI Commerce Hub',
+      icon: Sparkles,
+      perm: 'orders',
+    },
+    {
+      id: 'products',
+      label: isBn ? 'পণ্য ব্যবস্থাপক' : 'Product Manager',
+      icon: Package,
+      perm: 'products',
+      badge: pendingReviewProductsCount,
+    },
+    {
+      id: 'facebook_import',
+      label: isBn ? 'ফেসবুক প্রোডাক্ট ইমপোর্ট' : 'Facebook Product Import Center',
+      icon: UploadCloud,
+      perm: 'products',
+      badge: fbImportCount,
+    },
+    {
+      id: 'facebook_sync',
+      label: isBn ? 'ফেসবুক পাবলিশিং' : 'Facebook Publishing',
+      icon: Share2,
+      perm: 'products',
+      badge: fbPendingCount,
+    },
     { id: 'orders', label: isBn ? 'অর্ডার' : 'Orders', icon: ShoppingBag, perm: 'orders', badge: pendingOrdersCount },
     { id: 'sellers', label: isBn ? 'সেলার' : 'Sellers', icon: StoreIcon, perm: 'sellers', badge: pendingSellersCount },
     { id: 'customers', label: isBn ? 'কাস্টমার' : 'Customers', icon: Users, perm: 'customers' },
@@ -1050,19 +1075,163 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
     URL.revokeObjectURL(url);
   };
 
+  const prodStatusCounts = useMemo(() => {
+    const all = data?.products || [];
+    return {
+      all: all.length,
+      pending_review: all.filter((p) => p.status === 'pending_review' || p.status === 'pending').length,
+      draft: all.filter((p) => p.status === 'draft').length,
+      approved: all.filter((p) => p.status === 'approved').length,
+      published: all.filter((p) => p.status === 'published').length,
+      rejected: all.filter((p) => p.status === 'rejected').length,
+      archived: all.filter((p) => p.status === 'archived').length,
+    };
+  }, [data?.products]);
+
   const filteredProducts = useMemo(() => {
     const q = prodSearch.trim().toLowerCase();
     return (data?.products || []).filter((p) => {
       const matchesQ =
-        !q || p.name.toLowerCase().includes(q) || p.brand.toLowerCase().includes(q);
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.brand.toLowerCase().includes(q) ||
+        (p.store_name || '').toLowerCase().includes(q);
       const matchesCat = !prodCatFilter || String(p.category_id) === prodCatFilter;
-      return matchesQ && matchesCat;
+      const matchesStatus =
+        prodStatusFilter === 'all'
+          ? true
+          : prodStatusFilter === 'pending_review'
+            ? p.status === 'pending_review' || p.status === 'pending'
+            : p.status === prodStatusFilter;
+      return matchesQ && matchesCat && matchesStatus;
     });
-  }, [data?.products, prodSearch, prodCatFilter]);
+  }, [data?.products, prodSearch, prodCatFilter, prodStatusFilter]);
 
   useEffect(() => {
     setAdminProdPage(1);
-  }, [prodSearch, prodCatFilter]);
+  }, [prodSearch, prodCatFilter, prodStatusFilter]);
+
+  const handleExportProducts = async (format: 'csv' | 'json') => {
+    try {
+      const qs = new URLSearchParams({ format });
+      if (prodStatusFilter !== 'all') qs.set('status', prodStatusFilter);
+      if (prodCatFilter) qs.set('categoryId', prodCatFilter);
+      if (prodSearch.trim()) qs.set('q', prodSearch.trim());
+      const { objectUrl } = await fetchAuthorizedBlobUrl(`/api/admin/products/export?${qs.toString()}`);
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = `nexora-products-${new Date().toISOString().slice(0, 10)}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(objectUrl);
+      notify(`Products exported as ${format.toUpperCase()}.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : `Unable to export ${format.toUpperCase()}.`);
+    }
+  };
+
+  const handleAdminAiAssist = async (mode: 'create' | 'edit') => {
+    const name = (mode === 'create' ? newProdName : editName).trim();
+    if (!name) {
+      notify('Enter a Product Name first so AI Assist can generate copy and SEO tags.');
+      return;
+    }
+    if (mode === 'create') setNewProdAiBusy(true);
+    else setEditAiBusy(true);
+    try {
+      const catId = mode === 'create' ? newProdCatId : editCatId;
+      const catName = data?.categories.find((c) => c.id === catId)?.name || '';
+      const priceVal =
+        mode === 'create'
+          ? Math.max(1, Math.round(Number(newProdRefPrice) || 0)) + 50
+          : Math.max(1, Math.round(Number(editPrice) || Number(editRefPrice) || 0));
+      const res = await apiFetch<{ assistant: ProductAssistantOutput }>('/ai/product-assistant', {
+        method: 'POST',
+        body: JSON.stringify({
+          productId: mode === 'edit' ? editingProdId : undefined,
+          name,
+          brand: (mode === 'create' ? newProdBrand : editBrand).trim(),
+          categoryId: catId,
+          categoryName: catName,
+          priceBdt: Number.isFinite(priceVal) && priceVal > 0 ? priceVal : undefined,
+          discountPercent: mode === 'edit' ? Number(editDiscount) || 0 : 0,
+          stockQty: Number(mode === 'create' ? newProdStock : editStock),
+          condition: mode === 'edit' ? editCondition : 'new',
+          freeDelivery: mode === 'edit' ? editFreeDelivery : false,
+          notes: (mode === 'create' ? newProdDesc : editDesc).trim(),
+        }),
+      });
+      const out = res.assistant;
+      if (mode === 'create') {
+        if (out.description) setNewProdDesc(out.description);
+        if (out.seoTitle) setNewProdSeoTitle(out.seoTitle);
+        if (out.seoDescription) setNewProdSeoDesc(out.seoDescription);
+      } else {
+        if (out.description) setEditDesc(out.description);
+        if (out.seoTitle) setEditSeoTitle(out.seoTitle);
+        if (out.seoDescription) setEditSeoDesc(out.seoDescription);
+      }
+      notify(`AI Assist generated description & SEO metadata (${out.modelUsed}).`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'AI Product Assistant unavailable.');
+    } finally {
+      setNewProdAiBusy(false);
+      setEditAiBusy(false);
+    }
+  };
+
+  const handleLifecycleAction = async (
+    productId: number,
+    action: 'approve' | 'publish' | 'archive' | 'restore',
+    body?: Record<string, unknown>
+  ) => {
+    setProdActionBusyId(productId);
+    try {
+      await apiFetch(`/admin/products/${productId}/${action}`, {
+        method: 'POST',
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const labels: Record<typeof action, string> = {
+        approve: 'Product approved.',
+        publish: 'Product published live to storefront.',
+        archive: 'Product archived and hidden from storefront.',
+        restore: 'Product restored.',
+      };
+      notify(labels[action]);
+      await loadAdmin(true);
+      onRefreshBootstrap();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : `Unable to ${action} product.`);
+    } finally {
+      setProdActionBusyId(null);
+    }
+  };
+
+  const handleConfirmRejectProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectProdModal) return;
+    const reason = rejectProdModal.reason.trim();
+    if (reason.length < 3) {
+      notify('Please enter a clear rejection reason (at least 3 characters).');
+      return;
+    }
+    setProdActionBusyId(rejectProdModal.id);
+    try {
+      await apiFetch(`/admin/products/${rejectProdModal.id}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      });
+      notify(`Rejected "${rejectProdModal.name}" and notified the seller.`);
+      setRejectProdModal(null);
+      await loadAdmin(true);
+      onRefreshBootstrap();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to reject product.');
+    } finally {
+      setProdActionBusyId(null);
+    }
+  };
 
   const verifiedCount = useMemo(
     () => (data?.products || []).filter((p) => p.verification_status === 'verified_reference').length,
@@ -2354,24 +2523,94 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                 );
               })()}
 
+            {/* NEXORA AI COMMERCE HUB (17-SECTION UNIFIED PLATFORM) */}
+            {tab === 'commerce_hub' && (
+              <Suspense fallback={<div className="p-6 text-xs text-slate-400">Loading NEXORA AI Commerce Hub...</div>}>
+                <AdminCommerceHub
+                  onNavigateTab={(target) => setTab(target as AdminTab)}
+                  onNotify={(msg) => notify(msg)}
+                />
+              </Suspense>
+            )}
+
+            {/* MANUAL FACEBOOK PRODUCT IMPORT CENTER (ZERO BUDGET / ANDROID) */}
+            {tab === 'facebook_import' && (
+              <Suspense fallback={<div className="p-6 text-xs text-slate-400">Loading Facebook Product Import Center...</div>}>
+                <AdminFacebookImportCenter
+                  isBn={isBn}
+                  onNotify={notify}
+                  onStatsChange={setFbImportCount}
+                  onProductChanged={() => {
+                    loadAdmin(true).catch(() => {});
+                  }}
+                  onOpenProductManager={() => setTab('products')}
+                />
+              </Suspense>
+            )}
+
+            {/* MANUAL FACEBOOK PUBLISHING CENTER */}
+            {tab === 'facebook_sync' && (
+              <Suspense fallback={<div className="p-6 text-xs text-slate-400">Loading Manual Facebook Publishing Center...</div>}>
+                <AdminFacebookPublisher
+                  isBn={isBn}
+                  initialProductId={fbTargetProductId}
+                  onNotify={notify}
+                  onStatsChange={setFbPendingCount}
+                  onProductUpdated={() => {
+                    loadAdmin(true).catch(() => {});
+                  }}
+                />
+              </Suspense>
+            )}
+
             <div className="nx-admin-legacy-adapt space-y-6">
-            {/* 2. PRODUCTS */}
+            {/* 2. CENTRAL PRODUCT MANAGER */}
             {tab === 'products' && (
               <div className="space-y-5">
+                {/* Status Lifecycle Filter Pills */}
+                <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-3 flex flex-wrap gap-2">
+                  {(
+                    [
+                      { id: 'all', label: isBn ? 'সব' : 'All', count: prodStatusCounts.all },
+                      { id: 'pending_review', label: isBn ? 'রিভিউ বাকি' : 'Pending Review', count: prodStatusCounts.pending_review },
+                      { id: 'published', label: isBn ? 'প্রকাশিত' : 'Published', count: prodStatusCounts.published },
+                      { id: 'approved', label: isBn ? 'অনুমোদিত' : 'Approved', count: prodStatusCounts.approved },
+                      { id: 'draft', label: isBn ? 'খসড়া' : 'Draft', count: prodStatusCounts.draft },
+                      { id: 'rejected', label: isBn ? 'প্রত্যাখ্যাত' : 'Rejected', count: prodStatusCounts.rejected },
+                      { id: 'archived', label: isBn ? 'আর্কাইভ' : 'Archived', count: prodStatusCounts.archived },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setProdStatusFilter(st.id)}
+                      className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        prodStatusFilter === st.id
+                          ? 'bg-[#1746A2] text-white'
+                          : 'bg-[#F8FAFC] dark:bg-slate-800 text-[#475467] dark:text-slate-300 hover:border-[#1746A2] border border-[#E4E7EC] dark:border-slate-700'
+                      }`}
+                    >
+                      <span>{st.label}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/10 text-[10px] tabular-nums">{st.count}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Search, Export & Bulk Actions Toolbar */}
                 <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
                     <input
-                      aria-label="Search products or brand"
+                      aria-label="Search products, brand, or store"
                       value={prodSearch}
                       onChange={(e) => setProdSearch(e.target.value)}
-                      placeholder={isBn ? 'পণ্য বা ব্র্যান্ড খুঁজুন...' : 'Search products or brand...'}
-                      className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs w-56"
+                      placeholder={isBn ? 'পণ্য, ব্র্যান্ড বা স্টোর খুঁজুন...' : 'Search product, brand, store...'}
+                      className="px-3 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs flex-1 min-w-[180px]"
                     />
                     <select
                       aria-label="Filter products by category"
                       value={prodCatFilter}
                       onChange={(e) => setProdCatFilter(e.target.value)}
-                      className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs bg-white dark:bg-slate-800"
+                      className="px-3 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs bg-white dark:bg-slate-800"
                     >
                       <option value="">{isBn ? 'সব ক্যাটাগরি' : 'All Categories'}</option>
                       {data.categories.map((c) => (
@@ -2384,24 +2623,48 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      onClick={() => handleExportProducts('csv')}
+                      className="min-h-[40px] px-3 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#101828] dark:text-slate-100 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#1746A2]" />
+                      <span>Export CSV</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExportProducts('json')}
+                      className="min-h-[40px] px-3 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#101828] dark:text-slate-100 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Export JSON</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTab('facebook_import')}
+                      className="min-h-[40px] px-3.5 rounded-lg bg-[#0B1F3A] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <UploadCloud className="w-3.5 h-3.5" />
+                      <span>{isBn ? 'ফেসবুক ইমপোর্ট সেন্টার' : 'FB Import Center'}</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setShowCsvBox((v) => !v)}
-                      className="px-3.5 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#1746A2] dark:text-blue-400 cursor-pointer whitespace-nowrap"
+                      className="min-h-[40px] px-3.5 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#1746A2] dark:text-blue-400 cursor-pointer whitespace-nowrap"
                     >
                       {isBn ? 'CSV বাল্ক ইমপোর্ট' : 'CSV Bulk Import'}
                     </button>
                     {selectedProdIds.length > 0 && (
                       <>
-                        <button type="button" onClick={() => handleBulkAction('approve')} className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer whitespace-nowrap">
+                        <button type="button" onClick={() => handleBulkAction('approve')} className="min-h-[40px] px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer whitespace-nowrap">
                           {isBn ? `অনুমোদন (${selectedProdIds.length})` : `Approve (${selectedProdIds.length})`}
                         </button>
-                        <button type="button" onClick={() => handleBulkAction('verify')} className="px-3 py-2 rounded-lg bg-[#1746A2] text-white text-xs font-semibold cursor-pointer whitespace-nowrap">
-                          {isBn ? 'যাচাইকৃত চিহ্নিত করুন' : 'Mark Verified'}
+                        <button type="button" onClick={() => handleBulkAction('publish')} className="min-h-[40px] px-3 rounded-lg bg-[#1746A2] text-white text-xs font-semibold cursor-pointer whitespace-nowrap">
+                          {isBn ? `প্রকাশ (${selectedProdIds.length})` : `Publish (${selectedProdIds.length})`}
                         </button>
-                        <button type="button" onClick={() => handleBulkAction('clear-image')} className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#101828] dark:text-slate-100 text-xs font-semibold cursor-pointer whitespace-nowrap">
-                          {isBn ? 'ছবি সরান' : 'Remove Images'}
+                        <button type="button" onClick={() => handleBulkAction('archive')} className="min-h-[40px] px-3 rounded-lg bg-amber-600 text-white text-xs font-semibold cursor-pointer whitespace-nowrap">
+                          {isBn ? `আর্কাইভ (${selectedProdIds.length})` : `Archive (${selectedProdIds.length})`}
                         </button>
-                        <button type="button" onClick={() => handleBulkAction('delete')} className="px-3 py-2 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer whitespace-nowrap">
-                          {isBn ? `মুছুন (${selectedProdIds.length})` : `Delete Selected (${selectedProdIds.length})`}
+                        <button type="button" onClick={() => handleBulkAction('delete')} className="min-h-[40px] px-3 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer whitespace-nowrap">
+                          {isBn ? `মুছুন (${selectedProdIds.length})` : `Delete (${selectedProdIds.length})`}
                         </button>
                       </>
                     )}
@@ -2424,7 +2687,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                   </form>
                 )}
 
-                {/* Add Product Section (Real File Upload & Gallery Manager) */}
+                {/* Add Product Section (Real File Upload + AI Assist + SEO) */}
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
@@ -2450,6 +2713,9 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                           stockQty: Number(newProdStock),
                           images: newProdImages,
                           description: newProdDesc,
+                          status: newProdStatus,
+                          seoTitle: newProdSeoTitle.trim(),
+                          seoDescription: newProdSeoDesc.trim(),
                         }),
                       });
                       setNewProdName('');
@@ -2457,28 +2723,45 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                       setNewProdSubcat('');
                       setNewProdVariants('');
                       setNewProdDesc('');
+                      setNewProdSeoTitle('');
+                      setNewProdSeoDesc('');
                       setNewProdImages([]);
-                      notify('Product created and synced to storefront.');
+                      notify(
+                        newProdStatus === 'draft'
+                          ? 'Product saved as draft.'
+                          : 'Product created and synced to storefront.'
+                      );
                       await loadAdmin();
                       onRefreshBootstrap();
                     } catch (err) {
                       notify(err instanceof Error ? err.message : 'Unable to create product.');
                     }
                   }}
-                  className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-700 rounded-2xl p-5 sm:p-6 space-y-5"
+                  className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-700 rounded-2xl p-4 sm:p-6 space-y-5"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E4E7EC] dark:border-slate-700">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E4E7EC] dark:border-slate-700">
                     <div>
                       <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-slate-100">
                         Add New Product
                       </h3>
                       <p className="text-xs text-[#667085] dark:text-slate-400">
-                        Enter product details and upload up to 10 photos directly from your device or gallery.
+                        Upload photos directly, use AI Assist for descriptions & SEO, and choose Draft or Published status.
                       </p>
                     </div>
-                    <span className="text-xs font-semibold text-[#1746A2] tabular-nums">
-                      Selling price: {formatBDT(Math.max(1, Math.round(Number(newProdRefPrice) || 0)) + 50)}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={newProdAiBusy}
+                        onClick={() => handleAdminAiAssist('create')}
+                        className="min-h-[40px] px-3.5 rounded-xl bg-gradient-to-r from-[#0066FF] to-[#7C3AED] hover:brightness-110 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{newProdAiBusy ? 'Generating...' : 'AI Assist Copy & SEO'}</span>
+                      </button>
+                      <span className="text-xs font-semibold text-[#1746A2] tabular-nums">
+                        Selling: {formatBDT(Math.max(1, Math.round(Number(newProdRefPrice) || 0)) + 50)}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-3.5 items-end">
@@ -2489,7 +2772,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                         value={newProdName}
                         onChange={(e) => setNewProdName(e.target.value)}
                         placeholder="Product title"
-                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                        className="w-full px-3 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                       />
                     </div>
                     <div className="sm:col-span-2">
@@ -2499,7 +2782,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                         value={newProdBrand}
                         onChange={(e) => setNewProdBrand(e.target.value)}
                         placeholder="Brand"
-                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                        className="w-full px-3 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                       />
                     </div>
                     <div className="sm:col-span-2">
@@ -2507,7 +2790,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                       <select
                         value={newProdCatId}
                         onChange={(e) => setNewProdCatId(Number(e.target.value))}
-                        className="w-full px-2.5 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs bg-white dark:bg-slate-800"
+                        className="w-full px-2.5 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs bg-white dark:bg-slate-800"
                       >
                         {data.categories.map((c) => (
                           <option key={c.id} value={c.id}>{c.name}</option>
@@ -2522,7 +2805,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                         required
                         value={newProdRefPrice}
                         onChange={(e) => setNewProdRefPrice(e.target.value)}
-                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums"
+                        className="w-full px-3 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums"
                       />
                     </div>
                     <div className="sm:col-span-2">
@@ -2533,26 +2816,39 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                         required
                         value={newProdStock}
                         onChange={(e) => setNewProdStock(e.target.value)}
-                        className="w-full px-2.5 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums"
+                        className="w-full px-2.5 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums"
                       />
                     </div>
-                    <div className="sm:col-span-6">
+                    <div className="sm:col-span-4">
                       <label className="block text-[11px] font-medium mb-1">Subcategory (optional)</label>
                       <input
                         value={newProdSubcat}
                         onChange={(e) => setNewProdSubcat(e.target.value)}
                         placeholder="e.g. Wireless Audio, Sneakers"
-                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                        className="w-full px-3 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                       />
                     </div>
-                    <div className="sm:col-span-6">
+                    <div className="sm:col-span-5">
                       <label className="block text-[11px] font-medium mb-1">Variants (comma separated, optional)</label>
                       <input
                         value={newProdVariants}
                         onChange={(e) => setNewProdVariants(e.target.value)}
                         placeholder="e.g. Black, Silver or M, L, XL"
-                        className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                        className="w-full px-3 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                       />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label htmlFor="admin-new-status" className="block text-[11px] font-medium mb-1">Initial Status</label>
+                      <select
+                        id="admin-new-status"
+                        value={newProdStatus}
+                        onChange={(e) => setNewProdStatus(e.target.value as 'draft' | 'approved' | 'published')}
+                        className="w-full px-2.5 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                      >
+                        <option value="published">Published (Live)</option>
+                        <option value="approved">Approved</option>
+                        <option value="draft">Draft (Hidden)</option>
+                      </select>
                     </div>
                     <div className="sm:col-span-12">
                       <label className="block text-[11px] font-medium mb-1">Description (optional)</label>
@@ -2562,6 +2858,24 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                         onChange={(e) => setNewProdDesc(e.target.value)}
                         placeholder="Highlight features, materials, and warranty details..."
                         className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label className="block text-[11px] font-medium mb-1">SEO Title (optional)</label>
+                      <input
+                        value={newProdSeoTitle}
+                        onChange={(e) => setNewProdSeoTitle(e.target.value)}
+                        placeholder="Auto-filled via AI Assist or leave blank"
+                        className="w-full px-3 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                      />
+                    </div>
+                    <div className="sm:col-span-7">
+                      <label className="block text-[11px] font-medium mb-1">SEO Meta Description (optional)</label>
+                      <input
+                        value={newProdSeoDesc}
+                        onChange={(e) => setNewProdSeoDesc(e.target.value)}
+                        placeholder="Concise search snippet for Google..."
+                        className="w-full px-3 min-h-[40px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                       />
                     </div>
                   </div>
@@ -2580,7 +2894,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                       <button
                         type="button"
                         onClick={() => setNewProdImages([])}
-                        className="px-3.5 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-medium text-[#667085] hover:text-[#101828] cursor-pointer"
+                        className="min-h-[42px] px-3.5 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-medium text-[#667085] hover:text-[#101828] cursor-pointer"
                       >
                         Clear Images
                       </button>
@@ -2588,12 +2902,65 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                     <button
                       type="submit"
                       disabled={newProdUploading}
-                      className="py-2.5 px-5 rounded-lg bg-[#1746A2] hover:bg-[#133A88] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                      className="min-h-[42px] px-5 rounded-lg bg-[#1746A2] hover:bg-[#133A88] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                     >
-                      {newProdUploading ? 'Uploading Images...' : '+ Publish Product'}
+                      {newProdUploading
+                        ? 'Uploading Images...'
+                        : newProdStatus === 'draft'
+                          ? 'Save Draft Product'
+                          : '+ Publish Product'}
                     </button>
                   </div>
                 </form>
+
+                {/* Reject Seller Product Modal */}
+                {rejectProdModal && (
+                  <form
+                    onSubmit={handleConfirmRejectProduct}
+                    className="bg-red-950/30 border border-red-500/50 rounded-2xl p-5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="font-display font-bold text-sm text-red-200">
+                        Reject Product: {rejectProdModal.name}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setRejectProdModal(null)}
+                        className="text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                    <p className="text-xs text-slate-300">
+                      Provide a clear reason. The seller will see this explanation in their dashboard so they can fix and resubmit.
+                    </p>
+                    <textarea
+                      required
+                      minLength={3}
+                      rows={3}
+                      value={rejectProdModal.reason}
+                      onChange={(e) => setRejectProdModal({ ...rejectProdModal, reason: e.target.value })}
+                      placeholder="e.g. Please upload clearer product photos and verify exact price in BDT."
+                      className="w-full p-3 rounded-xl border border-red-400/40 bg-slate-900 text-xs text-white"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRejectProdModal(null)}
+                        className="min-h-[40px] px-4 rounded-lg border border-white/15 text-xs font-semibold text-slate-200 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={prodActionBusyId === rejectProdModal.id}
+                        className="min-h-[40px] px-4 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Confirm Rejection & Notify Seller
+                      </button>
+                    </div>
+                  </form>
+                )}
 
                 {editingProdId !== null && (
                   <form
@@ -2628,6 +2995,10 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                             isTrending: editIsTrending,
                             isBestSeller: editIsBestSeller,
                             images: editImages,
+                            status: editStatus,
+                            seoTitle: editSeoTitle.trim(),
+                            seoDescription: editSeoDesc.trim(),
+                            rejectionReason: editStatus === 'rejected' ? editRejectionReason.trim() : undefined,
                           }),
                         });
                         setEditingProdId(null);
@@ -2640,17 +3011,28 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                     }}
                     className="bg-white dark:bg-slate-900 border border-[#1746A2] rounded-2xl p-5 space-y-4"
                   >
-                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E4E7EC] dark:border-slate-700">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E4E7EC] dark:border-slate-700">
                       <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-slate-100">
                         Edit Product #{editingProdId}
                       </h3>
-                      <button
-                        type="button"
-                        onClick={() => setEditingProdId(null)}
-                        className="text-xs font-medium text-[#475467] hover:text-[#101828] cursor-pointer"
-                      >
-                        Close
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={editAiBusy}
+                          onClick={() => handleAdminAiAssist('edit')}
+                          className="min-h-[36px] px-3 rounded-lg bg-gradient-to-r from-[#0066FF] to-[#7C3AED] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>{editAiBusy ? 'Generating...' : 'AI Assist Copy & SEO'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingProdId(null)}
+                          className="text-xs font-medium text-[#475467] hover:text-[#101828] cursor-pointer"
+                        >
+                          Close
+                        </button>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
@@ -2737,16 +3119,23 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                           className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs tabular-nums"
                         />
                       </div>
-                      <div className="sm:col-span-4">
-                        <label className="block text-[11px] font-medium mb-1">Variants (comma separated)</label>
-                        <input
-                          value={editVariants}
-                          onChange={(e) => setEditVariants(e.target.value)}
-                          placeholder="e.g. Black, Silver or M, L"
-                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-                        />
+                      <div className="sm:col-span-2">
+                        <label htmlFor="admin-edit-status" className="block text-[11px] font-medium mb-1">Lifecycle Status</label>
+                        <select
+                          id="admin-edit-status"
+                          value={editStatus}
+                          onChange={(e) => setEditStatus(e.target.value as ProductStatus)}
+                          className="w-full px-2.5 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                        >
+                          <option value="published">Published (Live)</option>
+                          <option value="approved">Approved</option>
+                          <option value="pending_review">Pending Review</option>
+                          <option value="draft">Draft</option>
+                          <option value="rejected">Rejected</option>
+                          <option value="archived">Archived</option>
+                        </select>
                       </div>
-                      <div className="sm:col-span-3">
+                      <div className="sm:col-span-2">
                         <label htmlFor="admin-edit-condition" className="block text-[11px] font-medium mb-1">Condition</label>
                         <select
                           id="admin-edit-condition"
@@ -2758,7 +3147,16 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                           <option value="refurbished">Refurbished</option>
                         </select>
                       </div>
-                      <div className="sm:col-span-9 flex flex-wrap items-center gap-4 pb-1.5 text-xs">
+                      <div className="sm:col-span-4">
+                        <label className="block text-[11px] font-medium mb-1">Variants (comma separated)</label>
+                        <input
+                          value={editVariants}
+                          onChange={(e) => setEditVariants(e.target.value)}
+                          placeholder="e.g. Black, Silver or M, L"
+                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                        />
+                      </div>
+                      <div className="sm:col-span-8 flex flex-wrap items-center gap-4 pb-1.5 text-xs">
                         <label className="flex items-center gap-1.5 cursor-pointer">
                           <input type="checkbox" checked={editFreeDelivery} onChange={(e) => setEditFreeDelivery(e.target.checked)} />
                           <span>Free Delivery</span>
@@ -2782,12 +3180,40 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                       </div>
                       <div className="sm:col-span-12">
                         <label className="block text-[11px] font-medium mb-1">Description</label>
-                        <input
+                        <textarea
+                          rows={2}
                           value={editDesc}
                           onChange={(e) => setEditDesc(e.target.value)}
                           className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                         />
                       </div>
+                      <div className="sm:col-span-5">
+                        <label className="block text-[11px] font-medium mb-1">SEO Title</label>
+                        <input
+                          value={editSeoTitle}
+                          onChange={(e) => setEditSeoTitle(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                        />
+                      </div>
+                      <div className="sm:col-span-7">
+                        <label className="block text-[11px] font-medium mb-1">SEO Meta Description</label>
+                        <input
+                          value={editSeoDesc}
+                          onChange={(e) => setEditSeoDesc(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                        />
+                      </div>
+                      {editStatus === 'rejected' && (
+                        <div className="sm:col-span-12">
+                          <label className="block text-[11px] font-medium text-red-400 mb-1">Rejection Reason</label>
+                          <input
+                            value={editRejectionReason}
+                            onChange={(e) => setEditRejectionReason(e.target.value)}
+                            placeholder="Explain why the seller needs to update this product..."
+                            className="w-full px-3 py-2 rounded-lg border border-red-400/50 bg-slate-800 text-xs"
+                          />
+                        </div>
+                      )}
                     </div>
 
                     <ProductImageManager
@@ -2817,7 +3243,173 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                   </form>
                 )}
 
-                <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-700 rounded-2xl overflow-x-auto">
+                {/* Mobile Android Product Cards */}
+                <div className="md:hidden space-y-3">
+                  {filteredProducts.length === 0 ? (
+                    <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-700 rounded-2xl p-6 text-center text-xs text-slate-400">
+                      No matching products found.
+                    </div>
+                  ) : (
+                    filteredProducts.slice((adminProdPage - 1) * ADMIN_PAGE_SIZE, adminProdPage * ADMIN_PAGE_SIZE).map((p) => {
+                      const prodGallery = parseProductGallery(p);
+                      const isLive = p.status === 'approved' || p.status === 'published';
+                      return (
+                        <div key={p.id} className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-700 rounded-2xl p-4 space-y-3">
+                          <div className="flex items-start gap-3">
+                            <div className="w-14 h-14 rounded-xl overflow-hidden border border-[#E4E7EC] dark:border-slate-700 shrink-0">
+                              <ProductVisual
+                                imageUrl={p.image_url}
+                                title={p.name}
+                                brand={p.brand}
+                                categorySlug={p.category_slug}
+                                width={56}
+                                height={56}
+                                className="w-full h-full"
+                                iconSize="w-5 h-5"
+                              />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-start justify-between gap-2">
+                                <p className="font-bold text-sm text-[#101828] dark:text-white leading-snug">{p.name}</p>
+                                <span className="text-xs font-bold text-[#38BDF8] tabular-nums shrink-0">{formatBDT(p.selling_price)}</span>
+                              </div>
+                              <p className="text-[11px] text-[#667085] dark:text-slate-400 mt-0.5">
+                                {p.brand} · {p.category_name} · Stock: {p.stock_qty}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold capitalize ${
+                                  p.status === 'published' ? 'bg-emerald-500/20 text-emerald-300' :
+                                  p.status === 'approved' ? 'bg-sky-500/20 text-sky-300' :
+                                  p.status === 'rejected' ? 'bg-red-500/20 text-red-300' :
+                                  p.status === 'archived' ? 'bg-slate-600/40 text-slate-300' :
+                                  'bg-amber-500/20 text-amber-300'
+                                }`}>
+                                  {localizeStatus(p.status, lang)}
+                                </span>
+                                {Number(p.fb_post_count || 0) > 0 && (
+                                  <span className="px-2 py-0.5 rounded-full bg-blue-500/20 text-[10px] font-semibold text-blue-300">
+                                    FB: {p.fb_post_count}×
+                                  </span>
+                                )}
+                              </div>
+                              {p.status === 'rejected' && p.rejection_reason && (
+                                <p className="mt-1.5 text-[11px] text-red-400">Reason: {p.rejection_reason}</p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/10">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingProdId(p.id);
+                                setEditName(p.name);
+                                setEditBrand(p.brand);
+                                setEditCatId(p.category_id);
+                                setEditSubcat(p.subcategory || '');
+                                setEditVariants(parseProductVariantsText(p));
+                                setEditDesc(p.description || '');
+                                setEditRefPrice(String(p.reference_price));
+                                setEditPrice(String(p.selling_price));
+                                setEditDiscount(String(p.discount_percent || 0));
+                                setEditStock(String(p.stock_qty));
+                                setEditCondition(p.condition === 'refurbished' ? 'refurbished' : 'new');
+                                setEditFreeDelivery(Boolean(p.free_delivery));
+                                setEditIsFeatured(Boolean(p.is_featured));
+                                setEditIsFlashSale(Boolean(p.is_flash_sale));
+                                setEditIsTrending(Boolean(p.is_trending));
+                                setEditIsBestSeller(Boolean(p.is_best_seller));
+                                setEditImages(prodGallery);
+                                setEditStatus(p.status);
+                                setEditSeoTitle(p.seo_title || '');
+                                setEditSeoDesc(p.seo_description || '');
+                                setEditRejectionReason(p.rejection_reason || '');
+                              }}
+                              className="min-h-[44px] rounded-xl bg-white/10 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>Edit</span>
+                            </button>
+
+                            {p.status !== 'published' && p.status !== 'archived' && (
+                              <button
+                                type="button"
+                                disabled={prodActionBusyId === p.id}
+                                onClick={() => handleLifecycleAction(p.id, 'publish')}
+                                className="min-h-[44px] rounded-xl bg-emerald-600 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <Globe className="w-3.5 h-3.5" />
+                                <span>Publish Live</span>
+                              </button>
+                            )}
+
+                            {(p.status === 'pending_review' || p.status === 'pending' || p.status === 'draft') && (
+                              <button
+                                type="button"
+                                disabled={prodActionBusyId === p.id}
+                                onClick={() => handleLifecycleAction(p.id, 'approve')}
+                                className="min-h-[44px] rounded-xl bg-sky-600 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Approve</span>
+                              </button>
+                            )}
+
+                            {p.status !== 'rejected' && p.status !== 'archived' && (
+                              <button
+                                type="button"
+                                onClick={() => setRejectProdModal({ id: p.id, name: p.name, reason: p.rejection_reason || '' })}
+                                className="min-h-[44px] rounded-xl bg-rose-600/80 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>Reject</span>
+                              </button>
+                            )}
+
+                            {isLive && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFbTargetProductId(p.id);
+                                  setTab('facebook_sync');
+                                }}
+                                className="min-h-[44px] rounded-xl bg-[#1877F2] text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <Share2 className="w-3.5 h-3.5" />
+                                <span>Share on FB</span>
+                              </button>
+                            )}
+
+                            {p.status === 'archived' ? (
+                              <button
+                                type="button"
+                                disabled={prodActionBusyId === p.id}
+                                onClick={() => handleLifecycleAction(p.id, 'restore', { targetStatus: 'published' })}
+                                className="min-h-[44px] rounded-xl bg-amber-600 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Restore</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={prodActionBusyId === p.id}
+                                onClick={() => handleLifecycleAction(p.id, 'archive')}
+                                className="min-h-[44px] rounded-xl bg-slate-700 text-xs font-semibold text-slate-100 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <Archive className="w-3.5 h-3.5" />
+                                <span>Archive</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="hidden md:block bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-700 rounded-2xl overflow-x-auto">
                   <table className="w-full text-xs text-left">
                     <thead className="bg-[#F8FAFC] dark:bg-slate-800 border-b border-[#E4E7EC] dark:border-slate-700 text-[#667085] dark:text-slate-400">
                       <tr>
@@ -2832,11 +3424,11 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                           />
                         </th>
                         <th className="p-3">Product</th>
-                        <th className="p-3">Category</th>
+                        <th className="p-3">Category / Store</th>
                         <th className="p-3 text-right">Ref Price</th>
                         <th className="p-3 text-right">Selling Price</th>
                         <th className="p-3 text-right">Stock</th>
-                        <th className="p-3">Verification</th>
+                        <th className="p-3">FB</th>
                         <th className="p-3">Status</th>
                         <th className="p-3 text-right">Actions</th>
                       </tr>
@@ -2845,12 +3437,13 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                       {filteredProducts.length === 0 ? (
                         <tr>
                           <td colSpan={9} className="p-8 text-center text-[#667085] dark:text-slate-400">
-                            No products in the database. Use the form above to add products.
+                            No matching products found.
                           </td>
                         </tr>
                       ) : (
                         filteredProducts.slice((adminProdPage - 1) * ADMIN_PAGE_SIZE, adminProdPage * ADMIN_PAGE_SIZE).map((p) => {
                           const prodGallery = parseProductGallery(p);
+                          const isLive = p.status === 'approved' || p.status === 'published';
                           return (
                           <tr key={p.id} className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/50">
                             <td className="p-3">
@@ -2884,19 +3477,39 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                                   <p className="text-[10px] text-[#475467] dark:text-slate-300 tabular-nums">
                                     {p.brand} · {prodGallery.length} {prodGallery.length === 1 ? 'photo' : 'photos'}
                                   </p>
+                                  {p.status === 'rejected' && p.rejection_reason && (
+                                    <p className="text-[10px] text-red-400 truncate">Reason: {p.rejection_reason}</p>
+                                  )}
                                 </div>
                               </div>
                             </td>
-                            <td className="p-3 text-[#475467] dark:text-slate-300">{p.category_name}</td>
+                            <td className="p-3 text-[#475467] dark:text-slate-300">
+                              <p>{p.category_name}</p>
+                              <p className="text-[10px] text-slate-400 truncate max-w-[130px]">{p.store_name}</p>
+                            </td>
                             <td className="p-3 text-right tabular-nums text-[#475467] dark:text-slate-300">{formatBDT(p.reference_price)}</td>
                             <td className="p-3 text-right tabular-nums font-bold text-[#1746A2]">{formatBDT(p.selling_price)}</td>
                             <td className="p-3 text-right tabular-nums">{p.stock_qty}</td>
+                            <td className="p-3 tabular-nums">
+                              {Number(p.fb_post_count || 0) > 0 ? (
+                                <span className="px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 text-[10px] font-semibold">
+                                  {p.fb_post_count}×
+                                </span>
+                              ) : (
+                                <span className="text-slate-500 text-[10px]">—</span>
+                              )}
+                            </td>
                             <td className="p-3">
-                              <span className={p.verification_status === 'verified_reference' ? 'text-emerald-700 font-semibold' : 'text-amber-700'}>
-                                {p.verification_status === 'verified_reference' ? 'Verified' : 'Awaiting'}
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold capitalize ${
+                                p.status === 'published' ? 'bg-emerald-500/20 text-emerald-300' :
+                                p.status === 'approved' ? 'bg-sky-500/20 text-sky-300' :
+                                p.status === 'rejected' ? 'bg-red-500/20 text-red-300' :
+                                p.status === 'archived' ? 'bg-slate-600/40 text-slate-300' :
+                                'bg-amber-500/20 text-amber-300'
+                              }`}>
+                                {localizeStatus(p.status, lang)}
                               </span>
                             </td>
-                            <td className="p-3 capitalize font-medium">{p.status}</td>
                             <td className="p-3 text-right space-x-2 whitespace-nowrap">
                               <button
                                 type="button"
@@ -2919,46 +3532,73 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                                   setEditIsTrending(Boolean(p.is_trending));
                                   setEditIsBestSeller(Boolean(p.is_best_seller));
                                   setEditImages(prodGallery);
+                                  setEditStatus(p.status);
+                                  setEditSeoTitle(p.seo_title || '');
+                                  setEditSeoDesc(p.seo_description || '');
+                                  setEditRejectionReason(p.rejection_reason || '');
                                 }}
                                 className="text-[#1746A2] font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <Pencil className="w-3 h-3" /> Edit
                               </button>
-                              {p.status !== 'approved' && (
+                              {(p.status === 'pending_review' || p.status === 'pending' || p.status === 'draft') && (
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    try {
-                                      await apiFetch(`/admin/products/${p.id}`, { method: 'PUT', body: JSON.stringify({ status: 'approved' }) });
-                                      await loadAdmin(true);
-                                      onRefreshBootstrap();
-                                    } catch (err) {
-                                      notify(err instanceof Error ? err.message : 'Unable to approve product.');
-                                    }
-                                  }}
-                                  className="text-emerald-700 font-semibold hover:underline cursor-pointer"
+                                  disabled={prodActionBusyId === p.id}
+                                  onClick={() => handleLifecycleAction(p.id, 'approve')}
+                                  className="text-sky-400 font-semibold hover:underline cursor-pointer"
                                 >
                                   Approve
                                 </button>
                               )}
-                              {p.verification_status !== 'verified_reference' && (
+                              {p.status !== 'published' && p.status !== 'archived' && (
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    try {
-                                      await apiFetch(`/admin/products/${p.id}`, {
-                                        method: 'PUT',
-                                        body: JSON.stringify({ verificationStatus: 'verified_reference' }),
-                                      });
-                                      await loadAdmin(true);
-                                      onRefreshBootstrap();
-                                    } catch (err) {
-                                      notify(err instanceof Error ? err.message : 'Unable to verify product.');
-                                    }
-                                  }}
-                                  className="text-[#1746A2] font-semibold hover:underline cursor-pointer"
+                                  disabled={prodActionBusyId === p.id}
+                                  onClick={() => handleLifecycleAction(p.id, 'publish')}
+                                  className="text-emerald-400 font-semibold hover:underline cursor-pointer"
                                 >
-                                  Verify
+                                  Publish
+                                </button>
+                              )}
+                              {p.status !== 'rejected' && p.status !== 'archived' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setRejectProdModal({ id: p.id, name: p.name, reason: p.rejection_reason || '' })}
+                                  className="text-rose-400 font-semibold hover:underline cursor-pointer"
+                                >
+                                  Reject
+                                </button>
+                              )}
+                              {isLive && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFbTargetProductId(p.id);
+                                    setTab('facebook_sync');
+                                  }}
+                                  className="text-blue-400 font-semibold hover:underline cursor-pointer"
+                                >
+                                  FB Post
+                                </button>
+                              )}
+                              {p.status === 'archived' ? (
+                                <button
+                                  type="button"
+                                  disabled={prodActionBusyId === p.id}
+                                  onClick={() => handleLifecycleAction(p.id, 'restore', { targetStatus: 'published' })}
+                                  className="text-amber-400 font-semibold hover:underline cursor-pointer"
+                                >
+                                  Restore
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={prodActionBusyId === p.id}
+                                  onClick={() => handleLifecycleAction(p.id, 'archive')}
+                                  className="text-slate-400 hover:underline cursor-pointer"
+                                >
+                                  Archive
                                 </button>
                               )}
                               <button
@@ -5942,504 +6582,22 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
               </div>
             )}
 
-            {/* 17. NEXORA AI PRO WORKSPACE */}
+            {/* 17. NEXORA AI SUPPORT CONTROL CENTER */}
             {tab === 'ai_pro' && (
-              <div className="space-y-6">
-                <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4 text-xs">
-                  <div>
-                    <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white flex items-center gap-2">
-                      <Bot className="w-5 h-5 text-[#1746A2] dark:text-blue-400" />
-                      <span>NEXORA AI PRO — Command &amp; Order Approval Center</span>
-                    </h2>
-                    <p className="text-[#667085] dark:text-slate-400 mt-0.5">
-                      Review customer chat order drafts, run 13 AI operations &amp; analytics modules, and manage bilingual EN/বাংলা knowledge base rules.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`px-3 py-1.5 rounded-lg font-bold ${
-                        aiOverview?.geminiConfigured
-                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                          : 'bg-blue-50 text-[#1746A2] dark:bg-blue-950/50 dark:text-blue-300'
-                      }`}
-                    >
-                      {aiOverview?.geminiConfigured ? 'Gemini Live Engine' : 'Deterministic Engine Active'}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={aiLoading}
-                      onClick={() => loadAiOverview(false)}
-                      className="px-3.5 py-2 rounded-xl border border-[#E4E7EC] dark:border-slate-700 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${aiLoading ? 'animate-spin' : ''}`} />
-                      <span>Refresh</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* AI PRO Governance Switches (No API Keys Exposed) */}
-                {aiOverview?.settings && (
-                  <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-5 space-y-4 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">
-                          AI Governance &amp; Modality Controls
-                        </h3>
-                        <p className="text-[#667085] dark:text-slate-400 mt-0.5">
-                          Control availability, language defaults, reasoning mode, and caching. API keys are managed strictly via server environment variables.
-                        </p>
-                      </div>
-                      {aiSettingsBusy && <span className="text-[11px] font-semibold text-[#1746A2] dark:text-blue-400">Saving...</span>}
-                    </div>
-                    <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                      {[
-                        { key: 'ai_assistant_enabled', label: 'AI Assistant Enabled', desc: 'Master customer widget toggle' },
-                        { key: 'ai_text_enabled', label: 'Text Chat Enabled', desc: 'Allow live text & SSE streaming' },
-                        { key: 'ai_voice_enabled', label: 'Voice Input & TTS', desc: 'Mic transcribe & spoken replies' },
-                        { key: 'ai_cache_enabled', label: 'Response Caching', desc: 'Cache repeated FAQ lookups' },
-                      ].map((item) => {
-                        const checked = Boolean(aiOverview.settings?.[item.key as keyof typeof aiOverview.settings]);
-                        return (
-                          <button
-                            key={item.key}
-                            type="button"
-                            disabled={aiSettingsBusy}
-                            onClick={() => updateAiGovernance({ [item.key]: !checked })}
-                            className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                              checked
-                                ? 'border-[#1746A2]/40 bg-blue-50/50 dark:bg-blue-950/30 dark:border-blue-500/40'
-                                : 'border-[#E4E7EC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800/60'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-[#101828] dark:text-white">{item.label}</span>
-                              <span className={`px-2 py-0.5 rounded font-bold text-[10px] ${checked ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'}`}>
-                                {checked ? 'ON' : 'OFF'}
-                              </span>
-                            </div>
-                            <p className="text-[11px] text-[#667085] dark:text-slate-400 mt-1">{item.desc}</p>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div className="grid sm:grid-cols-3 gap-3 pt-1">
-                      <label className="space-y-1 block">
-                        <span className="text-[11px] font-semibold text-[#475467] dark:text-slate-300">Reasoning Mode</span>
-                        <select
-                          disabled={aiSettingsBusy}
-                          value={aiOverview.settings.ai_reasoning_mode || 'advanced'}
-                          onChange={(e) => updateAiGovernance({ ai_reasoning_mode: e.target.value })}
-                          className="w-full h-9 px-3 rounded-xl border border-[#E4E7EC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-xs font-medium"
-                        >
-                          <option value="advanced">Advanced (12-Step Grounded)</option>
-                          <option value="balanced">Balanced</option>
-                          <option value="fast">Fast (Deterministic First)</option>
-                        </select>
-                      </label>
-                      <label className="space-y-1 block">
-                        <span className="text-[11px] font-semibold text-[#475467] dark:text-slate-300">Default Language</span>
-                        <select
-                          disabled={aiSettingsBusy}
-                          value={aiOverview.settings.ai_default_language || 'en'}
-                          onChange={(e) => updateAiGovernance({ ai_default_language: e.target.value })}
-                          className="w-full h-9 px-3 rounded-xl border border-[#E4E7EC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-xs font-medium"
-                        >
-                          <option value="en">English (en)</option>
-                          <option value="bn">বাংলা (bn)</option>
-                        </select>
-                      </label>
-                      <button
-                        type="button"
-                        disabled={aiSettingsBusy}
-                        onClick={() => updateAiGovernance({ ai_voice_auto_read_default: !aiOverview.settings?.ai_voice_auto_read_default })}
-                        className="mt-5 h-9 px-3 rounded-xl border border-[#E4E7EC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-xs font-semibold flex items-center justify-between cursor-pointer"
-                      >
-                        <span>Auto-Read Voice Replies</span>
-                        <span className={aiOverview.settings.ai_voice_auto_read_default ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#667085]'}>
-                          {aiOverview.settings.ai_voice_auto_read_default ? 'ON' : 'OFF'}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Live Usage, Cost & Quality Telemetry */}
-                {aiAnalytics && (
-                  <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-5 space-y-4 text-xs">
-                    <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">
-                      Usage, Cost &amp; Quality Telemetry
-                    </h3>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                      <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-800/70 border border-[#E4E7EC] dark:border-slate-700">
-                        <p className="text-[11px] text-[#667085] dark:text-slate-400">Requests</p>
-                        <p className="font-display font-bold text-base text-[#101828] dark:text-white tabular-nums mt-0.5">{aiAnalytics.totalRequests.toLocaleString()}</p>
-                      </div>
-                      <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-800/70 border border-[#E4E7EC] dark:border-slate-700">
-                        <p className="text-[11px] text-[#667085] dark:text-slate-400">Avg Latency</p>
-                        <p className="font-display font-bold text-base text-[#101828] dark:text-white tabular-nums mt-0.5">{aiAnalytics.avgLatencyMs} ms</p>
-                      </div>
-                      <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-800/70 border border-[#E4E7EC] dark:border-slate-700">
-                        <p className="text-[11px] text-[#667085] dark:text-slate-400">Est. Cost (USD)</p>
-                        <p className="font-display font-bold text-base text-[#1746A2] dark:text-blue-400 tabular-nums mt-0.5">${aiAnalytics.estimatedCostUsd.toFixed(4)}</p>
-                      </div>
-                      <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-800/70 border border-[#E4E7EC] dark:border-slate-700">
-                        <p className="text-[11px] text-[#667085] dark:text-slate-400">Tokens Used</p>
-                        <p className="font-display font-bold text-base text-[#101828] dark:text-white tabular-nums mt-0.5">{aiAnalytics.totalTokens.toLocaleString()}</p>
-                      </div>
-                      <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-800/70 border border-[#E4E7EC] dark:border-slate-700">
-                        <p className="text-[11px] text-[#667085] dark:text-slate-400">Satisfaction</p>
-                        <p className="font-display font-bold text-base text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
-                          {aiAnalytics.satisfactionRate !== null ? `${aiAnalytics.satisfactionRate}%` : '—'}
-                        </p>
-                      </div>
-                      <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-800/70 border border-[#E4E7EC] dark:border-slate-700">
-                        <p className="text-[11px] text-[#667085] dark:text-slate-400">Cache Hit / Ticket</p>
-                        <p className="font-display font-bold text-base text-[#101828] dark:text-white tabular-nums mt-0.5">
-                          {aiAnalytics.cacheHitRate}% · {aiAnalytics.ratedTickets > 0 ? `${aiAnalytics.avgTicketRating}★` : '—'}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Recent Conversations & Human Handover Controls */}
-                <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-5 space-y-3 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">
-                      Recent Conversations &amp; Human Handover ({aiOverview?.conversations?.length || 0})
-                    </h3>
-                    <span className="text-[11px] text-[#667085] dark:text-slate-400">
-                      Pause AI during live support agent takeover
-                    </span>
-                  </div>
-                  {(!aiOverview?.conversations || aiOverview.conversations.length === 0) ? (
-                    <p className="text-[#667085] dark:text-slate-400">No AI customer conversations logged yet.</p>
-                  ) : (
-                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                      {aiOverview.conversations.slice(0, 12).map((conv) => {
-                        const paused = Boolean(conv.ai_paused);
-                        return (
-                          <div
-                            key={conv.id}
-                            className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-800/70 border border-[#E4E7EC] dark:border-slate-700 flex flex-wrap items-center justify-between gap-3"
-                          >
-                            <div className="min-w-0">
-                              <p className="font-semibold text-[#101828] dark:text-white">
-                                #{conv.id} · {conv.customer_name || 'Guest Customer'}
-                                <span className="ml-2 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-700 text-[#475467] dark:text-slate-300">
-                                  {conv.language}
-                                </span>
-                                {conv.urgency && conv.urgency !== 'normal' && (
-                                  <span className="ml-1.5 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300">
-                                    {conv.urgency}
-                                  </span>
-                                )}
-                              </p>
-                              <p className="text-[11px] text-[#667085] dark:text-slate-400 mt-0.5">
-                                {conv.message_count} messages
-                                {conv.issue_category ? ` · ${conv.issue_category}` : ''}
-                                {conv.escalated_ticket_id ? ` · Ticket #${conv.escalated_ticket_id}` : ''}
-                              </p>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await apiFetch(`/admin/ai/conversations/${conv.id}/pause`, {
-                                    method: 'PATCH',
-                                    body: JSON.stringify({ aiPaused: !paused }),
-                                  });
-                                  notify(paused ? `AI resumed for conversation #${conv.id}.` : `AI paused for human handover on #${conv.id}.`);
-                                  await loadAiOverview(true);
-                                } catch (err) {
-                                  notify(err instanceof Error ? err.message : 'Unable to toggle AI pause state.');
-                                }
-                              }}
-                              className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition ${
-                                paused
-                                  ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                                  : 'bg-[#1746A2] text-white hover:bg-[#143a85]'
-                              }`}
-                            >
-                              {paused ? 'Resume AI' : 'Pause AI (Handover)'}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* AI Order Requests Approval Queue */}
-                <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-5 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">
-                      AI Order Requests Queue ({aiOverview?.orderRequests.length || 0})
-                    </h3>
-                    <span className="text-xs font-semibold text-orange-600 tabular-nums">
-                      Pending Approval: {(aiOverview?.orderRequests || []).filter((r) => r.status === 'pending_admin_approval').length}
-                    </span>
-                  </div>
-                  {(!aiOverview || aiOverview.orderRequests.length === 0) ? (
-                    <p className="text-xs text-[#667085] dark:text-slate-400">
-                      No AI chat order drafts submitted yet. Customers can submit draft orders directly inside NEXORA AI PRO chat.
-                    </p>
-                  ) : (
-                    <div className="space-y-3">
-                      {aiOverview.orderRequests.map((reqItem) => {
-                        const isPending = reqItem.status === 'pending_admin_approval';
-                        return (
-                          <div key={reqItem.id} className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-slate-800/70 border border-[#E4E7EC] dark:border-slate-700 space-y-3 text-xs">
-                            <div className="flex flex-wrap items-start justify-between gap-3">
-                              <div>
-                                <p className="font-bold text-[#0B1F3A] dark:text-white">
-                                  Draft #{reqItem.id} · {reqItem.product_name} ({reqItem.variant_label}) × {reqItem.quantity}
-                                </p>
-                                <p className="text-[#475467] dark:text-slate-300 mt-0.5">
-                                  {reqItem.customer_name} · <span className="font-mono">{reqItem.customer_phone}</span> · {reqItem.full_address}, {reqItem.district}, {reqItem.division}
-                                </p>
-                                <p className="text-[#667085] dark:text-slate-400 mt-0.5 uppercase">
-                                  Method: <strong>{reqItem.payment_method}</strong>
-                                  {reqItem.bkash_tx_id ? ` · TrxID: ${reqItem.bkash_tx_id}` : ''}
-                                </p>
-                              </div>
-                              <div className="text-right">
-                                <p className="font-display font-bold text-base text-[#1746A2] dark:text-blue-400 tabular-nums">
-                                  {formatBDT(reqItem.total_amount)}
-                                </p>
-                                <span
-                                  className={`inline-flex px-2 py-0.5 rounded font-bold uppercase text-[10px] mt-1 ${
-                                    reqItem.status === 'converted'
-                                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                      : reqItem.status === 'rejected'
-                                        ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                                        : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                                  }`}
-                                >
-                                  {reqItem.status.replace(/_/g, ' ')}
-                                </span>
-                                {reqItem.converted_order_number && (
-                                  <p className="font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
-                                    Order: {reqItem.converted_order_number}
-                                  </p>
-                                )}
-                              </div>
-                            </div>
-                            {isPending && (
-                              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E4E7EC] dark:border-slate-700">
-                                <input
-                                  value={aiDecisionNotes[reqItem.id] || ''}
-                                  onChange={(e) => setAiDecisionNotes((prev) => ({ ...prev, [reqItem.id]: e.target.value }))}
-                                  placeholder="Optional admin approval / rejection note..."
-                                  className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-900"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={aiDecisionBusyId === reqItem.id}
-                                  onClick={async () => {
-                                    setAiDecisionBusyId(reqItem.id);
-                                    try {
-                                      const res = await apiFetch<{ orderNumber?: string }>(`/admin/ai/order-requests/${reqItem.id}/decision`, {
-                                        method: 'POST',
-                                        body: JSON.stringify({ action: 'approve', adminNote: aiDecisionNotes[reqItem.id] || '' }),
-                                      });
-                                      notify(`Approved and converted to Order ${res.orderNumber}.`);
-                                      await Promise.all([loadAiOverview(true), loadAdmin(true)]);
-                                      onRefreshBootstrap();
-                                    } catch (err) {
-                                      notify(err instanceof Error ? err.message : 'Unable to approve AI order.');
-                                    } finally {
-                                      setAiDecisionBusyId(null);
-                                    }
-                                  }}
-                                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold cursor-pointer disabled:opacity-50"
-                                >
-                                  Approve &amp; Convert to Order
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={aiDecisionBusyId === reqItem.id}
-                                  onClick={async () => {
-                                    setAiDecisionBusyId(reqItem.id);
-                                    try {
-                                      await apiFetch(`/admin/ai/order-requests/${reqItem.id}/decision`, {
-                                        method: 'POST',
-                                        body: JSON.stringify({ action: 'reject', adminNote: aiDecisionNotes[reqItem.id] || '' }),
-                                      });
-                                      notify(`AI order draft #${reqItem.id} rejected.`);
-                                      await Promise.all([loadAiOverview(true), loadAdmin(true)]);
-                                    } catch (err) {
-                                      notify(err instanceof Error ? err.message : 'Unable to reject AI order.');
-                                    } finally {
-                                      setAiDecisionBusyId(null);
-                                    }
-                                  }}
-                                  className="px-3 py-1.5 rounded-lg border border-rose-300 text-rose-600 font-semibold cursor-pointer"
-                                >
-                                  Reject
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* 13 Admin AI Operations & Analytics Modules + Knowledge Base */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                  <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-5 space-y-4 text-xs">
-                    <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white flex items-center gap-2">
-                      <Sparkles className="w-4 h-4 text-[#1746A2] dark:text-blue-400" />
-                      <span>13 Admin AI Intelligence Modules</span>
-                    </h3>
-                    <div className="space-y-3">
-                      <div>
-                        <label className="block font-semibold mb-1">Select AI Module</label>
-                        <select
-                          value={aiSelectedModule}
-                          onChange={(e) => setAiSelectedModule(e.target.value)}
-                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800"
-                        >
-                          {(aiOverview?.modules || []).map((m) => {
-                            const modId = typeof m === 'string' ? m : m.id;
-                            const modLabel =
-                              typeof m === 'string'
-                                ? m.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-                                : `${m.title} — ${m.description}`;
-                            return (
-                              <option key={modId} value={modId}>
-                                {modLabel}
-                              </option>
-                            );
-                          })}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block font-semibold mb-1">Optional Focus / Prompt</label>
-                        <textarea
-                          rows={2}
-                          value={aiCustomPrompt}
-                          onChange={(e) => setAiCustomPrompt(e.target.value)}
-                          placeholder="e.g. Highlight Dhaka COD delays, top bKash conversions, or low-stock SKUs..."
-                          className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800"
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        disabled={aiModuleBusy}
-                        onClick={async () => {
-                          setAiModuleBusy(true);
-                          try {
-                            const res = await apiFetch<{ moduleName?: string; title?: string; summary?: string; output?: string; analysis?: string; modelUsed?: string }>('/admin/ai/run-module', {
-                              method: 'POST',
-                              body: JSON.stringify({ moduleName: aiSelectedModule, customPrompt: aiCustomPrompt }),
-                            });
-                            setAiModuleOutput({
-                              moduleName: res.title || res.moduleName || aiSelectedModule,
-                              output: res.summary || res.output || res.analysis || JSON.stringify(res, null, 2),
-                              modelUsed: res.modelUsed,
-                            });
-                            await loadAiOverview(true);
-                          } catch (err) {
-                            notify(err instanceof Error ? err.message : 'Unable to execute AI module.');
-                          } finally {
-                            setAiModuleBusy(false);
-                          }
-                        }}
-                        className="px-4 py-2 rounded-xl bg-[#1746A2] text-white font-semibold cursor-pointer disabled:opacity-50"
-                      >
-                        {aiModuleBusy ? 'Running AI Module...' : 'Run AI Analysis'}
-                      </button>
-                      {aiModuleOutput && (
-                        <div className="p-4 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 space-y-2">
-                          <div className="flex items-center justify-between font-bold text-[#0B1F3A] dark:text-white">
-                            <span>{aiModuleOutput.moduleName}</span>
-                            {aiModuleOutput.modelUsed && <span className="text-[10px] font-mono text-[#667085]">{aiModuleOutput.modelUsed}</span>}
-                          </div>
-                          <div className="whitespace-pre-wrap leading-relaxed text-[#344054] dark:text-slate-200">{aiModuleOutput.output}</div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Bilingual Knowledge Base CRUD */}
-                  <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-5 space-y-4 text-xs">
-                    <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white flex items-center gap-2">
-                      <BookOpen className="w-4 h-4 text-[#1746A2] dark:text-blue-400" />
-                      <span>Bilingual AI Knowledge Base (EN / বাংলা)</span>
-                    </h3>
-                    <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        try {
-                          await apiFetch('/admin/ai/knowledge-base', {
-                            method: 'POST',
-                            body: JSON.stringify({
-                              category: kbCategory,
-                              language: kbLang,
-                              title: kbTitle,
-                              keywords: kbKeywords,
-                              content: kbContent,
-                            }),
-                          });
-                          setKbTitle('');
-                          setKbKeywords('');
-                          setKbContent('');
-                          notify('AI Knowledge Base article added.');
-                          await loadAiOverview(true);
-                        } catch (err) {
-                          notify(err instanceof Error ? err.message : 'Unable to save knowledge article.');
-                        }
-                      }}
-                      className="space-y-2.5"
-                    >
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        <input value={kbCategory} onChange={(e) => setKbCategory(e.target.value)} placeholder="Category" className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800" />
-                        <select value={kbLang} onChange={(e) => setKbLang(e.target.value as 'en' | 'bn')} className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800">
-                          <option value="en">English (en)</option>
-                          <option value="bn">বাংলা (bn)</option>
-                        </select>
-                        <input value={kbKeywords} onChange={(e) => setKbKeywords(e.target.value)} placeholder="Keywords (comma sep)" className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800" />
-                      </div>
-                      <input required value={kbTitle} onChange={(e) => setKbTitle(e.target.value)} placeholder="Article title *" className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800" />
-                      <textarea required rows={2} value={kbContent} onChange={(e) => setKbContent(e.target.value)} placeholder="Policy / answer content *" className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800" />
-                      <button type="submit" className="px-4 py-2 rounded-lg bg-[#0B1F3A] text-white font-semibold cursor-pointer">
-                        + Add Knowledge Article
-                      </button>
-                    </form>
-
-                    <div className="divide-y divide-[#E4E7EC] dark:divide-slate-800 max-h-64 overflow-y-auto">
-                      {(aiOverview?.knowledgeBase || []).map((art) => (
-                        <div key={art.id} className="py-2.5 flex items-start justify-between gap-2">
-                          <div>
-                            <p className="font-bold text-[#0B1F3A] dark:text-white">
-                              [{art.language.toUpperCase()} · {art.category}] {art.title}
-                            </p>
-                            <p className="text-[#667085] dark:text-slate-400 mt-0.5 line-clamp-2">{art.content}</p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                await apiFetch(`/admin/ai/knowledge-base/${art.id}`, { method: 'DELETE' });
-                                notify('Article deleted.');
-                                await loadAiOverview(true);
-                              } catch (err) {
-                                notify(err instanceof Error ? err.message : 'Unable to delete article.');
-                              }
-                            }}
-                            className="text-rose-600 hover:underline shrink-0 cursor-pointer"
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <Suspense fallback={<div className="p-6 text-xs text-[#475467] dark:text-slate-400">Loading NEXORA AI Support Control Center...</div>}>
+                <AdminAiControlCenter
+                  aiOverview={aiOverview}
+                  aiAnalytics={aiAnalytics}
+                  aiLoading={aiLoading}
+                  aiSettingsBusy={aiSettingsBusy}
+                  supportTickets={data.supportTickets || []}
+                  onLoadOverview={loadAiOverview}
+                  onUpdateSettings={updateAiGovernance}
+                  onReloadAdmin={loadAdmin}
+                  onRefreshBootstrap={onRefreshBootstrap}
+                  onNotify={notify}
+                />
+              </Suspense>
             )}
 
             {/* 18. WEBSITE SETTINGS & CONTROL CENTER */}

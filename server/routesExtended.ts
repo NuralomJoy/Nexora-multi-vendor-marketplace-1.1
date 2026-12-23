@@ -138,7 +138,7 @@ export function registerExtendedMarketplaceRoutes(router: express.Router, deps: 
        FROM products p
        JOIN categories c ON c.id = p.category_id
        JOIN stores s ON s.id = p.store_id
-       WHERE p.status = 'approved' AND c.is_visible = 1 AND s.status = 'active' AND p.stock_qty > 0
+       WHERE p.status IN ('approved', 'published') AND c.is_visible = 1 AND s.status = 'active' AND p.stock_qty > 0
        ORDER BY p.is_best_seller DESC, p.rating_avg DESC, p.id DESC
        LIMIT 80`
     )) as Array<Record<string, unknown>>;

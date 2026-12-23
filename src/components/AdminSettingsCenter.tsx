@@ -230,6 +230,7 @@ const SECTION_KEYS: Record<SettingsSectionId, Array<keyof SiteSettings>> = {
     'seller_terms',
   ],
   products_orders: [
+    'seller_product_upload_enabled',
     'product_require_admin_approval',
     'product_max_images',
     'product_low_stock_threshold',
@@ -1908,7 +1909,16 @@ export function AdminSettingsCenter({
           {/* 7. PRODUCTS, ORDERS & INVOICE */}
           {activeSection === 'products_orders' && (
             <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 sm:p-6 space-y-5 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.seller_product_upload_enabled !== false}
+                    onChange={(e) => setField('seller_product_upload_enabled', e.target.checked)}
+                    className="accent-[#1746A2]"
+                  />
+                  <span>Allow Authorized Sellers to Upload Products</span>
+                </label>
                 <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E4E7EC] font-semibold cursor-pointer">
                   <input
                     type="checkbox"

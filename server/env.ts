@@ -161,7 +161,13 @@ export function getAppConfig() {
     allowSqliteInProd: allowSqliteInProduction(),
     sessionSecret,
     storageProvider,
-    adminPasscode: String(process.env.ADMIN_PASSCODE || '').trim(),
+    adminPasscode: (() => {
+      let val = normalizeEnvValue(process.env.ADMIN_PASSCODE);
+      if (/^ADMIN_PASSCODE\s*=/i.test(val)) {
+        val = normalizeEnvValue(val.replace(/^ADMIN_PASSCODE\s*=/i, ''));
+      }
+      return val;
+    })(),
     geminiApiKey: String(process.env.GEMINI_API_KEY || '').trim(),
   };
 }

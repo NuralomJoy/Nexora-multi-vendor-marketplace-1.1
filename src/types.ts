@@ -103,6 +103,8 @@ export interface Store {
   financials?: SellerFinancials;
 }
 
+export type ProductStatus = 'draft' | 'pending' | 'pending_review' | 'approved' | 'rejected' | 'published' | 'archived';
+
 export interface Product {
   id: number;
   seller_id: number;
@@ -129,9 +131,22 @@ export interface Product {
   image_url: string;
   gallery_json: string;
   variants_json: string;
-  status: 'approved' | 'pending' | 'rejected';
+  status: ProductStatus;
   verification_status: 'verified_reference' | 'awaiting_verification';
   source_reference: string;
+  rejection_reason?: string;
+  reviewed_by?: string;
+  reviewed_at?: string;
+  published_at?: string;
+  archived_at?: string;
+  seo_title?: string;
+  seo_description?: string;
+  fb_caption_en?: string;
+  fb_caption_bn?: string;
+  fb_posted_at?: string;
+  fb_post_url?: string;
+  fb_page_name?: string;
+  fb_post_count?: number;
   is_featured: number;
   is_flash_sale: number;
   is_trending: number;
@@ -523,6 +538,7 @@ export interface SiteSettings {
   support_email?: string;
   whatsapp_number?: string;
   facebook_page?: string;
+  facebook_page_url?: string;
   messenger_link?: string;
   telegram_link?: string;
   instagram_link?: string;
@@ -551,6 +567,7 @@ export interface SiteSettings {
   seller_terms?: string;
 
   // Product & Order Rules
+  seller_product_upload_enabled?: boolean;
   product_require_admin_approval?: boolean;
   product_max_images?: number;
   product_low_stock_threshold?: number;
@@ -592,6 +609,20 @@ export interface SiteSettings {
   loyalty_point_value_bdt?: number;
   loyalty_max_redeem_percent?: number;
   referral_bonus_points?: number;
+
+  // AI Assistant & Support Center
+  ai_assistant_enabled?: boolean;
+  ai_text_enabled?: boolean;
+  ai_voice_enabled?: boolean;
+  ai_cache_enabled?: boolean;
+  ai_default_language?: 'en' | 'bn';
+  ai_allowed_languages?: string[];
+  ai_reasoning_mode?: string;
+  ai_voice_auto_read_default?: boolean;
+  ai_welcome_message_en?: string;
+  ai_welcome_message_bn?: string;
+  ai_response_tone?: 'friendly' | 'concise' | 'detailed';
+  ai_auto_escalate_disputes?: boolean;
 }
 
 export interface CustomerNotification {
@@ -731,6 +762,17 @@ export interface AiOrderDraft {
   order_number?: string;
 }
 
+export interface AiPaymentGuideItem {
+  code: string;
+  display_name: string;
+  payment_type?: string;
+  account_type?: string;
+  merchant_account?: string;
+  instructions?: string;
+  bank_details?: string;
+  verification_rules?: string;
+}
+
 export interface AiChatMessage {
   id: number;
   conversation_id: number;
@@ -739,22 +781,74 @@ export interface AiChatMessage {
   intent?: string;
   model_used?: string;
   cards?: AiChatProductCard[];
+  alternatives?: AiChatProductCard[];
   comparison?: AiChatProductCard[];
+  payment_guide?: AiPaymentGuideItem[];
+  quickReplies?: string[];
+  suggestEscalation?: boolean;
+  escalationReason?: string;
+  langStyle?: 'en' | 'bn' | 'banglish';
+  confidence?: 'high' | 'medium' | 'low';
   order_tracking?: {
+    order_id?: number;
     order_number: string;
     order_status: string;
     payment_status: string;
     payment_method: string;
+    payment_rejection_reason?: string;
     total_amount: number;
     courier_name?: string;
     tracking_number?: string;
     shipment_status?: string;
     delivery_charge?: number;
     estimated_days?: string;
+    can_cancel?: boolean;
+    can_return?: boolean;
+    can_resubmit_payment?: boolean;
   };
   order_draft?: AiOrderDraft;
   feedback?: 'up' | 'down' | null;
   created_at: string;
+}
+
+export interface SupportAgent {
+  id: number;
+  display_name: string;
+  email: string;
+  specialty: string;
+  availability_status: 'online' | 'busy' | 'offline';
+  is_active: number;
+  max_concurrent_chats: number;
+  active_tickets?: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface AiConversationSummary {
+  id: number;
+  title?: string;
+  customer_name?: string;
+  customer_email?: string;
+  language: string;
+  detected_lang_style?: string;
+  issue_category?: string;
+  urgency?: string;
+  ai_paused?: number;
+  unanswered_flag?: number;
+  escalation_priority?: string;
+  escalation_reason?: string;
+  escalated_ticket_id: number | null;
+  status?: string;
+  message_count: number;
+  last_message?: string;
+  updated_at?: string;
+  created_at: string;
+}
+
+export interface AiPreferences {
+  personalizationConsent: boolean;
+  preferredLanguage: 'auto' | 'en' | 'bn' | 'banglish';
+  recentlyViewedIds: number[];
 }
 
 export interface AiOrderRequestRecord {
@@ -935,6 +1029,154 @@ export interface BootstrapData {
   homeProducts?: Product[];
 }
 
+export interface FacebookConnectionSummary {
+  id: number;
+  page_id: string;
+  page_name: string;
+  page_category: string;
+  page_picture_url: string;
+  page_link: string;
+  status: 'connected' | 'token_expired' | 'revoked' | 'disconnected';
+  auto_sync_enabled: boolean;
+  webhook_subscribed: boolean;
+  token_configured: boolean;
+  default_store_id: number | null;
+  last_checked_at: string;
+  last_synced_at: string;
+  last_error: string;
+  updated_at: string;
+}
+
+export interface FacebookSyncItem {
+  id: number;
+  connection_id: number | null;
+  fb_page_id: string;
+  fb_post_id: string;
+  fb_post_url: string;
+  post_message: string;
+  post_images: string[];
+  post_created_time: string;
+  extracted_name: string;
+  extracted_description: string;
+  extracted_price_bdt: number | null;
+  extracted_category_id: number | null;
+  extracted_category_name: string;
+  extracted_brand: string;
+  extracted_stock_qty: number | null;
+  ai_confidence: 'high' | 'medium' | 'low';
+  ai_model_used: string;
+  missing_fields: string[];
+  status: 'pending' | 'approved' | 'rejected' | 'failed';
+  rejection_reason: string;
+  last_error: string;
+  retry_count: number;
+  published_product_id: number | null;
+  published_product_slug?: string;
+  reviewed_by: string;
+  reviewed_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FacebookSyncLog {
+  id: number;
+  connection_id: number | null;
+  trigger_source: string;
+  fb_post_id: string;
+  status: 'success' | 'partial' | 'failed' | 'skipped';
+  items_detected: number;
+  items_created: number;
+  items_skipped: number;
+  items_failed: number;
+  error_message: string;
+  raw_summary: string;
+  created_at: string;
+}
+
+export interface FacebookSyncOverview {
+  connection: FacebookConnectionSummary | null;
+  counts: {
+    pending: number;
+    approved: number;
+    rejected: number;
+    failed: number;
+    total: number;
+  };
+  webhookConfig: {
+    callbackPath: string;
+    verifyTokenConfigured: boolean;
+    appSecretConfigured: boolean;
+    geminiConfigured: boolean;
+  };
+  items: FacebookSyncItem[];
+  logs: FacebookSyncLog[];
+}
+
+export interface FacebookManualPost {
+  id: number;
+  product_id: number;
+  product_name?: string;
+  product_slug?: string;
+  product_image_url?: string;
+  product_selling_price?: number;
+  language: 'en' | 'bn' | 'both';
+  caption_text: string;
+  product_url?: string;
+  fb_post_url: string;
+  note: string;
+  posted_by: string;
+  created_at: string;
+}
+
+export interface FacebookPublisherProductItem {
+  id: number;
+  name: string;
+  slug: string;
+  brand: string;
+  description: string;
+  category_name: string;
+  store_name: string;
+  selling_price: number;
+  reference_price: number;
+  discount_percent: number;
+  stock_qty: number;
+  condition?: 'new' | 'refurbished';
+  free_delivery?: number;
+  image_url: string;
+  gallery_json?: string;
+  status: ProductStatus;
+  fb_caption_en: string;
+  fb_caption_bn: string;
+  fb_posted_at: string;
+  fb_post_url: string;
+  fb_post_count: number;
+  product_url: string;
+}
+
+export interface FacebookPublisherOverview {
+  facebookPageUrl: string;
+  canonicalBaseUrl: string;
+  stats: {
+    liveReadyCount: number;
+    postedLiveCount: number;
+    unpostedLiveCount: number;
+    totalPostsLogged: number;
+  };
+  products: FacebookPublisherProductItem[];
+  history: FacebookManualPost[];
+}
+
+export interface ProductAssistantOutput {
+  description: string;
+  seoTitle: string;
+  seoDescription: string;
+  captionEn: string;
+  captionBn: string;
+  suggestedCategoryName: string;
+  modelUsed: string;
+  usedFallback: boolean;
+}
+
 export type AppView =
   | { name: 'home' }
   | { name: 'catalog'; category?: string; brand?: string; query?: string; flag?: string; store?: string }
@@ -951,3 +1193,4 @@ export type AppView =
   | { name: 'compare' }
   | { name: 'auth'; mode: AuthModalMode | 'forgot' }
   | { name: 'notfound' };
+
