@@ -59,6 +59,7 @@ export function writeCachedBootstrap(data: unknown): void {
     const d = data as Record<string, unknown>;
     const sanitized = {
       categories: Array.isArray(d.categories) ? d.categories : [],
+      popularCategories: Array.isArray(d.popularCategories) ? d.popularCategories : undefined,
       banners: Array.isArray(d.banners) ? d.banners : [],
       stores: Array.isArray(d.stores) ? d.stores : [],
       deliveryZones: Array.isArray(d.deliveryZones) ? d.deliveryZones : [],

@@ -1408,6 +1408,7 @@ export default function App() {
         {view.name === 'home' ? (
           <HomeView
             categories={bootstrap.categories}
+            popularCategories={bootstrap.popularCategories}
             banners={bootstrap.banners}
             campaigns={bootstrap.campaigns}
             stores={bootstrap.stores}

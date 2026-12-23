@@ -426,11 +426,19 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
   const [newCatName, setNewCatName] = useState('');
   const [newCatDesc, setNewCatDesc] = useState('');
   const [newCatParentId, setNewCatParentId] = useState('');
+  const [newCatIconName, setNewCatIconName] = useState('Package');
+  const [newCatImageUrl, setNewCatImageUrl] = useState('');
   const [editingCatId, setEditingCatId] = useState<number | null>(null);
   const [editCatName, setEditCatName] = useState('');
   const [editCatDesc, setEditCatDesc] = useState('');
   const [editCatParentId, setEditCatParentId] = useState('');
   const [editCatSortOrder, setEditCatSortOrder] = useState('0');
+  const [editCatIconName, setEditCatIconName] = useState('Package');
+  const [editCatImageUrl, setEditCatImageUrl] = useState('');
+  const [popularCatsEnabled, setPopularCatsEnabled] = useState(true);
+  const [popularCatsAutoRank, setPopularCatsAutoRank] = useState(true);
+  const [popularCatsBusy, setPopularCatsBusy] = useState(false);
+  const [catImgUploading, setCatImgUploading] = useState(false);
 
   // New Coupon
   const [cpCode, setCpCode] = useState('');
@@ -695,6 +703,8 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
         setBkashNum(String(res.settings.bkash_merchant_number || ''));
         setDealSlug(String(res.settings.hero_deal_product_slug || ''));
         setSectionsConfig(res.settings.homepage_sections || []);
+        setPopularCatsEnabled(res.settings.popular_categories_enabled !== false);
+        setPopularCatsAutoRank(res.settings.popular_categories_auto_rank !== false);
         setCommissionRateInput(String(Math.round(Number(res.settings.platform_commission_rate ?? 0.1) * 100)));
         if (res.categories[0]) setNewProdCatId(res.categories[0].id);
       }
@@ -3834,8 +3844,155 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
             )}
 
             {/* 3. CATEGORIES */}
-            {tab === 'categories' && (
+            {tab === 'categories' && (() => {
+              const CAT_ICON_OPTIONS = [
+                'Cpu', 'Smartphone', 'Headphones', 'Laptop', 'Mouse', 'Shirt', 'Sparkles', 'Smile', 'Watch',
+                'Footprints', 'Briefcase', 'Heart', 'Droplets', 'Wind', 'Activity', 'Home', 'Armchair',
+                'Utensils', 'Fan', 'Lamp', 'ShoppingBasket', 'Baby', 'Gamepad2', 'BookOpen', 'Dumbbell',
+                'Compass', 'Car', 'Gem', 'PawPrint', 'Joystick', 'Camera', 'Printer', 'Scissors', 'Crown',
+                'Moon', 'Package',
+              ];
+              const handleCategoryImageUpload = async (file: File, target: 'new' | 'edit') => {
+                if (!file.type.startsWith('image/')) {
+                  notify('Please choose an image file (PNG, JPG, WebP, or AVIF).');
+                  return;
+                }
+                if (file.size > 2 * 1024 * 1024) {
+                  notify('Category image must be 2 MB or smaller.');
+                  return;
+                }
+                setCatImgUploading(true);
+                try {
+                  const dataUrl = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result || ''));
+                    reader.onerror = () => reject(new Error('Failed to read image file.'));
+                    reader.readAsDataURL(file);
+                  });
+                  const uploaded = await apiFetch<{ url: string }>('/admin/upload-asset', {
+                    method: 'POST',
+                    body: JSON.stringify({ filename: file.name, dataUrl }),
+                  });
+                  if (target === 'new') setNewCatImageUrl(uploaded.url);
+                  else setEditCatImageUrl(uploaded.url);
+                  notify('Category image uploaded.');
+                } catch (err) {
+                  notify(err instanceof Error ? err.message : 'Unable to upload category image.');
+                } finally {
+                  setCatImgUploading(false);
+                }
+              };
+              const savePopularCategorySetting = async (patch: { popular_categories_enabled?: boolean; popular_categories_auto_rank?: boolean }) => {
+                setPopularCatsBusy(true);
+                try {
+                  await apiFetch('/admin/settings', {
+                    method: 'PUT',
+                    body: JSON.stringify(patch),
+                  });
+                  notify('Popular Categories setting updated live.');
+                  await loadAdmin(true);
+                  onRefreshBootstrap();
+                } catch (err) {
+                  notify(err instanceof Error ? err.message : 'Unable to save Popular Categories setting.');
+                } finally {
+                  setPopularCatsBusy(false);
+                }
+              };
+              const getActiveCount = (c: Category) => Number(c.active_product_count ?? c.product_count ?? 0);
+              const visibleCats = data.categories.filter((c) => c.is_visible !== 0);
+              const previewRanked = popularCatsEnabled
+                ? (popularCatsAutoRank
+                    ? [...visibleCats]
+                        .filter((c) => getActiveCount(c) > 0)
+                        .sort((a, b) =>
+                          getActiveCount(b) - getActiveCount(a) ||
+                          Number(b.is_featured || 0) - Number(a.is_featured || 0) ||
+                          Number(a.sort_order || 0) - Number(b.sort_order || 0) ||
+                          String(a.name).localeCompare(String(b.name)) ||
+                          a.id - b.id
+                        )
+                        .slice(0, 10)
+                    : (visibleCats.some((c) => c.is_featured === 1) ? visibleCats.filter((c) => c.is_featured === 1) : visibleCats)
+                        .slice()
+                        .sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0) || getActiveCount(b) - getActiveCount(a) || a.id - b.id)
+                        .slice(0, 10))
+                : [];
+              const rankById = new Map<number, number>(previewRanked.map((c, idx) => [c.id, idx + 1]));
+
+              return (
               <div className="space-y-5">
+                {/* Popular Categories Live Control Card */}
+                <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">
+                        Homepage Popular Categories (Top 10 Dynamic Ranking)
+                      </h2>
+                      <p className="text-[11px] text-[#667085] dark:text-slate-400 mt-0.5">
+                        Counts only active, approved &amp; published products from active stores. Updates live on the homepage.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4 text-xs">
+                      <label className="inline-flex items-center gap-2 font-semibold text-[#101828] dark:text-slate-100 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={popularCatsBusy}
+                          checked={popularCatsEnabled}
+                          onChange={(e) => {
+                            const next = e.target.checked;
+                            setPopularCatsEnabled(next);
+                            void savePopularCategorySetting({ popular_categories_enabled: next });
+                          }}
+                          className="accent-[#1746A2]"
+                        />
+                        <span>Enable Section</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2 font-semibold text-[#101828] dark:text-slate-100 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={popularCatsBusy || !popularCatsEnabled}
+                          checked={popularCatsAutoRank}
+                          onChange={(e) => {
+                            const next = e.target.checked;
+                            setPopularCatsAutoRank(next);
+                            void savePopularCategorySetting({ popular_categories_auto_rank: next });
+                          }}
+                          className="accent-[#1746A2]"
+                        />
+                        <span>Automatic Ranking by Product Count</span>
+                      </label>
+                    </div>
+                  </div>
+                  {popularCatsEnabled && (
+                    <div className="border-t border-[#E4E7EC] dark:border-slate-800 pt-3">
+                      <p className="text-[11px] font-semibold text-[#475467] dark:text-slate-300 mb-2">
+                        Current Homepage Top {previewRanked.length} Preview ({popularCatsAutoRank ? 'Auto-Ranked Descending' : 'Manual Sort Order'})
+                      </p>
+                      {previewRanked.length === 0 ? (
+                        <p className="text-[11px] text-[#667085] dark:text-slate-400">
+                          No visible categories have active approved products yet.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
+                          {previewRanked.map((c, idx) => (
+                            <div
+                              key={c.id}
+                              className="px-2.5 py-2 rounded-xl bg-[#F8FAFC] dark:bg-slate-800/70 border border-[#E4E7EC] dark:border-slate-700 text-[11px] flex items-center justify-between gap-2"
+                            >
+                              <span className="truncate font-medium text-[#101828] dark:text-slate-100">
+                                {idx + 1}. {c.name}
+                              </span>
+                              <span className="tabular-nums font-bold text-[#1746A2] dark:text-blue-400 shrink-0">
+                                {getActiveCount(c)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
@@ -3846,11 +4003,15 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                           name: newCatName,
                           description: newCatDesc,
                           parentId: newCatParentId ? Number(newCatParentId) : null,
+                          iconName: newCatIconName || 'Package',
+                          imageUrl: newCatImageUrl.trim(),
                         }),
                       });
                       setNewCatName('');
                       setNewCatDesc('');
                       setNewCatParentId('');
+                      setNewCatIconName('Package');
+                      setNewCatImageUrl('');
                       notify('Category added.');
                       await loadAdmin();
                       onRefreshBootstrap();
@@ -3862,7 +4023,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                 >
                   <div>
                     <label className="block text-xs font-medium mb-1">New Category Name</label>
-                    <input required value={newCatName} onChange={(e) => setNewCatName(e.target.value)} className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs w-52" />
+                    <input required value={newCatName} onChange={(e) => setNewCatName(e.target.value)} className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs w-48" />
                   </div>
                   <div>
                     <label htmlFor="admin-new-cat-parent" className="block text-xs font-medium mb-1">Parent Category</label>
@@ -3870,7 +4031,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                       id="admin-new-cat-parent"
                       value={newCatParentId}
                       onChange={(e) => setNewCatParentId(e.target.value)}
-                      className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs bg-white dark:bg-slate-800 w-44"
+                      className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs bg-white dark:bg-slate-800 w-40"
                     >
                       <option value="">None (Top Level)</option>
                       {data.categories.map((c) => (
@@ -3878,7 +4039,45 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                       ))}
                     </select>
                   </div>
-                  <div className="flex-1 min-w-[200px]">
+                  <div>
+                    <label htmlFor="admin-new-cat-icon" className="block text-xs font-medium mb-1">Icon</label>
+                    <select
+                      id="admin-new-cat-icon"
+                      value={newCatIconName}
+                      onChange={(e) => setNewCatIconName(e.target.value)}
+                      className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs bg-white dark:bg-slate-800 w-36"
+                    >
+                      {CAT_ICON_OPTIONS.map((ic) => (
+                        <option key={ic} value={ic}>{ic}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="min-w-[180px] flex-1">
+                    <label className="block text-xs font-medium mb-1">Image URL (optional)</label>
+                    <div className="flex gap-1.5">
+                      <input
+                        value={newCatImageUrl}
+                        onChange={(e) => setNewCatImageUrl(e.target.value)}
+                        placeholder="https://... or upload"
+                        className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                      />
+                      <label className="px-2.5 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-[11px] font-semibold cursor-pointer shrink-0 flex items-center">
+                        <span>{catImgUploading ? '...' : 'Upload'}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/avif"
+                          className="hidden"
+                          disabled={catImgUploading}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void handleCategoryImageUpload(f, 'new');
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                  <div className="flex-1 min-w-[180px]">
                     <label className="block text-xs font-medium mb-1">Description</label>
                     <input value={newCatDesc} onChange={(e) => setNewCatDesc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs" />
                   </div>
@@ -3899,6 +4098,8 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                             description: editCatDesc,
                             parentId: editCatParentId ? Number(editCatParentId) : null,
                             sortOrder: Number(editCatSortOrder) || 0,
+                            iconName: editCatIconName || 'Package',
+                            imageUrl: editCatImageUrl.trim(),
                           }),
                         });
                         setEditingCatId(null);
@@ -3913,7 +4114,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                   >
                     <div>
                       <label className="block text-xs font-medium mb-1">Edit Name</label>
-                      <input required value={editCatName} onChange={(e) => setEditCatName(e.target.value)} className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs w-48" />
+                      <input required value={editCatName} onChange={(e) => setEditCatName(e.target.value)} className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs w-44" />
                     </div>
                     <div>
                       <label htmlFor="admin-edit-cat-parent" className="block text-xs font-medium mb-1">Parent Category</label>
@@ -3921,7 +4122,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                         id="admin-edit-cat-parent"
                         value={editCatParentId}
                         onChange={(e) => setEditCatParentId(e.target.value)}
-                        className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs bg-white dark:bg-slate-800 w-44"
+                        className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs bg-white dark:bg-slate-800 w-40"
                       >
                         <option value="">None (Top Level)</option>
                         {data.categories
@@ -3932,10 +4133,57 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                       </select>
                     </div>
                     <div>
+                      <label htmlFor="admin-edit-cat-icon" className="block text-xs font-medium mb-1">Icon</label>
+                      <select
+                        id="admin-edit-cat-icon"
+                        value={editCatIconName}
+                        onChange={(e) => setEditCatIconName(e.target.value)}
+                        className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs bg-white dark:bg-slate-800 w-36"
+                      >
+                        {CAT_ICON_OPTIONS.map((ic) => (
+                          <option key={ic} value={ic}>{ic}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
                       <label className="block text-xs font-medium mb-1">Order</label>
                       <input type="number" value={editCatSortOrder} onChange={(e) => setEditCatSortOrder(e.target.value)} className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs w-20 tabular-nums" />
                     </div>
-                    <div className="flex-1 min-w-[180px]">
+                    <div className="min-w-[180px] flex-1">
+                      <label className="block text-xs font-medium mb-1">Image URL (optional)</label>
+                      <div className="flex gap-1.5">
+                        <input
+                          value={editCatImageUrl}
+                          onChange={(e) => setEditCatImageUrl(e.target.value)}
+                          placeholder="https://... or upload"
+                          className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                        />
+                        <label className="px-2.5 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-[11px] font-semibold cursor-pointer shrink-0 flex items-center">
+                          <span>{catImgUploading ? '...' : 'Upload'}</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/avif"
+                            className="hidden"
+                            disabled={catImgUploading}
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) void handleCategoryImageUpload(f, 'edit');
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                        {editCatImageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setEditCatImageUrl('')}
+                            className="px-2 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-[11px] text-rose-600 cursor-pointer shrink-0"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex-1 min-w-[160px]">
                       <label className="block text-xs font-medium mb-1">Description</label>
                       <input value={editCatDesc} onChange={(e) => setEditCatDesc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs" />
                     </div>
@@ -3956,7 +4204,9 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                       <tr>
                         <th className="p-3">Order</th>
                         <th className="p-3">Category</th>
-                        <th className="p-3 text-right">Products</th>
+                        <th className="p-3">Top 10</th>
+                        <th className="p-3 text-right">Active / Total</th>
+                        <th className="p-3">Featured</th>
                         <th className="p-3">Visibility</th>
                         <th className="p-3 text-right">Actions</th>
                       </tr>
@@ -3964,14 +4214,60 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                     <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
                       {data.categories.map((c) => {
                         const parentName = c.parent_id ? data.categories.find((p) => p.id === c.parent_id)?.name : null;
+                        const activeCnt = getActiveCount(c);
+                        const homeRank = rankById.get(c.id);
                         return (
                         <tr key={c.id} className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/40">
                           <td className="p-3 tabular-nums">{c.sort_order}</td>
                           <td className="p-3 font-semibold text-[#101828] dark:text-slate-100">
-                            {c.name}
-                            {parentName && <span className="ml-2 text-[11px] font-normal text-[#667085] dark:text-slate-400">({parentName})</span>}
+                            <div className="flex items-center gap-2.5">
+                              {c.image_url ? (
+                                <img
+                                  src={c.image_url}
+                                  alt={c.name}
+                                  className="w-7 h-7 rounded-lg object-cover border border-[#E4E7EC] dark:border-slate-700 shrink-0"
+                                />
+                              ) : (
+                                <span className="w-7 h-7 rounded-lg bg-[#EAF2FF] dark:bg-blue-950/40 text-[#0755E9] flex items-center justify-center shrink-0 text-[10px] font-bold">
+                                  {(c.icon_name || 'P').slice(0, 2)}
+                                </span>
+                              )}
+                              <div>
+                                <span>{c.name}</span>
+                                {parentName && <span className="ml-2 text-[11px] font-normal text-[#667085] dark:text-slate-400">({parentName})</span>}
+                                <p className="text-[10px] font-normal text-[#667085] dark:text-slate-400">{c.icon_name || 'Package'}</p>
+                              </div>
+                            </div>
                           </td>
-                          <td className="p-3 text-right tabular-nums">{c.product_count}</td>
+                          <td className="p-3 tabular-nums text-[11px] font-semibold text-[#1746A2] dark:text-blue-400">
+                            {homeRank ? `#${homeRank}` : '—'}
+                          </td>
+                          <td className="p-3 text-right tabular-nums">
+                            <span className="font-semibold text-[#101828] dark:text-slate-100">{activeCnt}</span>
+                            {activeCnt !== c.product_count && (
+                              <span className="text-[#667085] dark:text-slate-400"> / {c.product_count}</span>
+                            )}
+                          </td>
+                          <td className="p-3">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await apiFetch(`/admin/categories/${c.id}`, {
+                                    method: 'PUT',
+                                    body: JSON.stringify({ isFeatured: c.is_featured === 0 }),
+                                  });
+                                  await loadAdmin(true);
+                                  onRefreshBootstrap();
+                                } catch (err) {
+                                  notify(err instanceof Error ? err.message : 'Unable to update featured flag.');
+                                }
+                              }}
+                              className={`text-xs font-semibold cursor-pointer ${c.is_featured ? 'text-[#1746A2] dark:text-blue-400' : 'text-[#667085] dark:text-slate-400'}`}
+                            >
+                              {c.is_featured ? 'Featured' : 'Standard'}
+                            </button>
+                          </td>
                           <td className="p-3">
                             <button
                               type="button"
@@ -3981,7 +4277,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                                     method: 'PUT',
                                     body: JSON.stringify({ isVisible: c.is_visible === 0 }),
                                   });
-                                  await loadAdmin();
+                                  await loadAdmin(true);
                                   onRefreshBootstrap();
                                 } catch (err) {
                                   notify(err instanceof Error ? err.message : 'Unable to update visibility.');
@@ -4001,6 +4297,8 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                                 setEditCatDesc(c.description || '');
                                 setEditCatParentId(c.parent_id ? String(c.parent_id) : '');
                                 setEditCatSortOrder(String(c.sort_order ?? 0));
+                                setEditCatIconName(c.icon_name || 'Package');
+                                setEditCatImageUrl(c.image_url || '');
                               }}
                               className="text-[#1746A2] dark:text-blue-400 font-semibold hover:underline cursor-pointer"
                             >
@@ -4029,7 +4327,8 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                   </table>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {/* 4. SELLERS */}
             {tab === 'sellers' && (

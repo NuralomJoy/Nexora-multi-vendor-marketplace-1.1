@@ -443,6 +443,55 @@ function invalidatePublicCache(): void {
   invalidateAiReadCache();
 }
 
+export function computePopularCategories(
+  categories: Array<Record<string, unknown>>,
+  settings: Record<string, unknown>
+): Array<Record<string, unknown>> {
+  if (settings.popular_categories_enabled === false) {
+    return [];
+  }
+  const sections = Array.isArray(settings.homepage_sections) ? (settings.homepage_sections as Array<{ key?: string; enabled?: boolean }>) : [];
+  const secEntry = sections.find((s) => s?.key === 'popular_categories');
+  if (secEntry && secEntry.enabled === false) {
+    return [];
+  }
+
+  const rawLimit = Number(settings.popular_categories_limit ?? 10);
+  const limit = Number.isFinite(rawLimit) ? Math.min(10, Math.max(1, Math.floor(rawLimit))) : 10;
+  const autoRank = settings.popular_categories_auto_rank !== false;
+
+  const visible = categories.filter((c) => Number(c.is_visible ?? 1) === 1);
+
+  if (autoRank) {
+    return visible
+      .filter((c) => Number(c.product_count || 0) > 0)
+      .sort((a, b) => {
+        const countDiff = Number(b.product_count || 0) - Number(a.product_count || 0);
+        if (countDiff !== 0) return countDiff;
+        const featDiff = Number(b.is_featured || 0) - Number(a.is_featured || 0);
+        if (featDiff !== 0) return featDiff;
+        const sortDiff = Number(a.sort_order || 0) - Number(b.sort_order || 0);
+        if (sortDiff !== 0) return sortDiff;
+        const nameDiff = String(a.name || '').localeCompare(String(b.name || ''));
+        if (nameDiff !== 0) return nameDiff;
+        return Number(a.id || 0) - Number(b.id || 0);
+      })
+      .slice(0, limit);
+  }
+
+  const featured = visible.filter((c) => Number(c.is_featured || 0) === 1);
+  const pool = featured.length > 0 ? featured : visible;
+  return pool
+    .sort((a, b) => {
+      const sortDiff = Number(a.sort_order || 0) - Number(b.sort_order || 0);
+      if (sortDiff !== 0) return sortDiff;
+      const countDiff = Number(b.product_count || 0) - Number(a.product_count || 0);
+      if (countDiff !== 0) return countDiff;
+      return Number(a.id || 0) - Number(b.id || 0);
+    })
+    .slice(0, limit);
+}
+
 function setPublicCacheHeaders(res: express.Response, maxAge = 30, swr = 120): void {
   res.removeHeader('Pragma');
   res.removeHeader('Expires');
@@ -1519,13 +1568,13 @@ export function createApiRouter() {
       recentReviews,
       homeProducts,
     ] = await Promise.all([
-      db.all(`SELECT c.*, COUNT(CASE WHEN p.status IN ('approved', 'published') AND s.status = 'active' THEN 1 END) as product_count
+      db.all(`SELECT c.*, COUNT(DISTINCT CASE WHEN p.status IN ('approved', 'published') AND s.status = 'active' THEN p.id END) as product_count
          FROM categories c
          LEFT JOIN products p ON p.category_id = c.id
          LEFT JOIN stores s ON s.id = p.store_id
          WHERE c.is_visible = 1
          GROUP BY c.id
-         ORDER BY c.sort_order ASC, c.id ASC`),
+         ORDER BY c.sort_order ASC, c.id ASC`) as Promise<Array<Record<string, unknown>>>,
       db.all('SELECT * FROM banners WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'),
       db.all(`SELECT s.*, COUNT(CASE WHEN p.status IN ('approved', 'published') THEN 1 END) as product_count
          FROM stores s
@@ -1616,8 +1665,11 @@ export function createApiRouter() {
       return true;
     });
 
+    const popularCategories = computePopularCategories(categories, settings);
+
     const payload: Record<string, unknown> = {
       categories,
+      popularCategories,
       banners,
       stores,
       deliveryZones,
@@ -3553,6 +3605,7 @@ export function createApiRouter() {
     await logActivity(req.user!.id, req.user!.name, 'seller', 'SELLER_PRODUCT_CREATED', 'product', String(r.lastInsertRowid), `${name.trim()} (${initialStatus})`);
     const createdProd = await fetchEnrichedProductById(Number(r.lastInsertRowid));
     if (createdProd) {
+      invalidatePublicCache();
       broadcastProductEvent('product:created', { product: createdProd }, { status: String(createdProd.status), storeId });
     }
     res.status(201).json({ product: createdProd });
@@ -3864,6 +3917,7 @@ export function createApiRouter() {
     await logActivity(req.user!.id, req.user!.name, 'seller', 'SELLER_PRODUCT_UPDATED', 'product', String(productId), name?.trim() || 'Updated product');
     const updatedProd = await fetchEnrichedProductById(productId);
     if (updatedProd) {
+      invalidatePublicCache();
       broadcastProductEvent('product:updated', { product: updatedProd }, { status: String(updatedProd.status), storeId: storeId ?? undefined });
     }
     res.json({ product: updatedProd });
@@ -3900,6 +3954,7 @@ export function createApiRouter() {
     await db.run('DELETE FROM products WHERE id = ? AND store_id = ?', productId, storeId);
     await cleanupUnusedProductImageFiles(extractProductImageUrls(existing));
     await logActivity(req.user!.id, req.user!.name, 'seller', 'SELLER_PRODUCT_DELETED', 'product', String(productId), 'Deleted store product');
+    invalidatePublicCache();
     broadcastProductEvent('product:deleted', { id: productId }, { storeId: storeId ?? undefined });
     res.json({ ok: true });
   }));
@@ -4004,9 +4059,12 @@ export function createApiRouter() {
          JOIN categories c ON c.id = p.category_id
          JOIN stores s ON s.id = p.store_id
          ORDER BY p.id DESC`),
-      db.all(`SELECT c.*, COUNT(p.id) as product_count
+      db.all(`SELECT c.*,
+           COUNT(DISTINCT p.id) as product_count,
+           COUNT(DISTINCT CASE WHEN p.status IN ('approved', 'published') AND s.status = 'active' THEN p.id END) as active_product_count
          FROM categories c
          LEFT JOIN products p ON p.category_id = c.id
+         LEFT JOIN stores s ON s.id = p.store_id
          GROUP BY c.id
          ORDER BY c.sort_order ASC, c.id ASC`),
       db.all(`SELECT s.*, u.name as owner_name, u.email as owner_email, COUNT(p.id) as product_count
@@ -5411,6 +5469,7 @@ export function createApiRouter() {
         isFeatured ? 1 : 0));
     const createdCat = (await db.get('SELECT * FROM categories WHERE id = ?', Number(r.lastInsertRowid))) as Record<string, unknown>;
     await logActivity(req.user!.id, req.user!.name, 'admin', 'CATEGORY_CREATED', 'category', String(r.lastInsertRowid), String(name));
+    invalidatePublicCache();
     broadcastPublicEvent('category:changed', { action: 'created', category: createdCat });
     res.status(201).json({ category: createdCat });
   }));
@@ -5488,6 +5547,7 @@ export function createApiRouter() {
       id);
     const updatedCat = (await db.get('SELECT * FROM categories WHERE id = ?', id)) as Record<string, unknown> | undefined;
     await logActivity(req.user!.id, req.user!.name, 'admin', 'CATEGORY_UPDATED', 'category', String(id), String(updatedCat?.name || id));
+    invalidatePublicCache();
     broadcastPublicEvent('category:changed', { action: 'updated', categoryId: id, category: updatedCat });
     res.json({ category: updatedCat });
   }));
@@ -5510,6 +5570,7 @@ export function createApiRouter() {
       return;
     }
     await logActivity(req.user!.id, req.user!.name, 'admin', 'CATEGORY_DELETED', 'category', String(id), 'Deleted category');
+    invalidatePublicCache();
     broadcastPublicEvent('category:changed', { action: 'deleted', categoryId: id });
     res.json({ ok: true });
   }));
@@ -5932,6 +5993,7 @@ export function createApiRouter() {
       `${verified !== undefined ? `Verified: ${verified ? 'Yes' : 'No'}` : ''}${status ? ` · Status: ${status}` : ''}${verificationNote ? ` · Note: ${verificationNote}` : ''}`.trim()
     );
     await logActivity(req.user!.id, req.user!.name, 'admin', 'STORE_UPDATED', 'store', String(id), `verified=${verified ?? 'unchanged'}, status=${status ?? 'unchanged'}`);
+    invalidatePublicCache();
     broadcastPublicEvent('store:changed', { storeId: id });
     res.json({ ok: true });
   }));
@@ -6298,6 +6360,13 @@ export function createApiRouter() {
           return;
         }
       }
+      if (k === 'popular_categories_limit') {
+        const lim = Number(v);
+        if (!Number.isInteger(lim) || lim < 1 || lim > 10) {
+          res.status(400).json({ error: 'Popular categories limit must be a whole number between 1 and 10.' });
+          return;
+        }
+      }
     }
 
     await db.transaction(async (tx) => {
@@ -6331,6 +6400,7 @@ export function createApiRouter() {
       'global',
       filteredEntries.map(([k]) => k).join(', ')
     );
+    invalidatePublicCache();
     broadcastPublicEvent('settings:changed', {});
     res.json({ ok: true, settings: await getAllSettingsMap() });
   }));
@@ -6372,6 +6442,7 @@ export function createApiRouter() {
       );
     });
     await logActivity(req.user!.id, req.user!.name, 'admin', 'SETTINGS_RESET', 'site_settings', 'global', targetKeys.join(', '));
+    invalidatePublicCache();
     broadcastPublicEvent('settings:changed', {});
     res.json({ ok: true, settings: await getAllSettingsMap() });
   }));

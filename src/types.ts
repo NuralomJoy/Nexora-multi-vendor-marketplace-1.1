@@ -78,6 +78,7 @@ export interface Category {
   is_visible: number;
   is_featured: number;
   product_count: number;
+  active_product_count?: number;
 }
 
 export interface Store {
@@ -529,6 +530,9 @@ export interface SiteSettings {
   hero_cta_secondary_label?: string;
   hero_show_featured_deal?: boolean;
   homepage_sections?: HomepageSectionConfig[];
+  popular_categories_enabled?: boolean;
+  popular_categories_auto_rank?: boolean;
+  popular_categories_limit?: number;
   nav_links?: NavLinkConfig[];
   header_config?: HeaderConfig;
   footer_config?: FooterConfig;
@@ -1022,6 +1026,7 @@ export interface AdminAnalyticsResponse {
 
 export interface BootstrapData {
   categories: Category[];
+  popularCategories?: Category[];
   banners: Banner[];
   stores: Store[];
   deliveryZones: DeliveryZone[];

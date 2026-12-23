@@ -594,6 +594,7 @@ const SECTION_BN_LABELS: Record<string, string> = {
   special_offers: 'বিশেষ অফার',
   featured_products: 'ফিচার্ড পণ্য',
   featured_brands: 'জনপ্রিয় ব্র্যান্ড',
+  popular_categories: 'জনপ্রিয় ক্যাটাগরি',
   popular_stores: 'ভেরিফায়েড সেলার স্টোর',
 };
 

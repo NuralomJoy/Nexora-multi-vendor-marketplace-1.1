@@ -38,6 +38,7 @@ import nexoraSellerStudio from '../assets/images/nexora_seller_studio_1797314518
 
 interface HomeViewProps {
   categories: Category[];
+  popularCategories?: Category[];
   banners: Banner[];
   campaigns?: Campaign[];
   stores: Store[];
@@ -79,6 +80,42 @@ const CATEGORY_TINTS = [
   'bg-[#FEF6E6] dark:bg-amber-950/30 text-[#071B42]',
   'bg-[#ECFDF5] dark:bg-emerald-950/30 text-[#0755E9]',
 ];
+
+function isSafeCategoryImageUrl(url?: string): boolean {
+  const clean = String(url || '').trim();
+  if (!clean) return false;
+  return (clean.startsWith('/') && !clean.startsWith('//')) || clean.startsWith('https://') || clean.startsWith('http://');
+}
+
+function CategoryCardVisual({ cat, tint }: { cat: Category; tint: string }) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const hasImage = !imgFailed && isSafeCategoryImageUrl(cat.image_url);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [cat.image_url]);
+
+  return (
+    <div
+      className={`w-14 h-14 rounded-2xl ${tint} flex items-center justify-center overflow-hidden group-hover:scale-110 transition-transform shadow-2xs`}
+    >
+      {hasImage ? (
+        <img
+          src={cat.image_url}
+          alt={cat.name}
+          loading="lazy"
+          decoding="async"
+          width={56}
+          height={56}
+          onError={() => setImgFailed(true)}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <CategoryIcon name={cat.icon_name || 'Package'} className="w-6 h-6" />
+      )}
+    </div>
+  );
+}
 
 interface HeroSectionProps {
   dealProduct: Product | null;
@@ -290,6 +327,7 @@ const HeroSection = React.memo(function HeroSection({
 
 export const HomeView = React.memo(function HomeView({
   categories,
+  popularCategories,
   banners,
   campaigns = [],
   stores,
@@ -342,15 +380,6 @@ export const HomeView = React.memo(function HomeView({
     return products.find((p) => p.discount_percent >= 10 && p.stock_qty > 0) || products[0] || null;
   }, [products, settings.hero_deal_product_slug]);
 
-  const featuredCats = useMemo(() => {
-    return categories.filter((c) => c.is_featured === 1 || c.is_visible === 1).slice(0, 9);
-  }, [categories]);
-
-  const trendingProducts = useMemo(() => products.filter((p) => p.is_trending === 1 || p.is_flash_sale === 1).slice(0, 8), [products]);
-  const bestSellers = useMemo(() => products.filter((p) => p.is_best_seller === 1).slice(0, 8), [products]);
-  const newArrivals = useMemo(() => products.filter((p) => p.is_new_arrival === 1).slice(0, 8), [products]);
-  const specialOffers = useMemo(() => products.filter((p) => p.discount_percent >= 15).slice(0, 8), [products]);
-
   const sectionsConfig = useMemo(() => {
     if (Array.isArray(settings.homepage_sections) && settings.homepage_sections.length > 0) {
       return settings.homepage_sections;
@@ -365,6 +394,51 @@ export const HomeView = React.memo(function HomeView({
     },
     [sectionsConfig]
   );
+
+  const popularCatsEnabled = settings.popular_categories_enabled !== false && isSectionEnabled('popular_categories');
+
+  const featuredCats = useMemo(() => {
+    if (!popularCatsEnabled) return [];
+    if (Array.isArray(popularCategories)) {
+      return popularCategories.slice(0, 10);
+    }
+    const rawLimit = Number(settings.popular_categories_limit ?? 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(10, Math.max(1, Math.floor(rawLimit))) : 10;
+    const autoRank = settings.popular_categories_auto_rank !== false;
+    const visible = categories.filter((c) => Number(c.is_visible ?? 1) === 1);
+
+    if (autoRank) {
+      return visible
+        .filter((c) => Number(c.product_count || 0) > 0)
+        .sort((a, b) => {
+          const countDiff = Number(b.product_count || 0) - Number(a.product_count || 0);
+          if (countDiff !== 0) return countDiff;
+          const featDiff = Number(b.is_featured || 0) - Number(a.is_featured || 0);
+          if (featDiff !== 0) return featDiff;
+          const sortDiff = Number(a.sort_order || 0) - Number(b.sort_order || 0);
+          if (sortDiff !== 0) return sortDiff;
+          const nameDiff = String(a.name || '').localeCompare(String(b.name || ''));
+          if (nameDiff !== 0) return nameDiff;
+          return Number(a.id || 0) - Number(b.id || 0);
+        })
+        .slice(0, limit);
+    }
+    const featured = visible.filter((c) => Number(c.is_featured || 0) === 1);
+    const pool = featured.length > 0 ? featured : visible;
+    return pool
+      .sort(
+        (a, b) =>
+          Number(a.sort_order || 0) - Number(b.sort_order || 0) ||
+          Number(b.product_count || 0) - Number(a.product_count || 0) ||
+          Number(a.id || 0) - Number(b.id || 0)
+      )
+      .slice(0, limit);
+  }, [popularCatsEnabled, popularCategories, categories, settings.popular_categories_auto_rank, settings.popular_categories_limit]);
+
+  const trendingProducts = useMemo(() => products.filter((p) => p.is_trending === 1 || p.is_flash_sale === 1).slice(0, 8), [products]);
+  const bestSellers = useMemo(() => products.filter((p) => p.is_best_seller === 1).slice(0, 8), [products]);
+  const newArrivals = useMemo(() => products.filter((p) => p.is_new_arrival === 1).slice(0, 8), [products]);
+  const specialOffers = useMemo(() => products.filter((p) => p.discount_percent >= 15).slice(0, 8), [products]);
 
   return (
     <div className="space-y-10 pb-16">
@@ -381,8 +455,8 @@ export const HomeView = React.memo(function HomeView({
       />
 
       {/* Popular Categories Showcase */}
-      {featuredCats.length > 0 && (
-        <section className="max-w-[1320px] mx-auto px-4 lg:px-6">
+      {popularCatsEnabled && featuredCats.length > 0 && (
+        <section className="max-w-[1320px] mx-auto px-4 lg:px-6" aria-label={isBn ? 'জনপ্রিয় ক্যাটাগরি' : 'Popular Categories'}>
           <div className="flex items-center justify-between mb-5">
             <div>
               <h2 className="font-display font-extrabold text-xl sm:text-2xl text-[#17233C] dark:text-white tracking-tight">
@@ -402,7 +476,7 @@ export const HomeView = React.memo(function HomeView({
             </a>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-9 gap-3.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-5 xl:grid-cols-10 gap-3.5">
             {featuredCats.map((cat, idx) => (
               <a
                 key={cat.id}
@@ -410,19 +484,13 @@ export const HomeView = React.memo(function HomeView({
                 onClick={spaLinkHandler(() => onNavigate({ name: 'catalog', category: cat.slug }))}
                 className="group p-4 rounded-2xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 hover:border-[#0755E9] dark:hover:border-blue-500 text-center flex flex-col items-center justify-center gap-3 transition-all duration-300 hover:shadow-lg hover:-translate-y-1"
               >
-                <div
-                  className={`w-14 h-14 rounded-2xl ${
-                    CATEGORY_TINTS[idx % CATEGORY_TINTS.length]
-                  } flex items-center justify-center group-hover:scale-110 transition-transform shadow-2xs`}
-                >
-                  <CategoryIcon name={cat.icon_name || 'Package'} className="w-6 h-6" />
-                </div>
+                <CategoryCardVisual cat={cat} tint={CATEGORY_TINTS[idx % CATEGORY_TINTS.length]} />
                 <div className="min-w-0 w-full">
                   <p className="font-display font-bold text-xs sm:text-[13px] text-[#17233C] dark:text-white truncate group-hover:text-[#0755E9]">
                     {cat.name}
                   </p>
                   <p className="text-[10px] text-[#64748B] dark:text-slate-400 mt-0.5 tabular-nums">
-                    {cat.product_count} {isBn ? 'পণ্য' : 'items'}
+                    {cat.product_count} {isBn ? 'পণ্য' : cat.product_count === 1 ? 'Product' : 'Products'}
                   </p>
                 </div>
               </a>

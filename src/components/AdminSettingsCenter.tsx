@@ -310,6 +310,9 @@ const SECTION_KEYS: Record<SettingsSectionId, Array<keyof SiteSettings>> = {
     'hero_cta_secondary_label',
     'hero_show_featured_deal',
     'homepage_sections',
+    'popular_categories_enabled',
+    'popular_categories_auto_rank',
+    'popular_categories_limit',
     'nav_links',
   ],
   products: [
@@ -318,7 +321,7 @@ const SECTION_KEYS: Record<SettingsSectionId, Array<keyof SiteSettings>> = {
     'product_max_images',
     'product_low_stock_threshold',
   ],
-  categories: [],
+  categories: ['popular_categories_enabled', 'popular_categories_auto_rank', 'popular_categories_limit'],
   sellers: [
     'seller_registration_enabled',
     'seller_auto_approve',
@@ -494,6 +497,8 @@ export function AdminSettingsCenter({
   const [editCatName, setEditCatName] = useState('');
   const [editCatDesc, setEditCatDesc] = useState('');
   const [editCatSortOrder, setEditCatSortOrder] = useState('0');
+  const [editCatIconName, setEditCatIconName] = useState('Package');
+  const [editCatImageUrl, setEditCatImageUrl] = useState('');
   const [catBusy, setCatBusy] = useState(false);
 
   // Activity Logs filter state
@@ -1672,6 +1677,35 @@ export function AdminSettingsCenter({
           {/* 8. CATEGORY MANAGEMENT */}
           {activeSection === 'categories' && (
             <div className="space-y-5 text-xs">
+              <div className="bg-white border border-[#E4E7EC] rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <p className="font-bold text-[#0B1F3A]">Homepage Popular Categories (Top 10)</p>
+                  <p className="text-[#667085] mt-0.5">
+                    Dynamically ranks visible categories by active, approved &amp; published products descending.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex items-center gap-2 font-semibold text-[#101828] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draft.popular_categories_enabled !== false}
+                      onChange={(e) => setField('popular_categories_enabled', e.target.checked)}
+                      className="accent-[#1746A2]"
+                    />
+                    <span>Enable Section</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 font-semibold text-[#101828] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draft.popular_categories_auto_rank !== false}
+                      disabled={draft.popular_categories_enabled === false}
+                      onChange={(e) => setField('popular_categories_auto_rank', e.target.checked)}
+                      className="accent-[#1746A2]"
+                    />
+                    <span>Automatic Ranking</span>
+                  </label>
+                </div>
+              </div>
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -1732,7 +1766,9 @@ export function AdminSettingsCenter({
                         {editingCatId === c.id ? (
                           <div className="flex-1 flex flex-wrap items-center gap-2">
                             <input value={editCatName} onChange={(e) => setEditCatName(e.target.value)} className="px-2.5 py-1.5 rounded border border-[#E4E7EC] font-semibold" />
-                            <input value={editCatDesc} onChange={(e) => setEditCatDesc(e.target.value)} placeholder="Description" className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded border border-[#E4E7EC]" />
+                            <input value={editCatDesc} onChange={(e) => setEditCatDesc(e.target.value)} placeholder="Description" className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded border border-[#E4E7EC]" />
+                            <input value={editCatIconName} onChange={(e) => setEditCatIconName(e.target.value)} placeholder="Icon (e.g. Cpu)" className="w-28 px-2.5 py-1.5 rounded border border-[#E4E7EC]" />
+                            <input value={editCatImageUrl} onChange={(e) => setEditCatImageUrl(e.target.value)} placeholder="Image URL (optional)" className="w-44 px-2.5 py-1.5 rounded border border-[#E4E7EC]" />
                             <input type="number" value={editCatSortOrder} onChange={(e) => setEditCatSortOrder(e.target.value)} className="w-16 px-2 py-1.5 rounded border border-[#E4E7EC]" />
                             <button
                               type="button"
@@ -1742,6 +1778,8 @@ export function AdminSettingsCenter({
                                   body: JSON.stringify({
                                     name: editCatName.trim(),
                                     description: editCatDesc.trim(),
+                                    iconName: editCatIconName.trim() || 'Package',
+                                    imageUrl: editCatImageUrl.trim(),
                                     sortOrder: Number(editCatSortOrder) || 0,
                                   }),
                                 });
@@ -1764,7 +1802,9 @@ export function AdminSettingsCenter({
                               <p className="font-bold text-[#0B1F3A]">
                                 {c.name} <span className="font-mono font-normal text-[#667085]">/{c.slug}</span>
                               </p>
-                              <p className="text-[#667085] truncate">{c.description || 'No description'} · Sort #{c.sort_order}</p>
+                              <p className="text-[#667085] truncate">
+                                {c.description || 'No description'} · Icon: {c.icon_name || 'Package'} · Active: {c.active_product_count ?? c.product_count} · Sort #{c.sort_order}
+                              </p>
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
                               <button
@@ -1790,6 +1830,8 @@ export function AdminSettingsCenter({
                                   setEditCatName(c.name);
                                   setEditCatDesc(c.description || '');
                                   setEditCatSortOrder(String(c.sort_order ?? 0));
+                                  setEditCatIconName(c.icon_name || 'Package');
+                                  setEditCatImageUrl(c.image_url || '');
                                 }}
                                 className="px-2.5 py-1 rounded border border-[#E4E7EC] text-[#1746A2] font-semibold cursor-pointer"
                               >
