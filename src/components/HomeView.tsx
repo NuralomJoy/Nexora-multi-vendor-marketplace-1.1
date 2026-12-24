@@ -6,16 +6,20 @@ import {
   ChevronLeft,
   ChevronRight,
   Flame,
+  Grid,
   Headset,
+  Layers,
   Mail,
   Megaphone,
   Package,
   RotateCcw,
+  Search,
   ShieldCheck,
   Sparkles,
   Star,
   Store as StoreIcon,
   Truck,
+  X,
 } from 'lucide-react';
 import type {
   AppView,
@@ -352,6 +356,8 @@ export const HomeView = React.memo(function HomeView({
   const [newsletterEmail, setNewsletterEmail] = useState('');
   const [newsletterSubmitting, setNewsletterSubmitting] = useState(false);
   const [newsletterMsg, setNewsletterMsg] = useState('');
+  const [allCategoriesModalOpen, setAllCategoriesModalOpen] = useState(false);
+  const [categorySearchTerm, setCategorySearchTerm] = useState('');
 
   const handleNewsletterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -466,14 +472,24 @@ export const HomeView = React.memo(function HomeView({
                 {isBn ? 'আমাদের শীর্ষ ক্যাটাগরিগুলো ব্রাউজ করুন' : 'Explore our top categories'}
               </p>
             </div>
-            <a
-              href="/catalog"
-              onClick={spaLinkHandler(() => onNavigate({ name: 'catalog' }))}
-              className="text-xs sm:text-sm font-semibold text-[#0755E9] dark:text-blue-400 hover:underline inline-flex items-center gap-1"
-            >
-              <span>{ui.viewAll}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </a>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setAllCategoriesModalOpen(true)}
+                className="text-xs sm:text-sm font-bold text-white bg-[#0755E9] hover:bg-[#0645D9] px-3.5 py-1.5 rounded-xl shadow-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Grid className="w-4 h-4" />
+                <span>{isBn ? 'সকল ক্যাটাগরি' : 'All Categories'}</span>
+              </button>
+              <a
+                href="/catalog"
+                onClick={spaLinkHandler(() => onNavigate({ name: 'catalog' }))}
+                className="text-xs sm:text-sm font-semibold text-[#0755E9] dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+              >
+                <span>{ui.viewAll}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </a>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-5 xl:grid-cols-10 gap-3.5">
@@ -803,6 +819,97 @@ export const HomeView = React.memo(function HomeView({
           </div>
         </div>
       </section>
+
+      {/* All Categories Interactive Modal */}
+      {allCategoriesModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-[#04123D]/70 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+          onClick={() => setAllCategoriesModalOpen(false)}
+        >
+          <div
+            className="relative w-full max-w-4xl rounded-3xl bg-white dark:bg-slate-900 shadow-2xl border border-[#E4E7EC] dark:border-slate-800 overflow-hidden flex flex-col max-h-[90vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="p-4 sm:p-6 border-b border-[#E4E7EC] dark:border-slate-800 flex items-center justify-between gap-4 bg-[#F8FAFC] dark:bg-slate-800/50">
+              <div>
+                <h3 className="font-display font-extrabold text-lg sm:text-xl text-[#101828] dark:text-white flex items-center gap-2">
+                  <Layers className="w-5 h-5 text-[#0755E9]" />
+                  <span>{isBn ? 'সকল ক্যাটাগরি (৩৫+)' : 'All Categories (35+ Available)'}</span>
+                </h3>
+                <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
+                  {isBn ? 'আপনার পছন্দের ক্যাটাগরি বেছে নিন এবং কেনাকাটা শুরু করুন' : 'Explore all available product categories in NEXORA marketplace'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAllCategoriesModalOpen(false)}
+                aria-label="Close modal"
+                className="w-9 h-9 rounded-full bg-white dark:bg-slate-800 text-[#101828] dark:text-slate-200 hover:bg-[#0755E9] hover:text-white flex items-center justify-center shadow-xs transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Search & Filter Toolbar */}
+            <div className="p-4 sm:px-6 border-b border-[#E4E7EC] dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-3">
+              <div className="relative flex-1">
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#98A2B3]" />
+                <input
+                  type="text"
+                  value={categorySearchTerm}
+                  onChange={(e) => setCategorySearchTerm(e.target.value)}
+                  placeholder={isBn ? 'ক্যাটাগরি খুঁজুন (যেমন Electronics, Fashion)...' : 'Search categories by name...'}
+                  className="w-full min-h-[44px] bg-[#F8FAFC] dark:bg-slate-800 pl-10 pr-3.5 text-xs sm:text-sm text-[#101828] dark:text-slate-100 placeholder:text-[#98A2B3] rounded-xl border border-[#D0D5DD] dark:border-slate-700 focus:outline-none focus:border-[#0755E9]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setAllCategoriesModalOpen(false);
+                  onNavigate({ name: 'catalog' });
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-[#0755E9]/10 dark:bg-blue-950/40 text-[#0755E9] dark:text-blue-400 hover:bg-[#0755E9] hover:text-white text-xs font-bold transition-colors shrink-0 cursor-pointer"
+              >
+                {isBn ? 'সব পণ্য দেখুন' : 'View All Products'}
+              </button>
+            </div>
+
+            {/* Categories Grid (2 cols on mobile, 4-6 cols on desktop) */}
+            <div className="p-4 sm:p-6 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
+              {categories
+                .filter((c) =>
+                  !categorySearchTerm.trim() ||
+                  c.name.toLowerCase().includes(categorySearchTerm.trim().toLowerCase()) ||
+                  c.slug.toLowerCase().includes(categorySearchTerm.trim().toLowerCase())
+                )
+                .map((cat, idx) => (
+                  <a
+                    key={cat.id}
+                    href={`/category/${encodeURIComponent(cat.slug)}`}
+                    onClick={spaLinkHandler(() => {
+                      setAllCategoriesModalOpen(false);
+                      onNavigate({ name: 'catalog', category: cat.slug });
+                    })}
+                    className="group p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 hover:border-[#0755E9] dark:hover:border-blue-500 hover:bg-blue-50/20 dark:hover:bg-blue-950/20 text-center flex flex-col items-center justify-center gap-2.5 transition-all duration-200 hover:shadow-md cursor-pointer"
+                  >
+                    <CategoryCardVisual cat={cat} tint={CATEGORY_TINTS[idx % CATEGORY_TINTS.length]} />
+                    <div className="min-w-0 w-full">
+                      <p className="font-display font-bold text-xs text-[#17233C] dark:text-white truncate group-hover:text-[#0755E9]">
+                        {cat.name}
+                      </p>
+                      <p className="text-[10px] text-[#64748B] dark:text-slate-400 mt-0.5 tabular-nums">
+                        {cat.product_count} {isBn ? 'পণ্য' : cat.product_count === 1 ? 'Product' : 'Products'}
+                      </p>
+                    </div>
+                  </a>
+                ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 });
