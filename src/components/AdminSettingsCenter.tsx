@@ -1773,20 +1773,24 @@ export function AdminSettingsCenter({
                             <button
                               type="button"
                               onClick={async () => {
-                                await apiFetch(`/admin/categories/${c.id}`, {
-                                  method: 'PUT',
-                                  body: JSON.stringify({
-                                    name: editCatName.trim(),
-                                    description: editCatDesc.trim(),
-                                    iconName: editCatIconName.trim() || 'Package',
-                                    imageUrl: editCatImageUrl.trim(),
-                                    sortOrder: Number(editCatSortOrder) || 0,
-                                  }),
-                                });
-                                setEditingCatId(null);
-                                onNotify('Category updated.');
-                                await onReload(true);
-                                onRefreshBootstrap();
+                                try {
+                                  await apiFetch(`/admin/categories/${c.id}`, {
+                                    method: 'PUT',
+                                    body: JSON.stringify({
+                                      name: editCatName.trim(),
+                                      description: editCatDesc.trim(),
+                                      iconName: editCatIconName.trim() || 'Package',
+                                      imageUrl: editCatImageUrl.trim(),
+                                      sortOrder: Number(editCatSortOrder) || 0,
+                                    }),
+                                  });
+                                  setEditingCatId(null);
+                                  onNotify('Category updated.');
+                                  await onReload(true);
+                                  onRefreshBootstrap();
+                                } catch (err) {
+                                  onNotify(err instanceof Error ? err.message : 'Unable to update category.');
+                                }
                               }}
                               className="px-3 py-1.5 rounded bg-[#1746A2] text-white font-semibold cursor-pointer"
                             >
@@ -1810,12 +1814,17 @@ export function AdminSettingsCenter({
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  await apiFetch(`/admin/categories/${c.id}`, {
-                                    method: 'PUT',
-                                    body: JSON.stringify({ isVisible: c.is_visible === 0 }),
-                                  });
-                                  await onReload(true);
-                                  onRefreshBootstrap();
+                                  try {
+                                    await apiFetch(`/admin/categories/${c.id}`, {
+                                      method: 'PUT',
+                                      body: JSON.stringify({ isVisible: c.is_visible === 0 }),
+                                    });
+                                    onNotify(c.is_visible === 0 ? `"${c.name}" activated.` : `"${c.name}" hidden.`);
+                                    await onReload(true);
+                                    onRefreshBootstrap();
+                                  } catch (err) {
+                                    onNotify(err instanceof Error ? err.message : 'Unable to update category visibility.');
+                                  }
                                 }}
                                 className={`px-2.5 py-1 rounded border font-semibold cursor-pointer ${
                                   c.is_visible !== 0 ? 'bg-emerald-50 border-emerald-200 text-emerald-700' : 'bg-slate-50 border-slate-200 text-slate-500'

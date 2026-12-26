@@ -665,19 +665,25 @@ export async function resolvePageSeo(
     try {
       if (options?.ensureReady) await options.ensureReady();
       cat = await db.get<{ id: number; name: string; slug: string; description: string }>(
-        'SELECT id, name, slug, description FROM categories WHERE slug = ? AND is_visible = 1 LIMIT 1',
+        'SELECT id, name, slug, description FROM categories WHERE LOWER(slug) = LOWER(?) AND is_visible = 1 LIMIT 1',
         slug
       );
       dbChecked = true;
       if (cat) {
+        const children = await db.all<{ id: number }>(
+          'SELECT id FROM categories WHERE parent_id = ? AND is_visible = 1',
+          cat.id
+        );
+        const catIds = [cat.id, ...children.map((ch) => ch.id)];
+        const placeholders = catIds.map(() => '?').join(',');
         prods = await db.all<{ name: string; slug: string; brand: string; selling_price: number; discount_percent: number }>(
           `SELECT p.name, p.slug, p.brand, p.selling_price, p.discount_percent
            FROM products p
            JOIN stores s ON s.id = p.store_id
-           WHERE p.category_id = ? AND p.status IN ('approved', 'published') AND s.status = ?
+           WHERE p.category_id IN (${placeholders}) AND p.status IN ('approved', 'published') AND s.status = ?
            ORDER BY p.id DESC
            LIMIT 24`,
-          cat.id,
+          ...catIds,
           'active'
         );
       }

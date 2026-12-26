@@ -9,6 +9,7 @@ import { seedDatabaseIfEmpty } from './server/seed.ts';
 import { buildRobotsTxt, buildSitemapXml, injectSeoIntoHtml, readSpaHtmlTemplate, resolvePageSeo } from './server/seo.ts';
 import { createApiRouter } from './server/routes.ts';
 import { initRealtimeServer } from './server/realtime.ts';
+import { readUploadedFile } from './server/storage.ts';
 import { allowSqliteInProduction, getEnvValidationReport } from './server/env.ts';
 import { createGzipCompressionMiddleware, perfRequestMiddleware } from './server/perfMonitor.ts';
 
@@ -102,7 +103,35 @@ async function startServer() {
   app.use('/uploads/receipts', (_req, res) => {
     res.status(403).json({ error: 'Receipt images require authenticated access.' });
   });
+  const serveRemoteUpload =
+    (folder: 'products' | 'assets' | 'profile-images'): express.RequestHandler =>
+    async (req, res, next) => {
+      try {
+        const filename = String(req.params.filename || '').trim();
+        if (!filename) {
+          res.status(404).json({ error: 'Uploaded file not found.' });
+          return;
+        }
+        const file = await readUploadedFile(folder, filename);
+        if (!file) {
+          res.status(404).json({ error: 'Uploaded file not found.' });
+          return;
+        }
+        res.setHeader('Content-Type', file.mimeType);
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.status(200).send(file.buffer);
+      } catch (err) {
+        next(err);
+      }
+    };
+
   app.use('/uploads', express.static(uploadsDir, { maxAge: '365d', immutable: true }));
+  app.get('/uploads/products/:filename', serveRemoteUpload('products'));
+  app.get('/uploads/profile-images/:filename', serveRemoteUpload('profile-images'));
+  app.get('/uploads/:filename', serveRemoteUpload('assets'));
+  app.get('/api/uploads/products/:filename', serveRemoteUpload('products'));
+  app.get('/api/uploads/profile-images/:filename', serveRemoteUpload('profile-images'));
+  app.get('/api/uploads/:filename', serveRemoteUpload('assets'));
   app.use('/uploads', (_req, res) => {
     res.status(404).json({ error: 'Uploaded file not found.' });
   });

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Eye, GitCompareArrows, Heart, ShoppingCart, Star } from 'lucide-react';
+import { BadgeCheck, Check, Eye, GitCompareArrows, Heart, ShoppingCart, Star, Store } from 'lucide-react';
 import type { Product } from '../types.ts';
 import { formatBDT, getEffectivePrice, spaLinkHandler } from '../lib/api.ts';
 import { type AppLanguage, getUiCopy } from '../lib/i18n.ts';
@@ -12,6 +12,7 @@ interface ProductCardProps {
   isCompared: boolean;
   onOpenProduct: (slug: string) => void;
   onOpenBrand?: (brand: string) => void;
+  onOpenStore?: (slug: string) => void;
   onQuickView: (product: Product) => void;
   onAddToCart: (product: Product) => void;
   onToggleWishlist: (productId: number) => void;
@@ -25,6 +26,7 @@ export const ProductCard = React.memo(function ProductCard({
   isCompared,
   onOpenProduct,
   onOpenBrand,
+  onOpenStore,
   onQuickView,
   onAddToCart,
   onToggleWishlist,
@@ -151,6 +153,25 @@ export const ProductCard = React.memo(function ProductCard({
           >
             {product.name}
           </a>
+          {product.store_name && (
+            <div className="flex items-center gap-1 min-w-0 text-[11px] text-[#64748B] dark:text-slate-400">
+              <Store className="w-3 h-3 shrink-0 text-[#0755E9]/70 dark:text-blue-400/80" aria-hidden="true" />
+              {product.store_slug && onOpenStore ? (
+                <a
+                  href={`/store/${encodeURIComponent(product.store_slug)}`}
+                  onClick={spaLinkHandler(() => onOpenStore(product.store_slug!))}
+                  className="truncate hover:text-[#0755E9] dark:hover:text-blue-400 transition-colors"
+                >
+                  {product.store_name}
+                </a>
+              ) : (
+                <span className="truncate">{product.store_name}</span>
+              )}
+              {Number(product.store_verified) === 1 && (
+                <BadgeCheck className="w-3.5 h-3.5 shrink-0 text-[#0755E9] dark:text-blue-400" aria-label={lang === 'bn' ? 'যাচাইকৃত সেলার' : 'Verified seller'} />
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex items-end justify-between gap-2 pt-1">
@@ -166,16 +187,25 @@ export const ProductCard = React.memo(function ProductCard({
               )}
             </div>
 
-            <div className="flex items-center gap-1 text-[11px] text-[#64748B] dark:text-slate-400">
-              {hasRealRating ? (
-                <>
-                  <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" aria-hidden="true" />
+            <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-[#64748B] dark:text-slate-400">
+              {hasRealRating && (
+                <span className="inline-flex items-center gap-0.5 shrink-0">
+                  <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" aria-hidden="true" />
                   <span className="font-semibold text-[#17233C] dark:text-slate-200 tabular-nums">{ratingDisplay}</span>
                   <span className="tabular-nums">({reviewDisplay})</span>
-                </>
+                </span>
+              )}
+              {outOfStock ? (
+                <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                  {ui.outOfStock}
+                </span>
+              ) : product.stock_qty <= 5 ? (
+                <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
+                  {lang === 'bn' ? `মাত্র ${product.stock_qty}টি বাকি` : `Only ${product.stock_qty} left`}
+                </span>
               ) : (
-                <span className="text-[11px] text-[#64748B] dark:text-slate-400">
-                  {lang === 'bn' ? 'নতুন পণ্য' : 'New listing'}
+                <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                  {ui.inStock}
                 </span>
               )}
             </div>

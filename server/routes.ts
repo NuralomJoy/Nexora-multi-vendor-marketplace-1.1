@@ -1545,6 +1545,142 @@ export function createApiRouter() {
   router.delete('/auth/profile/avatar', requireAuth, deleteAvatarHandler);
 
   // ==================== PUBLIC CATALOG & STOREFRONT ====================
+  const CATEGORY_GROUP_ALIASES: Record<string, string[]> = {
+    fashion: ['mens-fashion', 'womens-fashion', 'kids-fashion', 'womens-accessories', 'shoes', 'watches', 'bags-wallets'],
+    tech: ['electronics', 'mobile-phones', 'mobile-accessories', 'computers-laptops', 'computer-accessories', 'gaming-accessories', 'cameras-photography'],
+    beauty: ['beauty-personal-care', 'skincare', 'hair-care', 'mens-grooming'],
+    home: ['home-living', 'furniture', 'kitchen-appliances', 'home-appliances', 'lighting-decoration'],
+  };
+
+  async function fetchVisibleCategoriesWithCounts(): Promise<Array<Record<string, unknown>>> {
+    const rows = (await db.all(
+      `SELECT c.*, COUNT(DISTINCT CASE WHEN p.status IN ('approved', 'published') AND s.status = 'active' THEN p.id END) as direct_product_count
+       FROM categories c
+       LEFT JOIN products p ON p.category_id = c.id
+       LEFT JOIN stores s ON s.id = p.store_id
+       WHERE c.is_visible = 1
+       GROUP BY c.id
+       ORDER BY c.sort_order ASC, c.id ASC`
+    )) as Array<Record<string, unknown>>;
+
+    const childrenByParent = new Map<number, number[]>();
+    const directCountById = new Map<number, number>();
+    for (const r of rows) {
+      const id = Number(r.id);
+      const count = Number(r.direct_product_count ?? r.product_count ?? 0);
+      directCountById.set(id, count);
+      const parentId = r.parent_id !== null && r.parent_id !== undefined ? Number(r.parent_id) : null;
+      if (parentId && Number.isFinite(parentId) && parentId !== id) {
+        const list = childrenByParent.get(parentId) || [];
+        list.push(id);
+        childrenByParent.set(parentId, list);
+      }
+    }
+
+    const computeSubtreeCount = (rootId: number): number => {
+      let total = directCountById.get(rootId) || 0;
+      const visited = new Set<number>([rootId]);
+      const stack = [...(childrenByParent.get(rootId) || [])];
+      while (stack.length > 0) {
+        const curr = stack.pop()!;
+        if (visited.has(curr)) continue;
+        visited.add(curr);
+        total += directCountById.get(curr) || 0;
+        const kids = childrenByParent.get(curr);
+        if (kids) stack.push(...kids);
+      }
+      return total;
+    };
+
+    return rows.map((r) => {
+      const id = Number(r.id);
+      const direct = directCountById.get(id) || 0;
+      const rolled = childrenByParent.has(id) ? computeSubtreeCount(id) : direct;
+      const next: Record<string, unknown> = { ...r, product_count: rolled };
+      delete next.direct_product_count;
+      return next;
+    });
+  }
+
+  async function resolveCategoryFilterIds(rawCategory: string): Promise<{
+    ids: number[];
+    matchedCategory: Record<string, unknown> | null;
+  } | null> {
+    const clean = String(rawCategory || '').trim();
+    if (!clean) return null;
+
+    const allVisible = (await db.all(
+      'SELECT id, name, slug, parent_id, description, icon_name, image_url FROM categories WHERE is_visible = 1 ORDER BY sort_order ASC, id ASC'
+    )) as Array<Record<string, unknown>>;
+
+    const lowerClean = clean.toLowerCase();
+    const slugClean = slugify(clean);
+    const isNumeric = /^\d+$/.test(clean);
+
+    const matched = allVisible.find((c) => {
+      if (isNumeric && Number(c.id) === Number(clean)) return true;
+      const cSlug = String(c.slug || '').trim().toLowerCase();
+      const cName = String(c.name || '').trim().toLowerCase();
+      return cSlug === lowerClean || cName === lowerClean || (slugClean && cSlug === slugClean);
+    });
+
+    if (matched) {
+      const rootId = Number(matched.id);
+      const childrenByParent = new Map<number, number[]>();
+      for (const c of allVisible) {
+        const pid = c.parent_id !== null && c.parent_id !== undefined ? Number(c.parent_id) : null;
+        const cid = Number(c.id);
+        if (pid && Number.isFinite(pid) && pid !== cid) {
+          const list = childrenByParent.get(pid) || [];
+          list.push(cid);
+          childrenByParent.set(pid, list);
+        }
+      }
+      const ids: number[] = [];
+      const visited = new Set<number>();
+      const stack = [rootId];
+      while (stack.length > 0) {
+        const curr = stack.pop()!;
+        if (visited.has(curr)) continue;
+        visited.add(curr);
+        ids.push(curr);
+        const kids = childrenByParent.get(curr);
+        if (kids) stack.push(...kids);
+      }
+      return { ids, matchedCategory: matched };
+    }
+
+    const aliasSlugs = CATEGORY_GROUP_ALIASES[lowerClean] || CATEGORY_GROUP_ALIASES[slugClean];
+    if (aliasSlugs && aliasSlugs.length > 0) {
+      const aliasSet = new Set(aliasSlugs);
+      const ids = allVisible
+        .filter((c) => aliasSet.has(String(c.slug || '').trim().toLowerCase()))
+        .map((c) => Number(c.id));
+      return { ids, matchedCategory: null };
+    }
+
+    return { ids: [], matchedCategory: null };
+  }
+
+  router.get('/categories', asyncHandler(async (_req, res) => {
+    const cacheKey = 'categories:public';
+    const cached = getPublicCached<Record<string, unknown>>(cacheKey);
+    if (cached) {
+      setPublicCacheHeaders(res, 30, 120);
+      res.json(cached);
+      return;
+    }
+    const [categories, settings] = await Promise.all([
+      fetchVisibleCategoriesWithCounts(),
+      getPublicSettingsMap(),
+    ]);
+    const popularCategories = computePopularCategories(categories, settings);
+    const payload = { categories, popularCategories, total: categories.length };
+    setPublicCached(cacheKey, payload);
+    setPublicCacheHeaders(res, 30, 120);
+    res.json(payload);
+  }));
+
   router.get('/bootstrap', asyncHandler(async (req, res) => {
     const includeProducts = req.query.includeProducts === '1' || req.query.includeProducts === 'true';
     const cacheKey = `bootstrap:${includeProducts ? '1' : '0'}`;
@@ -1568,13 +1704,7 @@ export function createApiRouter() {
       recentReviews,
       homeProducts,
     ] = await Promise.all([
-      db.all(`SELECT c.*, COUNT(DISTINCT CASE WHEN p.status IN ('approved', 'published') AND s.status = 'active' THEN p.id END) as product_count
-         FROM categories c
-         LEFT JOIN products p ON p.category_id = c.id
-         LEFT JOIN stores s ON s.id = p.store_id
-         WHERE c.is_visible = 1
-         GROUP BY c.id
-         ORDER BY c.sort_order ASC, c.id ASC`) as Promise<Array<Record<string, unknown>>>,
+      fetchVisibleCategoriesWithCounts(),
       db.all('SELECT * FROM banners WHERE is_active = 1 ORDER BY sort_order ASC, id ASC'),
       db.all(`SELECT s.*, COUNT(CASE WHEN p.status IN ('approved', 'published') THEN 1 END) as product_count
          FROM stores s
@@ -1593,7 +1723,8 @@ export function createApiRouter() {
            COALESCE(SUM(CASE WHEN p.verification_status = 'awaiting_verification' THEN 1 ELSE 0 END), 0) as awaiting_count
          FROM products p
          JOIN stores s ON s.id = p.store_id
-         WHERE p.status IN ('approved', 'published') AND s.status = 'active'`),
+         JOIN categories c ON c.id = p.category_id
+         WHERE p.status IN ('approved', 'published') AND c.is_visible = 1 AND s.status = 'active'`),
       db.all(`SELECT r.*, p.name as product_name, p.slug as product_slug
          FROM reviews r
          JOIN products p ON p.id = r.product_id
@@ -1713,34 +1844,65 @@ export function createApiRouter() {
       freeDelivery = '',
       condition = '',
       flag = '',
-      sort = 'recommended',
+      sort = 'popular',
       page = '1',
       limit = '24',
       includeFacets = '1',
     } = req.query as Record<string, string>;
 
+    const pageNum = Math.max(1, Number(page) || 1);
+    const limitNum = Math.min(200, Math.max(1, Number(limit) || 24));
+    const offset = (pageNum - 1) * limitNum;
+    const withFacets = includeFacets !== '0' && includeFacets !== 'false';
+
+    const resolvedCategory = category.trim() ? await resolveCategoryFilterIds(category.trim()) : null;
+    if (resolvedCategory && resolvedCategory.ids.length === 0) {
+      const emptyPayload = {
+        items: [],
+        total: 0,
+        page: pageNum,
+        limit: limitNum,
+        totalPages: 1,
+        brands: [],
+        subcategories: [],
+        sellers: [],
+        resolvedCategory: null,
+      };
+      setPublicCached(cacheKey, emptyPayload);
+      setPublicCacheHeaders(res, 30, 120);
+      res.json(emptyPayload);
+      return;
+    }
+
     const where: string[] = ["p.status IN ('approved', 'published')", 'c.is_visible = 1', "s.status = 'active'"];
     const params: unknown[] = [];
+    const facetWhere: string[] = ["p.status IN ('approved', 'published')", 'c.is_visible = 1', "s.status = 'active'"];
+    const facetParams: unknown[] = [];
+
+    if (resolvedCategory && resolvedCategory.ids.length > 0) {
+      if (resolvedCategory.ids.length === 1) {
+        where.push('p.category_id = ?');
+        params.push(resolvedCategory.ids[0]);
+        facetWhere.push('p.category_id = ?');
+        facetParams.push(resolvedCategory.ids[0]);
+      } else {
+        const placeholders = resolvedCategory.ids.map(() => '?').join(',');
+        where.push(`p.category_id IN (${placeholders})`);
+        params.push(...resolvedCategory.ids);
+        facetWhere.push(`p.category_id IN (${placeholders})`);
+        facetParams.push(...resolvedCategory.ids);
+      }
+    }
 
     if (q.trim()) {
       const escaped = q.trim().replace(/[\\%_]/g, '\\$&');
       const like = `%${escaped}%`;
-      where.push("(p.name LIKE ? ESCAPE '\\' OR p.brand LIKE ? ESCAPE '\\' OR p.subcategory LIKE ? ESCAPE '\\' OR p.description LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\')");
+      where.push("(p.name LIKE ? ESCAPE '\\' OR p.brand LIKE ? ESCAPE '\\' OR COALESCE(p.subcategory, '') LIKE ? ESCAPE '\\' OR p.description LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\')");
       params.push(like, like, like, like, like);
     }
 
-    if (category.trim()) {
-      if (/^\d+$/.test(category.trim())) {
-        where.push('p.category_id = ?');
-        params.push(Number(category.trim()));
-      } else {
-        where.push('c.slug = ?');
-        params.push(category.trim());
-      }
-    }
-
     if (subcategory.trim()) {
-      where.push('LOWER(p.subcategory) = LOWER(?)');
+      where.push("LOWER(COALESCE(p.subcategory, '')) = LOWER(?)");
       params.push(subcategory.trim());
     }
 
@@ -1750,10 +1912,10 @@ export function createApiRouter() {
         .map((b) => b.trim())
         .filter(Boolean);
       if (brandList.length === 1) {
-        where.push('p.brand = ?');
+        where.push('LOWER(TRIM(p.brand)) = LOWER(?)');
         params.push(brandList[0]);
       } else if (brandList.length > 1) {
-        where.push(`p.brand IN (${brandList.map(() => '?').join(',')})`);
+        where.push(`LOWER(TRIM(p.brand)) IN (${brandList.map(() => 'LOWER(?)').join(',')})`);
         params.push(...brandList);
       }
     }
@@ -1763,28 +1925,30 @@ export function createApiRouter() {
         where.push('p.store_id = ?');
         params.push(Number(store.trim()));
       } else {
-        where.push('s.slug = ?');
+        where.push('LOWER(s.slug) = LOWER(?)');
         params.push(store.trim());
       }
     }
 
-    if (minPrice && !Number.isNaN(Number(minPrice))) {
-      where.push('ROUND(p.selling_price * (1.0 - p.discount_percent / 100.0)) >= ?');
+    const effectivePriceExpr = 'ROUND(CAST(p.selling_price * (1.0 - COALESCE(p.discount_percent, 0) / 100.0) AS NUMERIC))';
+
+    if (minPrice !== '' && !Number.isNaN(Number(minPrice))) {
+      where.push(`${effectivePriceExpr} >= ?`);
       params.push(Number(minPrice));
     }
 
-    if (maxPrice && !Number.isNaN(Number(maxPrice))) {
-      where.push('ROUND(p.selling_price * (1.0 - p.discount_percent / 100.0)) <= ?');
+    if (maxPrice !== '' && !Number.isNaN(Number(maxPrice))) {
+      where.push(`${effectivePriceExpr} <= ?`);
       params.push(Number(maxPrice));
     }
 
-    if (minRating && !Number.isNaN(Number(minRating))) {
-      where.push('p.rating_avg >= ?');
+    if (minRating !== '' && !Number.isNaN(Number(minRating))) {
+      where.push('COALESCE(p.rating_avg, 0) >= ?');
       params.push(Number(minRating));
     }
 
-    if (minDiscount && !Number.isNaN(Number(minDiscount))) {
-      where.push('p.discount_percent >= ?');
+    if (minDiscount !== '' && !Number.isNaN(Number(minDiscount))) {
+      where.push('COALESCE(p.discount_percent, 0) >= ?');
       params.push(Number(minDiscount));
     }
 
@@ -1793,7 +1957,7 @@ export function createApiRouter() {
     }
 
     if (hasDiscount === 'true' || hasDiscount === '1') {
-      where.push('p.discount_percent > 0');
+      where.push('COALESCE(p.discount_percent, 0) > 0');
     }
 
     if (freeDelivery === 'true' || freeDelivery === '1') {
@@ -1806,31 +1970,22 @@ export function createApiRouter() {
     }
 
     if (flag === 'featured') where.push('p.is_featured = 1');
-    else if (flag === 'flash') where.push('(p.is_flash_sale = 1 OR p.discount_percent >= 8)');
+    else if (flag === 'flash') where.push('(p.is_flash_sale = 1 OR COALESCE(p.discount_percent, 0) >= 8)');
     else if (flag === 'trending') where.push('p.is_trending = 1');
     else if (flag === 'best') where.push('p.is_best_seller = 1');
     else if (flag === 'new') where.push('p.is_new_arrival = 1');
-    else if (flag === 'special') where.push('p.discount_percent > 0');
+    else if (flag === 'special') where.push('COALESCE(p.discount_percent, 0) > 0');
 
-    let orderBy = 'p.is_featured DESC, p.is_best_seller DESC, p.id ASC';
-    if (sort === 'popular') orderBy = 'sold_count DESC, p.is_best_seller DESC, p.id ASC';
-    else if (sort === 'price_asc') orderBy = 'ROUND(p.selling_price * (1.0 - p.discount_percent / 100.0)) ASC';
-    else if (sort === 'price_desc') orderBy = 'ROUND(p.selling_price * (1.0 - p.discount_percent / 100.0)) DESC';
-    else if (sort === 'rating') orderBy = 'p.rating_avg DESC, p.review_count DESC, p.id ASC';
+    let orderBy = 'COALESCE(sc.sold_qty, 0) DESC, p.is_best_seller DESC, p.is_featured DESC, p.rating_avg DESC, p.id DESC';
+    if (sort === 'recommended') orderBy = 'p.is_featured DESC, p.is_best_seller DESC, COALESCE(sc.sold_qty, 0) DESC, p.id DESC';
+    else if (sort === 'popular') orderBy = 'COALESCE(sc.sold_qty, 0) DESC, p.is_best_seller DESC, p.is_featured DESC, p.rating_avg DESC, p.id DESC';
+    else if (sort === 'price_asc') orderBy = `${effectivePriceExpr} ASC, p.id ASC`;
+    else if (sort === 'price_desc') orderBy = `${effectivePriceExpr} DESC, p.id DESC`;
+    else if (sort === 'rating') orderBy = 'COALESCE(p.rating_avg, 0) DESC, COALESCE(p.review_count, 0) DESC, p.id DESC';
     else if (sort === 'newest') orderBy = 'p.id DESC';
-    else if (sort === 'discount') orderBy = 'p.discount_percent DESC, p.id ASC';
-
-    const pageNum = Math.max(1, Number(page) || 1);
-    const limitNum = Math.min(200, Math.max(1, Number(limit) || 25));
-    const offset = (pageNum - 1) * limitNum;
-    const withFacets = includeFacets !== '0' && includeFacets !== 'false';
+    else if (sort === 'discount') orderBy = 'COALESCE(p.discount_percent, 0) DESC, p.id DESC';
 
     const whereSql = where.join(' AND ');
-
-    const facetWhere = category.trim()
-      ? ["p.status IN ('approved', 'published')", 'c.is_visible = 1', "s.status = 'active'", /^\d+$/.test(category.trim()) ? 'p.category_id = ?' : 'c.slug = ?']
-      : ["p.status IN ('approved', 'published')", 'c.is_visible = 1', "s.status = 'active'"];
-    const facetParams = category.trim() ? [/^\d+$/.test(category.trim()) ? Number(category.trim()) : category.trim()] : [];
 
     const [countRow, items, brandRows, subcategoryRows, sellerRows] = await Promise.all([
       db.get(`SELECT COUNT(*) as total
@@ -1849,21 +2004,22 @@ export function createApiRouter() {
          ORDER BY ${orderBy}
          LIMIT ? OFFSET ?`, ...params, limitNum, offset),
       withFacets
-        ? (db.all(`SELECT DISTINCT p.brand
+        ? (db.all(`SELECT TRIM(p.brand) as brand
              FROM products p
              JOIN categories c ON c.id = p.category_id
              JOIN stores s ON s.id = p.store_id
-             WHERE ${whereSql}
-             ORDER BY p.brand ASC`, ...params) as Promise<Array<{ brand: string }>>)
+             WHERE ${facetWhere.join(' AND ')} AND COALESCE(TRIM(p.brand), '') != ''
+             GROUP BY TRIM(p.brand)
+             ORDER BY LOWER(TRIM(p.brand)) ASC`, ...facetParams) as Promise<Array<{ brand: string }>>)
         : Promise.resolve([] as Array<{ brand: string }>),
       withFacets
-        ? db.all(`SELECT p.subcategory as name, COUNT(*) as product_count, MIN(p.image_url) as sample_image
+        ? db.all(`SELECT TRIM(p.subcategory) as name, COUNT(*) as product_count, MIN(p.image_url) as sample_image
              FROM products p
              JOIN categories c ON c.id = p.category_id
              JOIN stores s ON s.id = p.store_id
-             WHERE ${facetWhere.join(' AND ')} AND p.subcategory != ''
-             GROUP BY p.subcategory
-             ORDER BY product_count DESC, p.subcategory ASC`, ...facetParams)
+             WHERE ${facetWhere.join(' AND ')} AND COALESCE(TRIM(p.subcategory), '') != ''
+             GROUP BY TRIM(p.subcategory)
+             ORDER BY product_count DESC, TRIM(p.subcategory) ASC`, ...facetParams)
         : Promise.resolve([]),
       withFacets
         ? db.all(`SELECT s.slug, s.name, COUNT(*) as product_count
@@ -1876,15 +2032,36 @@ export function createApiRouter() {
         : Promise.resolve([]),
     ]);
 
+    // Deduplicate case-insensitive brand labels while keeping clean display casing
+    const seenBrands = new Set<string>();
+    const dedupedBrands: string[] = [];
+    for (const row of brandRows) {
+      const cleanBrand = String(row.brand || '').trim();
+      if (!cleanBrand) continue;
+      const key = cleanBrand.toLowerCase();
+      if (!seenBrands.has(key)) {
+        seenBrands.add(key);
+        dedupedBrands.push(cleanBrand);
+      }
+    }
+
+    const totalNum = Number(countRow?.total || 0);
     const payload = {
       items: (items as Array<Record<string, unknown>>).map((row) => stripPublicProductInternals(row)),
-      total: countRow.total,
+      total: totalNum,
       page: pageNum,
       limit: limitNum,
-      totalPages: Math.max(1, Math.ceil(countRow.total / limitNum)),
-      brands: brandRows.map((b) => b.brand),
+      totalPages: Math.max(1, Math.ceil(totalNum / limitNum)),
+      brands: dedupedBrands,
       subcategories: subcategoryRows,
       sellers: sellerRows,
+      resolvedCategory: resolvedCategory?.matchedCategory
+        ? {
+            id: Number(resolvedCategory.matchedCategory.id),
+            name: String(resolvedCategory.matchedCategory.name || ''),
+            slug: String(resolvedCategory.matchedCategory.slug || ''),
+          }
+        : null,
     };
 
     setPublicCached(cacheKey, payload);
@@ -3541,9 +3718,20 @@ export function createApiRouter() {
       return;
     }
 
-    const cat = (await db.get('SELECT slug FROM categories WHERE id = ?', Number(categoryId))) as { slug: string } | undefined;
+    const cleanCategoryId = parsePositiveIntId(categoryId);
+    if (!cleanCategoryId) {
+      res.status(400).json({ error: 'Please select a valid category.' });
+      return;
+    }
+    const cat = (await db.get('SELECT id, slug, is_visible FROM categories WHERE id = ?', cleanCategoryId)) as
+      | { id: number; slug: string; is_visible: number }
+      | undefined;
     if (!cat) {
-      res.status(400).json({ error: 'Invalid category.' });
+      res.status(400).json({ error: 'Selected category does not exist.' });
+      return;
+    }
+    if (Number(cat.is_visible) === 0) {
+      res.status(400).json({ error: 'Selected category is currently inactive. Please choose an active category.' });
       return;
     }
     const cleanImages = imgValidation.urls;
@@ -3763,9 +3951,20 @@ export function createApiRouter() {
     }
 
     if (categoryId !== undefined) {
-      const cat = (await db.get('SELECT id FROM categories WHERE id = ?', Number(categoryId)));
+      const cleanEditCatId = parsePositiveIntId(categoryId);
+      if (!cleanEditCatId) {
+        res.status(400).json({ error: 'Please select a valid category.' });
+        return;
+      }
+      const cat = (await db.get('SELECT id, is_visible FROM categories WHERE id = ?', cleanEditCatId)) as
+        | { id: number; is_visible: number }
+        | undefined;
       if (!cat) {
-        res.status(400).json({ error: 'Invalid category.' });
+        res.status(400).json({ error: 'Selected category does not exist.' });
+        return;
+      }
+      if (Number(cat.is_visible) === 0 && cleanEditCatId !== Number(existing.category_id)) {
+        res.status(400).json({ error: 'Cannot move product to an inactive category. Please choose an active category.' });
         return;
       }
     }
@@ -5552,24 +5751,119 @@ export function createApiRouter() {
     res.json({ category: updatedCat });
   }));
 
+  // Dedicated Category Image Upload (requires 'categories' permission, works from mobile gallery)
+  router.post('/admin/upload-category-image', requireAdminPermission('categories'), asyncHandler(async (req, res) => {
+    const { dataUrl } = req.body as { filename?: string; dataUrl?: string };
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      res.status(400).json({ error: 'Image data is required.' });
+      return;
+    }
+    const match = dataUrl.match(/^data:image\/(png|jpeg|jpg|webp|avif);base64,([A-Za-z0-9+/=]+)$/);
+    if (!match) {
+      res.status(400).json({ error: 'Supported image formats: PNG, JPG, WebP, or AVIF.' });
+      return;
+    }
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.byteLength === 0 || buffer.byteLength > 4 * 1024 * 1024) {
+      res.status(400).json({ error: 'Category image must be 4 MB or smaller.' });
+      return;
+    }
+    const detected = detectImageFormat(buffer);
+    if (!detected) {
+      res.status(400).json({ error: 'Uploaded file does not match a valid PNG, JPG, WebP, or AVIF image header.' });
+      return;
+    }
+    const dimCheck = validateImageDimensionsLimit(buffer, detected.ext);
+    if (!dimCheck.ok) {
+      res.status(400).json({ error: dimCheck.error });
+      return;
+    }
+    const fileName = `cat-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${detected.ext}`;
+    const url = await saveUploadedFile({
+      folder: 'assets',
+      fileName,
+      buffer,
+      mimeType: detected.mime,
+    });
+    await logActivity(req.user!.id, req.user!.name, 'admin', 'CATEGORY_IMAGE_UPLOADED', 'category', fileName, url);
+    res.status(201).json({ url });
+  }));
+
   router.delete('/admin/categories/:id', requireAdminPermission('categories'), asyncHandler(async (req, res) => {
     const id = parsePositiveIntId(req.params.id);
     if (!id) {
       res.status(400).json({ error: 'Invalid category ID.' });
       return;
     }
-    const prodCount = ((await db.get('SELECT COUNT(*) as c FROM products WHERE category_id = ?', id)) as { c: number }).c;
-    if (prodCount > 0) {
-      res.status(409).json({ error: `Cannot delete category with ${prodCount} assigned products. Reassign products first.` });
-      return;
-    }
-    await db.run('UPDATE categories SET parent_id = NULL WHERE parent_id = ?', id);
-    const del = await db.run('DELETE FROM categories WHERE id = ?', id);
-    if (del.changes === 0) {
+    const existing = (await db.get('SELECT id, name FROM categories WHERE id = ?', id)) as
+      | { id: number; name: string }
+      | undefined;
+    if (!existing) {
       res.status(404).json({ error: 'Category not found.' });
       return;
     }
-    await logActivity(req.user!.id, req.user!.name, 'admin', 'CATEGORY_DELETED', 'category', String(id), 'Deleted category');
+
+    const deactivate = req.query.deactivate === '1' || req.query.deactivate === 'true';
+    if (deactivate) {
+      await db.run('UPDATE categories SET is_visible = 0 WHERE id = ?', id);
+      await logActivity(req.user!.id, req.user!.name, 'admin', 'CATEGORY_DEACTIVATED', 'category', String(id), existing.name);
+      invalidatePublicCache();
+      broadcastPublicEvent('category:changed', { action: 'deactivated', categoryId: id });
+      res.json({ ok: true, deactivated: true });
+      return;
+    }
+
+    const prodCount = Number(((await db.get('SELECT COUNT(*) as c FROM products WHERE category_id = ?', id)) as { c: number }).c || 0);
+    const childCount = Number(((await db.get('SELECT COUNT(*) as c FROM categories WHERE parent_id = ?', id)) as { c: number }).c || 0);
+
+    const rawReassign = req.query.reassignTo;
+    if (rawReassign !== undefined && String(rawReassign).trim() !== '') {
+      const targetId = parsePositiveIntId(rawReassign);
+      if (!targetId || targetId === id) {
+        res.status(400).json({ error: 'Select a different valid target category to reassign products.' });
+        return;
+      }
+      const targetCat = (await db.get('SELECT id, name FROM categories WHERE id = ?', targetId)) as
+        | { id: number; name: string }
+        | undefined;
+      if (!targetCat) {
+        res.status(400).json({ error: 'Target reassignment category not found.' });
+        return;
+      }
+      await db.transaction(async (tx) => {
+        if (prodCount > 0) {
+          await tx.run("UPDATE products SET category_id = ?, updated_at = datetime('now') WHERE category_id = ?", targetId, id);
+        }
+        await tx.run('UPDATE categories SET parent_id = ? WHERE parent_id = ?', targetId, id);
+        await tx.run('DELETE FROM categories WHERE id = ?', id);
+      });
+      await logActivity(
+        req.user!.id,
+        req.user!.name,
+        'admin',
+        'CATEGORY_REASSIGNED_AND_DELETED',
+        'category',
+        String(id),
+        `Reassigned ${prodCount} products from ${existing.name} to ${targetCat.name} and deleted category`
+      );
+      invalidatePublicCache();
+      broadcastPublicEvent('category:changed', { action: 'deleted', categoryId: id, reassignedTo: targetId });
+      res.json({ ok: true, reassignedCount: prodCount, reassignedTo: targetId });
+      return;
+    }
+
+    if (prodCount > 0) {
+      res.status(409).json({
+        error: `Cannot delete category with ${prodCount} assigned products. Reassign products or deactivate the category first.`,
+        productCount: prodCount,
+        childCount,
+      });
+      return;
+    }
+
+    await db.run('UPDATE categories SET parent_id = NULL WHERE parent_id = ?', id);
+    await db.run('DELETE FROM categories WHERE id = ?', id);
+    await logActivity(req.user!.id, req.user!.name, 'admin', 'CATEGORY_DELETED', 'category', String(id), existing.name);
     invalidatePublicCache();
     broadcastPublicEvent('category:changed', { action: 'deleted', categoryId: id });
     res.json({ ok: true });

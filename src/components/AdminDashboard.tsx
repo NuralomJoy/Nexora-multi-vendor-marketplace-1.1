@@ -439,6 +439,9 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
   const [popularCatsAutoRank, setPopularCatsAutoRank] = useState(true);
   const [popularCatsBusy, setPopularCatsBusy] = useState(false);
   const [catImgUploading, setCatImgUploading] = useState(false);
+  const [catSearchQuery, setCatSearchQuery] = useState('');
+  const [catFilterMode, setCatFilterMode] = useState<'all' | 'top' | 'sub' | 'active' | 'hidden'>('all');
+  const [deleteCatModal, setDeleteCatModal] = useState<{ category: Category; reassignTo: string; busy: boolean } | null>(null);
 
   // New Coupon
   const [cpCode, setCpCode] = useState('');
@@ -3857,8 +3860,8 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                   notify('Please choose an image file (PNG, JPG, WebP, or AVIF).');
                   return;
                 }
-                if (file.size > 2 * 1024 * 1024) {
-                  notify('Category image must be 2 MB or smaller.');
+                if (file.size > 4 * 1024 * 1024) {
+                  notify('Category image must be 4 MB or smaller.');
                   return;
                 }
                 setCatImgUploading(true);
@@ -3869,7 +3872,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                     reader.onerror = () => reject(new Error('Failed to read image file.'));
                     reader.readAsDataURL(file);
                   });
-                  const uploaded = await apiFetch<{ url: string }>('/admin/upload-asset', {
+                  const uploaded = await apiFetch<{ url: string }>('/admin/upload-category-image', {
                     method: 'POST',
                     body: JSON.stringify({ filename: file.name, dataUrl }),
                   });
@@ -4061,11 +4064,11 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                         placeholder="https://... or upload"
                         className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                       />
-                      <label className="px-2.5 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-[11px] font-semibold cursor-pointer shrink-0 flex items-center">
-                        <span>{catImgUploading ? '...' : 'Upload'}</span>
+                      <label className="px-2.5 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 hover:border-[#0755E9] text-[11px] font-semibold cursor-pointer shrink-0 flex items-center">
+                        <span>{catImgUploading ? 'Uploading...' : 'Gallery'}</span>
                         <input
                           type="file"
-                          accept="image/png,image/jpeg,image/webp,image/avif"
+                          accept="image/*"
                           className="hidden"
                           disabled={catImgUploading}
                           onChange={(e) => {
@@ -4076,12 +4079,20 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                         />
                       </label>
                     </div>
+                    {newCatImageUrl && (
+                      <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[#667085]">
+                        <img src={newCatImageUrl} alt="New category preview" className="w-8 h-8 rounded-lg object-cover border border-[#E4E7EC]" />
+                        <button type="button" onClick={() => setNewCatImageUrl('')} className="text-rose-600 hover:underline cursor-pointer">
+                          Remove
+                        </button>
+                      </div>
+                    )}
                   </div>
                   <div className="flex-1 min-w-[180px]">
                     <label className="block text-xs font-medium mb-1">Description</label>
                     <input value={newCatDesc} onChange={(e) => setNewCatDesc(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs" />
                   </div>
-                  <button type="submit" className="px-4 py-2 rounded-lg bg-[#1746A2] text-white text-xs font-semibold cursor-pointer">
+                  <button type="submit" className="px-4 py-2 rounded-lg bg-[#1746A2] hover:bg-[#0755E9] text-white text-xs font-semibold cursor-pointer">
                     + Add Category
                   </button>
                 </form>
@@ -4125,11 +4136,24 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                         className="px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs bg-white dark:bg-slate-800 w-40"
                       >
                         <option value="">None (Top Level)</option>
-                        {data.categories
-                          .filter((c) => c.id !== editingCatId)
-                          .map((c) => (
-                            <option key={c.id} value={String(c.id)}>{c.name}</option>
-                          ))}
+                        {(() => {
+                          const blockedIds = new Set<number>([editingCatId]);
+                          const queue = [editingCatId];
+                          while (queue.length > 0) {
+                            const cur = queue.pop()!;
+                            for (const child of data.categories) {
+                              if (child.parent_id === cur && !blockedIds.has(child.id)) {
+                                blockedIds.add(child.id);
+                                queue.push(child.id);
+                              }
+                            }
+                          }
+                          return data.categories
+                            .filter((c) => !blockedIds.has(c.id))
+                            .map((c) => (
+                              <option key={c.id} value={String(c.id)}>{c.name}</option>
+                            ));
+                        })()}
                       </select>
                     </div>
                     <div>
@@ -4158,11 +4182,11 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                           placeholder="https://... or upload"
                           className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                         />
-                        <label className="px-2.5 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-[11px] font-semibold cursor-pointer shrink-0 flex items-center">
-                          <span>{catImgUploading ? '...' : 'Upload'}</span>
+                        <label className="px-2.5 py-2 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 hover:border-[#0755E9] text-[11px] font-semibold cursor-pointer shrink-0 flex items-center">
+                          <span>{catImgUploading ? 'Uploading...' : 'Gallery'}</span>
                           <input
                             type="file"
-                            accept="image/png,image/jpeg,image/webp,image/avif"
+                            accept="image/*"
                             className="hidden"
                             disabled={catImgUploading}
                             onChange={(e) => {
@@ -4198,134 +4222,356 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                   </form>
                 )}
 
-                <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl overflow-x-auto">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-[#F8FAFC] dark:bg-slate-800 border-b border-[#E4E7EC] dark:border-slate-700 text-[#667085] dark:text-slate-400">
-                      <tr>
-                        <th className="p-3">Order</th>
-                        <th className="p-3">Category</th>
-                        <th className="p-3">Top 10</th>
-                        <th className="p-3 text-right">Active / Total</th>
-                        <th className="p-3">Featured</th>
-                        <th className="p-3">Visibility</th>
-                        <th className="p-3 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
-                      {data.categories.map((c) => {
-                        const parentName = c.parent_id ? data.categories.find((p) => p.id === c.parent_id)?.name : null;
-                        const activeCnt = getActiveCount(c);
-                        const homeRank = rankById.get(c.id);
-                        return (
-                        <tr key={c.id} className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/40">
-                          <td className="p-3 tabular-nums">{c.sort_order}</td>
-                          <td className="p-3 font-semibold text-[#101828] dark:text-slate-100">
-                            <div className="flex items-center gap-2.5">
-                              {c.image_url ? (
-                                <img
-                                  src={c.image_url}
-                                  alt={c.name}
-                                  className="w-7 h-7 rounded-lg object-cover border border-[#E4E7EC] dark:border-slate-700 shrink-0"
-                                />
-                              ) : (
-                                <span className="w-7 h-7 rounded-lg bg-[#EAF2FF] dark:bg-blue-950/40 text-[#0755E9] flex items-center justify-center shrink-0 text-[10px] font-bold">
-                                  {(c.icon_name || 'P').slice(0, 2)}
-                                </span>
-                              )}
-                              <div>
-                                <span>{c.name}</span>
-                                {parentName && <span className="ml-2 text-[11px] font-normal text-[#667085] dark:text-slate-400">({parentName})</span>}
-                                <p className="text-[10px] font-normal text-[#667085] dark:text-slate-400">{c.icon_name || 'Package'}</p>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="p-3 tabular-nums text-[11px] font-semibold text-[#1746A2] dark:text-blue-400">
-                            {homeRank ? `#${homeRank}` : '—'}
-                          </td>
-                          <td className="p-3 text-right tabular-nums">
-                            <span className="font-semibold text-[#101828] dark:text-slate-100">{activeCnt}</span>
-                            {activeCnt !== c.product_count && (
-                              <span className="text-[#667085] dark:text-slate-400"> / {c.product_count}</span>
+                {/* Search & Filter Toolbar */}
+                {(() => {
+                  const q = catSearchQuery.trim().toLowerCase();
+                  const filteredCategories = data.categories.filter((c) => {
+                    if (catFilterMode === 'top' && c.parent_id) return false;
+                    if (catFilterMode === 'sub' && !c.parent_id) return false;
+                    if (catFilterMode === 'active' && c.is_visible === 0) return false;
+                    if (catFilterMode === 'hidden' && c.is_visible !== 0) return false;
+                    if (!q) return true;
+                    const parentName = c.parent_id ? data.categories.find((p) => p.id === c.parent_id)?.name || '' : '';
+                    return (
+                      c.name.toLowerCase().includes(q) ||
+                      c.slug.toLowerCase().includes(q) ||
+                      (c.description || '').toLowerCase().includes(q) ||
+                      parentName.toLowerCase().includes(q)
+                    );
+                  });
+
+                  const childCountMap = new Map<number, number>();
+                  for (const c of data.categories) {
+                    if (c.parent_id) {
+                      childCountMap.set(c.parent_id, (childCountMap.get(c.parent_id) || 0) + 1);
+                    }
+                  }
+
+                  return (
+                    <div className="space-y-3">
+                      <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="relative flex-1 min-w-[200px]">
+                          <Search className="w-3.5 h-3.5 text-[#98A2B3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="search"
+                            value={catSearchQuery}
+                            onChange={(e) => setCatSearchQuery(e.target.value)}
+                            placeholder="Search categories by name, slug, or parent..."
+                            className="w-full pl-9 pr-3 py-2 rounded-xl border border-[#E4E7EC] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-xs focus:outline-none focus:border-[#0755E9]"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {(
+                            [
+                              { id: 'all', label: `All (${data.categories.length})` },
+                              { id: 'top', label: 'Top-Level' },
+                              { id: 'sub', label: 'Subcategories' },
+                              { id: 'active', label: 'Active' },
+                              { id: 'hidden', label: 'Hidden' },
+                            ] as const
+                          ).map((pill) => (
+                            <button
+                              key={pill.id}
+                              type="button"
+                              onClick={() => setCatFilterMode(pill.id)}
+                              className={`px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer border transition-colors ${
+                                catFilterMode === pill.id
+                                  ? 'bg-[#0755E9] text-white border-[#0755E9]'
+                                  : 'bg-[#F8FAFC] dark:bg-slate-800 text-[#475467] dark:text-slate-300 border-[#E4E7EC] dark:border-slate-700 hover:border-[#0755E9]'
+                              }`}
+                            >
+                              {pill.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl overflow-x-auto">
+                        <table className="w-full text-xs text-left">
+                          <thead className="bg-[#F8FAFC] dark:bg-slate-800 border-b border-[#E4E7EC] dark:border-slate-700 text-[#667085] dark:text-slate-400">
+                            <tr>
+                              <th className="p-3">Order</th>
+                              <th className="p-3">Category</th>
+                              <th className="p-3">Top 10</th>
+                              <th className="p-3 text-right">Active / Total</th>
+                              <th className="p-3">Featured</th>
+                              <th className="p-3">Status</th>
+                              <th className="p-3 text-right">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
+                            {filteredCategories.length === 0 ? (
+                              <tr>
+                                <td colSpan={7} className="p-8 text-center text-[#667085] dark:text-slate-400">
+                                  No categories match your search or filter.
+                                </td>
+                              </tr>
+                            ) : (
+                              filteredCategories.map((c) => {
+                                const parentName = c.parent_id ? data.categories.find((p) => p.id === c.parent_id)?.name : null;
+                                const subCount = childCountMap.get(c.id) || 0;
+                                const activeCnt = getActiveCount(c);
+                                const homeRank = rankById.get(c.id);
+                                return (
+                                  <tr key={c.id} className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/40">
+                                    <td className="p-3 tabular-nums">{c.sort_order}</td>
+                                    <td className="p-3 font-semibold text-[#101828] dark:text-slate-100">
+                                      <div className="flex items-center gap-2.5">
+                                        {c.image_url ? (
+                                          <img
+                                            src={c.image_url}
+                                            alt={c.name}
+                                            className="w-8 h-8 rounded-lg object-cover border border-[#E4E7EC] dark:border-slate-700 shrink-0"
+                                          />
+                                        ) : (
+                                          <span className="w-8 h-8 rounded-lg bg-[#EAF2FF] dark:bg-blue-950/40 text-[#0755E9] flex items-center justify-center shrink-0 text-[10px] font-bold">
+                                            {(c.icon_name || 'P').slice(0, 2)}
+                                          </span>
+                                        )}
+                                        <div className="min-w-0">
+                                          <div className="flex items-center gap-1.5 flex-wrap">
+                                            {parentName && <span className="text-[#98A2B3] font-normal">└</span>}
+                                            <span>{c.name}</span>
+                                            {parentName && (
+                                              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[#667085] dark:text-slate-400">
+                                                under {parentName}
+                                              </span>
+                                            )}
+                                            {subCount > 0 && (
+                                              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#EAF2FF] dark:bg-blue-950/40 text-[#0755E9] dark:text-blue-300 tabular-nums">
+                                                {subCount} sub
+                                              </span>
+                                            )}
+                                          </div>
+                                          <p className="text-[10px] font-mono font-normal text-[#667085] dark:text-slate-400">
+                                            /{c.slug} · {c.icon_name || 'Package'}
+                                          </p>
+                                        </div>
+                                      </div>
+                                    </td>
+                                    <td className="p-3 tabular-nums text-[11px] font-semibold text-[#1746A2] dark:text-blue-400">
+                                      {homeRank ? `#${homeRank}` : '—'}
+                                    </td>
+                                    <td className="p-3 text-right tabular-nums">
+                                      <span className="font-semibold text-[#101828] dark:text-slate-100">{activeCnt}</span>
+                                      {activeCnt !== c.product_count && (
+                                        <span className="text-[#667085] dark:text-slate-400"> / {c.product_count}</span>
+                                      )}
+                                    </td>
+                                    <td className="p-3">
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          try {
+                                            await apiFetch(`/admin/categories/${c.id}`, {
+                                              method: 'PUT',
+                                              body: JSON.stringify({ isFeatured: c.is_featured === 0 }),
+                                            });
+                                            await loadAdmin(true);
+                                            onRefreshBootstrap();
+                                          } catch (err) {
+                                            notify(err instanceof Error ? err.message : 'Unable to update featured flag.');
+                                          }
+                                        }}
+                                        className={`text-xs font-semibold cursor-pointer ${c.is_featured ? 'text-[#1746A2] dark:text-blue-400' : 'text-[#667085] dark:text-slate-400'}`}
+                                      >
+                                        {c.is_featured ? 'Featured' : 'Standard'}
+                                      </button>
+                                    </td>
+                                    <td className="p-3">
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          try {
+                                            await apiFetch(`/admin/categories/${c.id}`, {
+                                              method: 'PUT',
+                                              body: JSON.stringify({ isVisible: c.is_visible === 0 }),
+                                            });
+                                            notify(c.is_visible === 0 ? `"${c.name}" activated.` : `"${c.name}" hidden.`);
+                                            await loadAdmin(true);
+                                            onRefreshBootstrap();
+                                          } catch (err) {
+                                            notify(err instanceof Error ? err.message : 'Unable to update visibility.');
+                                          }
+                                        }}
+                                        className={`text-xs font-semibold cursor-pointer ${c.is_visible ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#667085] dark:text-slate-400'}`}
+                                      >
+                                        {c.is_visible ? 'Active' : 'Hidden'}
+                                      </button>
+                                    </td>
+                                    <td className="p-3 text-right space-x-2.5 whitespace-nowrap">
+                                      {!c.parent_id && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setNewCatParentId(String(c.id));
+                                            document.getElementById('admin-new-cat-parent')?.focus();
+                                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                                            notify(`Adding subcategory under "${c.name}".`);
+                                          }}
+                                          className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline cursor-pointer"
+                                        >
+                                          + Sub
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingCatId(c.id);
+                                          setEditCatName(c.name);
+                                          setEditCatDesc(c.description || '');
+                                          setEditCatParentId(c.parent_id ? String(c.parent_id) : '');
+                                          setEditCatSortOrder(String(c.sort_order ?? 0));
+                                          setEditCatIconName(c.icon_name || 'Package');
+                                          setEditCatImageUrl(c.image_url || '');
+                                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                                        }}
+                                        className="text-[#1746A2] dark:text-blue-400 font-semibold hover:underline cursor-pointer"
+                                      >
+                                        Edit
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          if (Number(c.product_count || 0) > 0) {
+                                            const defaultTarget = data.categories.find((x) => x.id !== c.id);
+                                            setDeleteCatModal({
+                                              category: c,
+                                              reassignTo: defaultTarget ? String(defaultTarget.id) : '',
+                                              busy: false,
+                                            });
+                                            return;
+                                          }
+                                          try {
+                                            await apiFetch(`/admin/categories/${c.id}`, { method: 'DELETE' });
+                                            notify(`Category "${c.name}" deleted.`);
+                                            await loadAdmin();
+                                            onRefreshBootstrap();
+                                          } catch (err) {
+                                            notify(err instanceof Error ? err.message : 'Cannot delete category.');
+                                          }
+                                        }}
+                                        className="text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                                      >
+                                        Delete
+                                      </button>
+                                    </td>
+                                  </tr>
+                                );
+                              })
                             )}
-                          </td>
-                          <td className="p-3">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await apiFetch(`/admin/categories/${c.id}`, {
-                                    method: 'PUT',
-                                    body: JSON.stringify({ isFeatured: c.is_featured === 0 }),
-                                  });
-                                  await loadAdmin(true);
-                                  onRefreshBootstrap();
-                                } catch (err) {
-                                  notify(err instanceof Error ? err.message : 'Unable to update featured flag.');
-                                }
-                              }}
-                              className={`text-xs font-semibold cursor-pointer ${c.is_featured ? 'text-[#1746A2] dark:text-blue-400' : 'text-[#667085] dark:text-slate-400'}`}
-                            >
-                              {c.is_featured ? 'Featured' : 'Standard'}
-                            </button>
-                          </td>
-                          <td className="p-3">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await apiFetch(`/admin/categories/${c.id}`, {
-                                    method: 'PUT',
-                                    body: JSON.stringify({ isVisible: c.is_visible === 0 }),
-                                  });
-                                  await loadAdmin(true);
-                                  onRefreshBootstrap();
-                                } catch (err) {
-                                  notify(err instanceof Error ? err.message : 'Unable to update visibility.');
-                                }
-                              }}
-                              className={`text-xs font-semibold cursor-pointer ${c.is_visible ? 'text-emerald-700 dark:text-emerald-400' : 'text-[#667085] dark:text-slate-400'}`}
-                            >
-                              {c.is_visible ? 'Visible' : 'Hidden'}
-                            </button>
-                          </td>
-                          <td className="p-3 text-right space-x-3 whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingCatId(c.id);
-                                setEditCatName(c.name);
-                                setEditCatDesc(c.description || '');
-                                setEditCatParentId(c.parent_id ? String(c.parent_id) : '');
-                                setEditCatSortOrder(String(c.sort_order ?? 0));
-                                setEditCatIconName(c.icon_name || 'Package');
-                                setEditCatImageUrl(c.image_url || '');
-                              }}
-                              className="text-[#1746A2] dark:text-blue-400 font-semibold hover:underline cursor-pointer"
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await apiFetch(`/admin/categories/${c.id}`, { method: 'DELETE' });
-                                  await loadAdmin();
-                                  onRefreshBootstrap();
-                                } catch (err) {
-                                  notify(err instanceof Error ? err.message : 'Cannot delete');
-                                }
-                              }}
-                              className="text-red-600 dark:text-red-400 hover:underline cursor-pointer"
-                            >
-                              Delete
-                            </button>
-                          </td>
-                        </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Safe Category Delete / Reassign / Deactivate Modal */}
+                {deleteCatModal && (
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+                    onClick={() => !deleteCatModal.busy && setDeleteCatModal(null)}
+                  >
+                    <div
+                      className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-700 p-5 space-y-4 shadow-2xl"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div>
+                        <h3 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
+                          Protect Products in &ldquo;{deleteCatModal.category.name}&rdquo;
+                        </h3>
+                        <p className="text-xs text-[#667085] dark:text-slate-400 mt-1">
+                          This category currently has <strong className="text-[#101828] dark:text-white tabular-nums">{deleteCatModal.category.product_count}</strong> assigned products. Choose a safe action instead of deleting products:
+                        </p>
+                      </div>
+
+                      <div className="space-y-2">
+                        <label htmlFor="reassign-cat-select" className="block text-xs font-semibold text-[#101828] dark:text-slate-200">
+                          Option 1: Reassign products &amp; delete category
+                        </label>
+                        <select
+                          id="reassign-cat-select"
+                          value={deleteCatModal.reassignTo}
+                          disabled={deleteCatModal.busy}
+                          onChange={(e) => setDeleteCatModal((prev) => (prev ? { ...prev, reassignTo: e.target.value } : null))}
+                          className="w-full px-3 py-2 rounded-xl border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                        >
+                          {data.categories
+                            .filter((x) => x.id !== deleteCatModal.category.id)
+                            .map((x) => (
+                              <option key={x.id} value={String(x.id)}>
+                                {x.name} ({x.product_count} products)
+                              </option>
+                            ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={deleteCatModal.busy || !deleteCatModal.reassignTo}
+                          onClick={async () => {
+                            setDeleteCatModal((prev) => (prev ? { ...prev, busy: true } : null));
+                            try {
+                              await apiFetch(
+                                `/admin/categories/${deleteCatModal.category.id}?reassignTo=${encodeURIComponent(deleteCatModal.reassignTo)}`,
+                                { method: 'DELETE' }
+                              );
+                              notify(`Products reassigned and "${deleteCatModal.category.name}" deleted.`);
+                              setDeleteCatModal(null);
+                              await loadAdmin();
+                              onRefreshBootstrap();
+                            } catch (err) {
+                              notify(err instanceof Error ? err.message : 'Unable to reassign category.');
+                              setDeleteCatModal((prev) => (prev ? { ...prev, busy: false } : null));
+                            }
+                          }}
+                          className="w-full py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Reassign Products &amp; Delete
+                        </button>
+                      </div>
+
+                      <div className="pt-3 border-t border-[#E4E7EC] dark:border-slate-800 space-y-2">
+                        <p className="text-xs font-semibold text-[#101828] dark:text-slate-200">
+                          Option 2: Deactivate (hide from storefront safely)
+                        </p>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            disabled={deleteCatModal.busy}
+                            onClick={async () => {
+                              setDeleteCatModal((prev) => (prev ? { ...prev, busy: true } : null));
+                              try {
+                                await apiFetch(`/admin/categories/${deleteCatModal.category.id}?deactivate=1`, {
+                                  method: 'DELETE',
+                                });
+                                notify(`"${deleteCatModal.category.name}" hidden safely.`);
+                                setDeleteCatModal(null);
+                                await loadAdmin();
+                                onRefreshBootstrap();
+                              } catch (err) {
+                                notify(err instanceof Error ? err.message : 'Unable to deactivate category.');
+                                setDeleteCatModal((prev) => (prev ? { ...prev, busy: false } : null));
+                              }
+                            }}
+                            className="flex-1 py-2 rounded-xl bg-[#0755E9] hover:bg-[#0645C4] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Deactivate Category
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deleteCatModal.busy}
+                            onClick={() => setDeleteCatModal(null)}
+                            className="px-4 py-2 rounded-xl border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
               );
             })()}

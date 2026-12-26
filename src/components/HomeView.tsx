@@ -878,35 +878,84 @@ export const HomeView = React.memo(function HomeView({
             </div>
 
             {/* Categories Grid (2 cols on mobile, 4-6 cols on desktop) */}
-            <div className="p-4 sm:p-6 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
-              {categories
-                .filter((c) =>
-                  !categorySearchTerm.trim() ||
-                  c.name.toLowerCase().includes(categorySearchTerm.trim().toLowerCase()) ||
-                  c.slug.toLowerCase().includes(categorySearchTerm.trim().toLowerCase())
-                )
-                .map((cat, idx) => (
-                  <a
-                    key={cat.id}
-                    href={`/category/${encodeURIComponent(cat.slug)}`}
-                    onClick={spaLinkHandler(() => {
-                      setAllCategoriesModalOpen(false);
-                      onNavigate({ name: 'catalog', category: cat.slug });
-                    })}
-                    className="group p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 hover:border-[#0755E9] dark:hover:border-blue-500 hover:bg-blue-50/20 dark:hover:bg-blue-950/20 text-center flex flex-col items-center justify-center gap-2.5 transition-all duration-200 hover:shadow-md cursor-pointer"
-                  >
-                    <CategoryCardVisual cat={cat} tint={CATEGORY_TINTS[idx % CATEGORY_TINTS.length]} />
-                    <div className="min-w-0 w-full">
-                      <p className="font-display font-bold text-xs text-[#17233C] dark:text-white truncate group-hover:text-[#0755E9]">
-                        {cat.name}
-                      </p>
-                      <p className="text-[10px] text-[#64748B] dark:text-slate-400 mt-0.5 tabular-nums">
-                        {cat.product_count} {isBn ? 'পণ্য' : cat.product_count === 1 ? 'Product' : 'Products'}
-                      </p>
+            {(() => {
+              const uniqueMap = new Map<number, typeof categories[number]>();
+              for (const c of categories) {
+                if (c && Number.isInteger(c.id) && !uniqueMap.has(c.id)) {
+                  uniqueMap.set(c.id, c);
+                }
+              }
+              const uniqueCats = Array.from(uniqueMap.values());
+              const query = categorySearchTerm.trim().toLowerCase();
+              const filteredCats = uniqueCats.filter((c) => {
+                if (!query) return true;
+                const parentName = c.parent_id ? uniqueMap.get(c.parent_id)?.name || '' : '';
+                return (
+                  c.name.toLowerCase().includes(query) ||
+                  c.slug.toLowerCase().includes(query) ||
+                  parentName.toLowerCase().includes(query)
+                );
+              });
+
+              if (filteredCats.length === 0) {
+                return (
+                  <div className="p-10 sm:p-14 text-center flex flex-col items-center justify-center gap-3">
+                    <div className="w-12 h-12 rounded-2xl bg-[#F2F6FC] dark:bg-slate-800 flex items-center justify-center text-[#0755E9]">
+                      <Search className="w-5 h-5" />
                     </div>
-                  </a>
-                ))}
-            </div>
+                    <p className="font-display font-bold text-sm text-[#17233C] dark:text-white">
+                      {isBn
+                        ? `"${categorySearchTerm.trim()}" এর জন্য কোনো ক্যাটাগরি পাওয়া যায়নি`
+                        : `No categories found for "${categorySearchTerm.trim()}"`}
+                    </p>
+                    <p className="text-xs text-[#64748B] dark:text-slate-400">
+                      {isBn ? 'অন্য একটি নাম দিয়ে খুঁজুন অথবা সব ক্যাটাগরি দেখুন।' : 'Try another keyword or clear your search to view all categories.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setCategorySearchTerm('')}
+                      className="mt-1 min-h-[38px] px-4 rounded-xl bg-[#0755E9] hover:bg-[#1746A2] text-white text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      {isBn ? 'সার্চ মুছে ফেলুন' : 'Clear Search'}
+                    </button>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="p-4 sm:p-6 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
+                  {filteredCats.map((cat, idx) => {
+                    const parentCat = cat.parent_id ? uniqueMap.get(cat.parent_id) : undefined;
+                    return (
+                      <a
+                        key={cat.id}
+                        href={`/category/${encodeURIComponent(cat.slug)}`}
+                        onClick={spaLinkHandler(() => {
+                          setAllCategoriesModalOpen(false);
+                          onNavigate({ name: 'catalog', category: cat.slug });
+                        })}
+                        className="group p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 hover:border-[#0755E9] dark:hover:border-blue-500 hover:bg-blue-50/20 dark:hover:bg-blue-950/20 text-center flex flex-col items-center justify-center gap-2.5 transition-all duration-200 hover:shadow-md cursor-pointer"
+                      >
+                        <CategoryCardVisual cat={cat} tint={CATEGORY_TINTS[idx % CATEGORY_TINTS.length]} />
+                        <div className="min-w-0 w-full">
+                          {parentCat && (
+                            <p className="text-[10px] font-medium text-[#0755E9] dark:text-blue-400 truncate mb-0.5">
+                              {parentCat.name}
+                            </p>
+                          )}
+                          <p className="font-display font-bold text-xs text-[#17233C] dark:text-white truncate group-hover:text-[#0755E9]">
+                            {cat.name}
+                          </p>
+                          <p className="text-[10px] text-[#64748B] dark:text-slate-400 mt-0.5 tabular-nums">
+                            {cat.product_count} {isBn ? 'পণ্য' : cat.product_count === 1 ? 'Product' : 'Products'}
+                          </p>
+                        </div>
+                      </a>
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

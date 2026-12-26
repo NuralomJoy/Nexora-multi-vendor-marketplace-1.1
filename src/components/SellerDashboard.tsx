@@ -68,6 +68,113 @@ function parseSellerVariantsText(p: Product): string {
   return '';
 }
 
+const CURATED_SUBCATEGORIES: Array<{ match: RegExp; items: string[] }> = [
+  { match: /mobile|phone|smartphone/i, items: ['Smartphones', 'Feature Phones', 'Chargers & Adapters', 'Power Banks', 'Screen Protectors', 'Phone Cases', 'Wireless Earbuds'] },
+  { match: /computer|laptop|pc|gaming/i, items: ['Laptops', 'Desktop PCs', 'Monitors', 'Keyboards & Mice', 'SSD & Storage', 'Networking & Routers', 'Printers'] },
+  { match: /electronic|audio|tv|camera|gadget|accessor/i, items: ['Wireless Earbuds', 'Smartwatches', 'Bluetooth Speakers', 'Headphones', 'Cameras & Lenses', 'Smart TVs', 'Cables & Hubs'] },
+  { match: /men|shirt|panjabi/i, items: ['Shirts', 'T-Shirts', 'Panjabi', 'Jeans & Trousers', 'Formal Wear', 'Sneakers', 'Watches & Belts'] },
+  { match: /women|saree|salwar|kurti|dress/i, items: ['Sarees', 'Salwar Kameez', 'Kurtis & Tops', 'Abayas & Hijabs', 'Handbags', 'Heels & Flats', 'Western Wear'] },
+  { match: /fashion|cloth|apparel|shoe|footwear|bag|watch|jewel|kid|baby/i, items: ['Tops & Shirts', 'Bottoms', 'Footwear', 'Bags & Backpacks', 'Watches', 'Jewelry', 'Accessories'] },
+  { match: /home|living|furniture|decor|kitchen|appliance/i, items: ['Kitchen Appliances', 'Cookware', 'Bedsheets & Bedding', 'Lighting & Lamps', 'Home Decor', 'Storage & Organizers', 'Fans & Air Coolers'] },
+  { match: /beauty|skin|personal|hair|fragrance|makeup|cosmetic/i, items: ['Skincare & Serums', 'Face Wash & Cleansers', 'Sunscreen', 'Makeup & Lipsticks', 'Hair Care', 'Perfumes & Attar', 'Grooming Kits'] },
+  { match: /grocery|food|beverage|tea|spice|rice|oil|organic/i, items: ['Rice & Grains', 'Cooking Oil', 'Spices & Masala', 'Tea & Coffee', 'Snacks & Biscuits', 'Organic Honey', 'Beverages'] },
+];
+
+interface HierarchicalCategoryOption {
+  cat: Category;
+  depth: number;
+  label: string;
+  isHidden: boolean;
+}
+
+function buildHierarchicalCategoryOptions(allCats: Category[], preserveId?: number | null): HierarchicalCategoryOption[] {
+  const uniqueById = new Map<number, Category>();
+  for (const c of allCats) {
+    if (c && Number.isInteger(c.id) && c.id > 0 && !uniqueById.has(c.id)) {
+      uniqueById.set(c.id, c);
+    }
+  }
+  const eligible = Array.from(uniqueById.values()).filter(
+    (c) => c.is_visible !== 0 || (preserveId != null && c.id === preserveId)
+  );
+  const eligibleIds = new Set(eligible.map((c) => c.id));
+  const childrenByParent = new Map<number | null, Category[]>();
+  for (const c of eligible) {
+    const parentKey = c.parent_id != null && c.parent_id !== c.id && eligibleIds.has(c.parent_id) ? c.parent_id : null;
+    const list = childrenByParent.get(parentKey) || [];
+    list.push(c);
+    childrenByParent.set(parentKey, list);
+  }
+  for (const list of childrenByParent.values()) {
+    list.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0) || a.name.localeCompare(b.name));
+  }
+
+  const ordered: HierarchicalCategoryOption[] = [];
+  const visited = new Set<number>();
+  const walk = (parentId: number | null, depth: number) => {
+    const list = childrenByParent.get(parentId) || [];
+    for (const c of list) {
+      if (visited.has(c.id)) continue;
+      visited.add(c.id);
+      const isHidden = c.is_visible === 0;
+      const prefix = depth > 0 ? `${'\u00A0\u00A0'.repeat(depth)}↳ ` : '';
+      ordered.push({
+        cat: c,
+        depth,
+        label: `${prefix}${c.name}${isHidden ? ' (Hidden)' : ''}`,
+        isHidden,
+      });
+      walk(c.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  // Catch any orphaned cycle nodes just in case
+  for (const c of eligible) {
+    if (!visited.has(c.id)) {
+      ordered.push({
+        cat: c,
+        depth: 0,
+        label: `${c.name}${c.is_visible === 0 ? ' (Hidden)' : ''}`,
+        isHidden: c.is_visible === 0,
+      });
+    }
+  }
+  return ordered;
+}
+
+function getSubcategorySuggestions(selectedCatId: number, allCats: Category[]): string[] {
+  const seen = new Set<string>();
+  const results: string[] = [];
+  const add = (val: string) => {
+    const trimmed = val.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push(trimmed);
+  };
+
+  const selected = allCats.find((c) => c.id === selectedCatId);
+  if (selected) {
+    const parent = selected.parent_id ? allCats.find((c) => c.id === selected.parent_id) : undefined;
+    // Suggest direct visible child categories from DB
+    for (const c of allCats) {
+      if (c.is_visible !== 0 && c.parent_id === selected.id) {
+        add(c.name);
+      }
+    }
+    // Suggest curated subcategories matching category or parent name/slug
+    const haystack = `${selected.name} ${selected.slug} ${parent?.name || ''} ${parent?.slug || ''}`;
+    for (const group of CURATED_SUBCATEGORIES) {
+      if (group.match.test(haystack)) {
+        for (const item of group.items) add(item);
+      }
+    }
+  }
+  return results.slice(0, 14);
+}
+
+
 interface SellerDashboardProps {
   user: User;
   categories: Category[];
@@ -256,11 +363,29 @@ export function SellerDashboard({
     }
   };
 
+  const addCategoryOptions = useMemo(() => buildHierarchicalCategoryOptions(categories), [categories]);
+  const editingOriginalCatId = useMemo(
+    () => (editingProdId != null ? products.find((p) => p.id === editingProdId)?.category_id ?? null : null),
+    [editingProdId, products]
+  );
+  const editCategoryOptions = useMemo(
+    () => buildHierarchicalCategoryOptions(categories, editingOriginalCatId),
+    [categories, editingOriginalCatId]
+  );
+  const addSubcategorySuggestions = useMemo(
+    () => getSubcategorySuggestions(pCatId, categories),
+    [pCatId, categories]
+  );
+  const editSubcategorySuggestions = useMemo(
+    () => getSubcategorySuggestions(editCatId, categories),
+    [editCatId, categories]
+  );
+
   useEffect(() => {
-    if (categories.length > 0 && !categories.some((c) => c.id === pCatId)) {
-      setPCatId(categories[0].id);
+    if (addCategoryOptions.length > 0 && !addCategoryOptions.some((opt) => opt.cat.id === pCatId)) {
+      setPCatId(addCategoryOptions[0].cat.id);
     }
-  }, [categories, pCatId]);
+  }, [addCategoryOptions, pCatId]);
 
   useEffect(() => {
     loadDashboard(false);
@@ -510,6 +635,11 @@ export function SellerDashboard({
     e.preventDefault();
     if (pUploading) {
       notify(lang === 'bn' ? 'ছবি আপলোড সম্পন্ন হওয়া পর্যন্ত অপেক্ষা করুন।' : 'Please wait for image uploads to finish.');
+      return;
+    }
+    const selectedCat = categories.find((c) => c.id === pCatId);
+    if (!Number.isInteger(pCatId) || pCatId <= 0 || !selectedCat || selectedCat.is_visible === 0) {
+      notify(lang === 'bn' ? 'অনুগ্রহ করে একটি বৈধ ও সক্রিয় ক্যাটাগরি নির্বাচন করুন।' : 'Please select a valid active category.');
       return;
     }
     const effectiveMode = modeOverride || pSubmitMode;
@@ -1212,6 +1342,12 @@ export function SellerDashboard({
                         notify(lang === 'bn' ? 'ছবি আপলোড সম্পন্ন হওয়া পর্যন্ত অপেক্ষা করুন।' : 'Please wait for image uploads to finish.');
                         return;
                       }
+                      const chosenEditCat = categories.find((c) => c.id === editCatId);
+                      const isPreservingCurrent = editingOriginalCatId != null && editCatId === editingOriginalCatId;
+                      if (!Number.isInteger(editCatId) || editCatId <= 0 || !chosenEditCat || (chosenEditCat.is_visible === 0 && !isPreservingCurrent)) {
+                        notify(lang === 'bn' ? 'অনুগ্রহ করে একটি বৈধ ও সক্রিয় ক্যাটাগরি নির্বাচন করুন।' : 'Please select a valid active category.');
+                        return;
+                      }
                       try {
                         const variantList = editVariants
                           .split(',')
@@ -1296,21 +1432,34 @@ export function SellerDashboard({
                         <input required value={editBrand} onChange={(e) => setEditBrand(e.target.value)} className={compactInputCls} />
                       </div>
                       <div className="sm:col-span-3">
-                        <label htmlFor="seller-edit-category" className="block text-[11px] font-medium mb-1">Category</label>
+                        <label htmlFor="seller-edit-category" className="block text-[11px] font-medium mb-1">Category *</label>
                         <select
                           id="seller-edit-category"
+                          required
                           value={editCatId}
                           onChange={(e) => setEditCatId(Number(e.target.value))}
                           className={compactInputCls}
                         >
-                          {categories.map((c) => (
-                            <option key={c.id} value={c.id}>{c.name}</option>
+                          {editCategoryOptions.map(({ cat, label }) => (
+                            <option key={cat.id} value={cat.id}>{label}</option>
                           ))}
                         </select>
                       </div>
                       <div className="sm:col-span-2">
-                        <label className="block text-[11px] font-medium mb-1">Subcategory</label>
-                        <input value={editSubcat} onChange={(e) => setEditSubcat(e.target.value)} placeholder="Optional" className={compactInputCls} />
+                        <label htmlFor="seller-edit-subcategory" className="block text-[11px] font-medium mb-1">Subcategory</label>
+                        <input
+                          id="seller-edit-subcategory"
+                          list="seller-edit-subcategory-suggestions"
+                          value={editSubcat}
+                          onChange={(e) => setEditSubcat(e.target.value)}
+                          placeholder={editSubcategorySuggestions[0] || 'Optional'}
+                          className={compactInputCls}
+                        />
+                        <datalist id="seller-edit-subcategory-suggestions">
+                          {editSubcategorySuggestions.map((s) => (
+                            <option key={s} value={s} />
+                          ))}
+                        </datalist>
                       </div>
                       <div className="sm:col-span-3">
                         <label className="block text-[11px] font-medium mb-1">Selling Price (৳) *</label>
@@ -1702,9 +1851,9 @@ export function SellerDashboard({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <label htmlFor="seller-add-category" className="block text-xs font-medium mb-1">Category *</label>
-                    <select id="seller-add-category" value={pCatId} onChange={(e) => setPCatId(Number(e.target.value))} className={inputCls}>
-                      {categories.map((c) => (
-                        <option key={c.id} value={c.id}>{c.name}</option>
+                    <select id="seller-add-category" required value={pCatId} onChange={(e) => setPCatId(Number(e.target.value))} className={inputCls}>
+                      {addCategoryOptions.map(({ cat, label }) => (
+                        <option key={cat.id} value={cat.id}>{label}</option>
                       ))}
                     </select>
                   </div>
@@ -1720,8 +1869,42 @@ export function SellerDashboard({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-medium mb-1">Subcategory (optional)</label>
-                    <input value={pSubcat} onChange={(e) => setPSubcat(e.target.value)} placeholder="e.g. Wireless Earbuds, Sneakers" className={inputCls} />
+                    <label htmlFor="seller-add-subcategory" className="block text-xs font-medium mb-1">Subcategory (optional)</label>
+                    <input
+                      id="seller-add-subcategory"
+                      list="seller-add-subcategory-suggestions"
+                      value={pSubcat}
+                      onChange={(e) => setPSubcat(e.target.value)}
+                      placeholder={
+                        addSubcategorySuggestions.length > 0
+                          ? `e.g. ${addSubcategorySuggestions.slice(0, 2).join(', ')}`
+                          : 'e.g. Wireless Earbuds, Sneakers'
+                      }
+                      className={inputCls}
+                    />
+                    <datalist id="seller-add-subcategory-suggestions">
+                      {addSubcategorySuggestions.map((s) => (
+                        <option key={s} value={s} />
+                      ))}
+                    </datalist>
+                    {addSubcategorySuggestions.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {addSubcategorySuggestions.slice(0, 5).map((suggestion) => (
+                          <button
+                            key={suggestion}
+                            type="button"
+                            onClick={() => setPSubcat(suggestion)}
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                              pSubcat.trim().toLowerCase() === suggestion.toLowerCase()
+                                ? 'bg-[#1746A2] text-white border-[#1746A2]'
+                                : 'bg-[#F5F9FF] dark:bg-slate-800 text-[#1746A2] dark:text-blue-300 border-[#D0D5DD] dark:border-slate-700 hover:border-[#1746A2]'
+                            }`}
+                          >
+                            {suggestion}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">Variants (comma separated, optional)</label>

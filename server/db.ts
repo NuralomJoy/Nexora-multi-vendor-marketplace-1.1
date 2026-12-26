@@ -1501,6 +1501,9 @@ async function initPostgresSchema(): Promise<void> {
 
   // Additive column safety for existing PostgreSQL tables
   await pool.query(`
+    ALTER TABLE categories ADD COLUMN IF NOT EXISTS parent_id INTEGER REFERENCES categories(id) ON DELETE SET NULL;
+    CREATE INDEX IF NOT EXISTS idx_categories_parent_id ON categories(parent_id);
+    CREATE INDEX IF NOT EXISTS idx_categories_slug_lower ON categories(LOWER(slug));
     ALTER TABLE products ADD COLUMN IF NOT EXISTS free_delivery INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE products ADD COLUMN IF NOT EXISTS condition TEXT NOT NULL DEFAULT 'new';
     ALTER TABLE products ADD COLUMN IF NOT EXISTS updated_at TEXT NOT NULL DEFAULT '';
@@ -2803,6 +2806,16 @@ async function initSqliteSchema(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_ai_conv_guest_mode ON ai_conversations(guest_session_id, mode, updated_at);
     CREATE INDEX IF NOT EXISTS idx_ai_conv_user_mode ON ai_conversations(user_id, mode, updated_at);
     CREATE INDEX IF NOT EXISTS idx_categories_visible_sort ON categories(is_visible, sort_order);
+  `);
+
+  const catCols = sqlite.prepare('PRAGMA table_info(categories)').all() as Array<{ name: string }>;
+  const catColNames = new Set(catCols.map((c) => c.name));
+  if (!catColNames.has('parent_id')) {
+    sqlite.exec('ALTER TABLE categories ADD COLUMN parent_id INTEGER REFERENCES categories(id) ON DELETE SET NULL');
+  }
+  sqlite.exec(`
+    CREATE INDEX IF NOT EXISTS idx_categories_parent_id ON categories(parent_id);
+    CREATE INDEX IF NOT EXISTS idx_categories_slug_lower ON categories(LOWER(slug));
   `);
 
   const cols = sqlite.prepare('PRAGMA table_info(products)').all() as Array<{ name: string }>;
