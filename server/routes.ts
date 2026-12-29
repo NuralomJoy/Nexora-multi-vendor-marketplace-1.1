@@ -45,6 +45,13 @@ import { invalidateAiReadCache } from './nexoraAi.ts';
 import { getPerformanceSnapshot, recordWebVitals } from './perfMonitor.ts';
 import { registerFacebookSyncRoutes } from './routesFacebookSync.ts';
 import { registerCommerceHubRoutes } from './routesCommerceHub.ts';
+import { registerUpgradeRoutes } from './routesUpgrades.ts';
+import {
+  generateTicketCode,
+  normalizeTicketCategory,
+  normalizeTicketPriority,
+  recalculateRanksForOrder,
+} from './marketplaceUpgrades.ts';
 import {
   PRODUCT_LIFECYCLE_STATUSES,
   type ProductLifecycleStatus,
@@ -438,9 +445,17 @@ function setPublicCached(key: string, payload: unknown, ttlMs = PUBLIC_CACHE_TTL
   publicResponseCache.set(key, { expiresAt: Date.now() + ttlMs, payload });
 }
 
+let adminSetupCache: { expiresAt: number; realAdminExists: boolean; dbPasscodeConfigured: boolean } | null = null;
+const ADMIN_SETUP_CACHE_TTL_MS = 30_000;
+
+function invalidateAdminSetupCache(): void {
+  adminSetupCache = null;
+}
+
 function invalidatePublicCache(): void {
   publicResponseCache.clear();
   invalidateAiReadCache();
+  invalidateAdminSetupCache();
 }
 
 export function computePopularCategories(
@@ -463,8 +478,9 @@ export function computePopularCategories(
   const visible = categories.filter((c) => Number(c.is_visible ?? 1) === 1);
 
   if (autoRank) {
-    return visible
-      .filter((c) => Number(c.product_count || 0) > 0)
+    const withProducts = visible.filter((c) => Number(c.product_count || 0) > 0);
+    const pool = withProducts.length > 0 ? withProducts : visible;
+    return pool
       .sort((a, b) => {
         const countDiff = Number(b.product_count || 0) - Number(a.product_count || 0);
         if (countDiff !== 0) return countDiff;
@@ -785,13 +801,26 @@ export function createApiRouter() {
 
   // ==================== AUTH ROUTES ====================
   router.get('/auth/me', asyncHandler(async (req, res) => {
-    const realAdminCount = await getRealAdminCount();
-    const realAdminExists = realAdminCount > 0;
     const hasEnvPasscode = Boolean(getAppConfig().adminPasscode);
-    const dbPasscodeRow = await db.get<{ c: number }>(
-      "SELECT COUNT(*) as c FROM admin_security WHERE passcode_hash <> ''"
-    );
-    const adminPasscodeConfigured = hasEnvPasscode || Number(dbPasscodeRow?.c || 0) > 0;
+    let realAdminExists = false;
+    let dbPasscodeConfigured = false;
+    if (adminSetupCache && adminSetupCache.expiresAt > Date.now()) {
+      realAdminExists = adminSetupCache.realAdminExists;
+      dbPasscodeConfigured = adminSetupCache.dbPasscodeConfigured;
+    } else {
+      const [realAdminCount, dbPasscodeRow] = await Promise.all([
+        getRealAdminCount(),
+        db.get<{ c: number }>("SELECT COUNT(*) as c FROM admin_security WHERE passcode_hash <> ''"),
+      ]);
+      realAdminExists = realAdminCount > 0;
+      dbPasscodeConfigured = Number(dbPasscodeRow?.c || 0) > 0;
+      adminSetupCache = {
+        expiresAt: Date.now() + ADMIN_SETUP_CACHE_TTL_MS,
+        realAdminExists,
+        dbPasscodeConfigured,
+      };
+    }
+    const adminPasscodeConfigured = hasEnvPasscode || dbPasscodeConfigured;
     const strictAdminInit = isProductionRuntime() || isServerlessRuntime();
     // Google OAuth redirect handler (/api/auth/google) is not implemented; keep disabled to avoid a broken 404 link.
     const googleOAuthEnabled = false;
@@ -943,6 +972,7 @@ export function createApiRouter() {
       );
     });
 
+    invalidateAdminSetupCache();
     const user = (await loadUserById(userId))!;
     const adminHours = await getAdminSessionHours();
     const token = await signToken(userId, 'admin', adminHours);
@@ -1040,7 +1070,7 @@ export function createApiRouter() {
       return;
     }
 
-    const existing = (await db.get('SELECT id FROM users WHERE email = ?', cleanEmail));
+    const existing = (await db.get('SELECT id FROM users WHERE LOWER(email) = LOWER(?)', cleanEmail));
     if (existing) {
       res.status(409).json({ error: 'An account with this email already exists.' });
       return;
@@ -1261,7 +1291,7 @@ export function createApiRouter() {
       res.status(400).json({ error: 'Valid email, Admin-issued reset code, and a new password (6-128 chars) are required.' });
       return;
     }
-    const row = (await db.get("SELECT id, role FROM users WHERE email = ? AND role != 'admin'", cleanEmail)) as
+    const row = (await db.get("SELECT id, role FROM users WHERE LOWER(email) = LOWER(?) AND role != 'admin'", cleanEmail)) as
       | { id: number; role: string }
       | undefined;
 
@@ -1558,7 +1588,7 @@ export function createApiRouter() {
        FROM categories c
        LEFT JOIN products p ON p.category_id = c.id
        LEFT JOIN stores s ON s.id = p.store_id
-       WHERE c.is_visible = 1
+       WHERE COALESCE(c.is_visible, 1) = 1
        GROUP BY c.id
        ORDER BY c.sort_order ASC, c.id ASC`
     )) as Array<Record<string, unknown>>;
@@ -1606,11 +1636,17 @@ export function createApiRouter() {
     ids: number[];
     matchedCategory: Record<string, unknown> | null;
   } | null> {
-    const clean = String(rawCategory || '').trim();
+    let clean = String(rawCategory || '').trim();
+    if (!clean) return null;
+    try {
+      clean = decodeURIComponent(clean).trim();
+    } catch {
+      // keep raw trimmed value if malformed percent-encoding
+    }
     if (!clean) return null;
 
     const allVisible = (await db.all(
-      'SELECT id, name, slug, parent_id, description, icon_name, image_url FROM categories WHERE is_visible = 1 ORDER BY sort_order ASC, id ASC'
+      'SELECT id, name, slug, parent_id, description, icon_name, image_url FROM categories WHERE COALESCE(is_visible, 1) = 1 ORDER BY sort_order ASC, id ASC'
     )) as Array<Record<string, unknown>>;
 
     const lowerClean = clean.toLowerCase();
@@ -1724,7 +1760,7 @@ export function createApiRouter() {
          FROM products p
          JOIN stores s ON s.id = p.store_id
          JOIN categories c ON c.id = p.category_id
-         WHERE p.status IN ('approved', 'published') AND c.is_visible = 1 AND s.status = 'active'`),
+         WHERE p.status IN ('approved', 'published') AND COALESCE(c.is_visible, 1) = 1 AND s.status = 'active'`),
       db.all(`SELECT r.*, p.name as product_name, p.slug as product_slug
          FROM reviews r
          JOIN products p ON p.id = r.product_id
@@ -1741,7 +1777,7 @@ export function createApiRouter() {
                JOIN categories c ON c.id = p.category_id
                JOIN stores s ON s.id = p.store_id
                ${SOLD_COUNT_SUBQUERY}
-               WHERE p.status IN ('approved', 'published') AND c.is_visible = 1 AND s.status = 'active'
+               WHERE p.status IN ('approved', 'published') AND COALESCE(c.is_visible, 1) = 1 AND s.status = 'active'
                ORDER BY p.is_featured DESC, p.is_best_seller DESC, p.is_flash_sale DESC, p.is_new_arrival DESC, p.is_trending DESC, p.rating_avg DESC, p.id DESC
                LIMIT 140`
             )) as Array<Record<string, unknown>>;
@@ -1874,9 +1910,9 @@ export function createApiRouter() {
       return;
     }
 
-    const where: string[] = ["p.status IN ('approved', 'published')", 'c.is_visible = 1', "s.status = 'active'"];
+    const where: string[] = ["p.status IN ('approved', 'published')", 'COALESCE(c.is_visible, 1) = 1', "s.status = 'active'"];
     const params: unknown[] = [];
-    const facetWhere: string[] = ["p.status IN ('approved', 'published')", 'c.is_visible = 1', "s.status = 'active'"];
+    const facetWhere: string[] = ["p.status IN ('approved', 'published')", 'COALESCE(c.is_visible, 1) = 1', "s.status = 'active'"];
     const facetParams: unknown[] = [];
 
     if (resolvedCategory && resolvedCategory.ids.length > 0) {
@@ -2806,7 +2842,11 @@ export function createApiRouter() {
           storeId: number;
           productName: string;
           variantLabel: string;
+          imageUrl: string;
           quantity: number;
+          originalPrice: number;
+          discountPercent: number;
+          discountAmount: number;
           unitPrice: number;
           lineTotal: number;
           commissionAmount: number;
@@ -2815,7 +2855,7 @@ export function createApiRouter() {
 
         for (const item of requestedItems) {
           const lockSuffix = db.dialect === 'postgres' ? ' FOR UPDATE OF p' : '';
-          const prod = (await tx.get(`SELECT p.id, p.store_id, p.name, p.selling_price, p.discount_percent, p.stock_qty, p.status, s.status as store_status
+          const prod = (await tx.get(`SELECT p.id, p.store_id, p.name, p.selling_price, p.discount_percent, p.stock_qty, p.status, p.image_url, s.status as store_status
                FROM products p
                JOIN stores s ON s.id = p.store_id
                WHERE p.id = ?${lockSuffix}`, item.productId)) as
@@ -2827,6 +2867,7 @@ export function createApiRouter() {
                 discount_percent: number;
                 stock_qty: number;
                 status: string;
+                image_url?: string;
                 store_status: string;
               }
             | undefined;
@@ -2840,6 +2881,8 @@ export function createApiRouter() {
 
           const unitPrice = getEffectiveUnitPrice(prod.selling_price, prod.discount_percent);
           const lineTotal = unitPrice * item.quantity;
+          const originalPrice = Math.max(unitPrice, Math.round(Number(prod.selling_price || unitPrice)));
+          const lineDiscountAmount = Math.max(0, (originalPrice - unitPrice) * item.quantity);
           const commissionAmount = Math.round(lineTotal * commissionRate);
           const sellerEarning = lineTotal - commissionAmount;
           subtotal += lineTotal;
@@ -2861,7 +2904,11 @@ export function createApiRouter() {
             storeId: prod.store_id,
             productName: prod.name,
             variantLabel: item.variantLabel,
+            imageUrl: String(prod.image_url || ''),
             quantity: item.quantity,
+            originalPrice,
+            discountPercent: Math.max(0, Number(prod.discount_percent || 0)),
+            discountAmount: lineDiscountAmount,
             unitPrice,
             lineTotal,
             commissionAmount,
@@ -3104,7 +3151,7 @@ export function createApiRouter() {
             orderId
           );
         }
-        const notifiedStores = new Set<number>();
+        const sellerLinesByStore = new Map<number, typeof verifiedLines>();
         for (const l of verifiedLines) {
           await tx.run(
             `INSERT INTO order_items (
@@ -3123,18 +3170,69 @@ export function createApiRouter() {
             l.commissionAmount,
             l.sellerEarning
           );
-          if (!notifiedStores.has(l.storeId)) {
-            notifiedStores.add(l.storeId);
-            const storeOwner = (await tx.get('SELECT owner_user_id FROM stores WHERE id = ?', l.storeId)) as
-              | { owner_user_id: number }
-              | undefined;
-            if (storeOwner) {
-              (await tx.run('INSERT INTO notifications (user_id, role_target, title, message) VALUES (?, ?, ?, ?)', storeOwner.owner_user_id,
-                'seller',
-                `New Order ${orderNumber}`,
-                `Order received for ${l.productName} (x${l.quantity}).`));
-            }
-          }
+          const arr = sellerLinesByStore.get(l.storeId);
+          if (arr) arr.push(l);
+          else sellerLinesByStore.set(l.storeId, [l]);
+        }
+
+        for (const [storeId, storeLines] of sellerLinesByStore.entries()) {
+          const storeOwner = (await tx.get('SELECT owner_user_id, name FROM stores WHERE id = ?', storeId)) as
+            | { owner_user_id: number; name: string }
+            | undefined;
+          if (!storeOwner) continue;
+          const dupNotif = await tx.get<{ id: number }>(
+            'SELECT id FROM notifications WHERE user_id = ? AND role_target = ? AND title = ? LIMIT 1',
+            storeOwner.owner_user_id,
+            'seller',
+            `New Order ${orderNumber}`
+          );
+          if (dupNotif) continue;
+
+          const storeTotalAmount = storeLines.reduce((sum, x) => sum + x.lineTotal, 0);
+          const storeNetEarning = storeLines.reduce((sum, x) => sum + x.sellerEarning, 0);
+          const itemSummary = storeLines.map((x) => `${x.productName} (x${x.quantity})`).join(', ').slice(0, 180);
+          const metadataPayload = {
+            type: 'seller_order',
+            orderId,
+            orderNumber,
+            orderDate: new Date().toISOString(),
+            storeId,
+            storeName: storeOwner.name,
+            paymentMethod: activeMethod.display_name,
+            paymentCode: activeMethod.code,
+            paymentStatus: 'pending',
+            storeTotalAmount,
+            storeNetEarning,
+            customer: {
+              name: customerName.trim(),
+              phone: normalizedPhone,
+              division: division.trim(),
+              district: district.trim(),
+              upazila: upazila.trim(),
+              fullAddress: fullAddress.trim(),
+              deliveryInstructions: deliveryInstructions.trim(),
+            },
+            items: storeLines.map((x) => ({
+              productId: x.productId,
+              productName: x.productName,
+              variantLabel: x.variantLabel,
+              imageUrl: x.imageUrl,
+              quantity: x.quantity,
+              originalPrice: x.originalPrice,
+              discountPercent: x.discountPercent,
+              discountAmount: x.discountAmount,
+              finalUnitPrice: x.unitPrice,
+              lineTotal: x.lineTotal,
+            })),
+          };
+          await tx.run(
+            'INSERT INTO notifications (user_id, role_target, title, message, metadata_json) VALUES (?, ?, ?, ?, ?)',
+            storeOwner.owner_user_id,
+            'seller',
+            `New Order ${orderNumber}`,
+            `${customerName.trim()} (${division.trim()}) ordered: ${itemSummary} · ৳${storeTotalAmount.toLocaleString()} (${activeMethod.display_name}).`,
+            JSON.stringify(metadataPayload)
+          );
         }
 
         if (!Array.isArray(directItems) || directItems.length === 0) {
@@ -3457,13 +3555,24 @@ export function createApiRouter() {
     res.status(201).json({ ok: true });
   }));
 
-  // ==================== SUPPORT TICKETS (PUBLIC + CUSTOMER) ====================
+  // ==================== SUPPORT TICKETS (PUBLIC + CUSTOMER + SELLER) ====================
   router.post('/support/tickets', orderLimiter, asyncHandler(async (req, res) => {
-    const { customerName, customerEmail = '', customerPhone = '', category = 'General Inquiry', subject, message } = req.body as {
+    const {
+      customerName,
+      customerEmail = '',
+      customerPhone = '',
+      category = 'Others',
+      priority = 'medium',
+      attachmentUrl = '',
+      subject,
+      message,
+    } = req.body as {
       customerName?: string;
       customerEmail?: string;
       customerPhone?: string;
       category?: string;
+      priority?: string;
+      attachmentUrl?: string;
       subject?: string;
       message?: string;
     };
@@ -3485,27 +3594,73 @@ export function createApiRouter() {
       return;
     }
 
-    const r = (await db.run('INSERT INTO support_tickets (user_id, customer_name, customer_email, customer_phone, category, subject, message) VALUES (?, ?, ?, ?, ?, ?, ?)', req.user?.id ?? null,
-        finalName,
-        finalEmail,
-        finalPhone,
-        String(category || 'General Inquiry').trim(),
-        cleanSubject,
-        cleanMessage));
+    let cleanAttachment = String(attachmentUrl || '').trim().split('?')[0];
+    if (cleanAttachment) {
+      if (!cleanAttachment.startsWith('/api/payments/receipts/') || !sanitizeReceiptFilename(cleanAttachment.slice('/api/payments/receipts/'.length))) {
+        res.status(400).json({ error: 'Invalid screenshot attachment reference.' });
+        return;
+      }
+    }
+
+    const accountType = req.user?.role === 'seller' ? 'seller' : 'customer';
+    const cleanCategory = normalizeTicketCategory(category);
+    const cleanPriority = normalizeTicketPriority(priority);
+    const ticketCode = generateTicketCode();
+
+    const r = await db.run(
+      `INSERT INTO support_tickets (
+         ticket_code, user_id, account_type, customer_name, customer_email, customer_phone,
+         category, priority, subject, message, attachment_url, source_channel
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ticketCode,
+      req.user?.id ?? null,
+      accountType,
+      finalName,
+      finalEmail,
+      finalPhone,
+      cleanCategory,
+      cleanPriority,
+      cleanSubject,
+      cleanMessage,
+      cleanAttachment,
+      accountType === 'seller' ? 'seller_portal' : 'web'
+    );
+    const ticketId = Number(r.lastInsertRowid);
+    await db.run(
+      `INSERT INTO support_ticket_messages (ticket_id, sender_user_id, sender_name, sender_role, message, attachment_url)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      ticketId,
+      req.user?.id ?? null,
+      finalName,
+      accountType,
+      cleanMessage,
+      cleanAttachment
+    );
 
     const liveSettings = await getAllSettingsMap();
     if (liveSettings.notify_support_ticket !== false) {
-      (await db.run('INSERT INTO notifications (user_id, role_target, title, message) VALUES (NULL, ?, ?, ?)', 'admin',
-        `New Support Ticket #${r.lastInsertRowid}`,
-        `${finalName}: ${cleanSubject}`));
+      await db.run(
+        'INSERT INTO notifications (user_id, role_target, title, message) VALUES (NULL, ?, ?, ?)',
+        'admin',
+        `New ${accountType === 'seller' ? 'Seller ' : ''}Support Ticket (${ticketCode})`,
+        `${finalName} [${cleanPriority.toUpperCase()}]: ${cleanSubject}`
+      );
     }
 
-    const ticket = (await db.get('SELECT * FROM support_tickets WHERE id = ?', Number(r.lastInsertRowid)));
+    const ticket = await db.get('SELECT * FROM support_tickets WHERE id = ?', ticketId);
     res.status(201).json({ ticket });
   }));
 
   router.get('/support/tickets/my', requireAuth, asyncHandler(async (req, res) => {
-    const tickets = (await db.all(`SELECT * FROM support_tickets WHERE user_id = ? OR (customer_email != '' AND LOWER(customer_email) = LOWER(?)) ORDER BY created_at DESC`, req.user!.id, req.user!.email));
+    const tickets = await db.all(
+      `SELECT st.*,
+              (SELECT COUNT(*) FROM support_ticket_messages stm WHERE stm.ticket_id = st.id) as message_count
+       FROM support_tickets st
+       WHERE st.user_id = ? OR (st.customer_email != '' AND LOWER(st.customer_email) = LOWER(?))
+       ORDER BY st.updated_at DESC, st.id DESC`,
+      req.user!.id,
+      req.user!.email
+    );
     res.json({ tickets });
   }));
 
@@ -3517,30 +3672,38 @@ export function createApiRouter() {
       return;
     }
 
-    const store = (await db.get('SELECT * FROM stores WHERE id = ?', storeId));
-    const financials = await getStoreFinancials(storeId);
-    const products = (await db.all(`SELECT p.*, c.name as category_name
+    const [
+      store,
+      financials,
+      products,
+      orders,
+      payouts,
+      reviews,
+      notifications,
+      topProducts,
+      wallet,
+      ledger,
+    ] = await Promise.all([
+      db.get('SELECT * FROM stores WHERE id = ?', storeId),
+      getStoreFinancials(storeId),
+      db.all(`SELECT p.*, c.name as category_name
          FROM products p
          JOIN categories c ON c.id = p.category_id
          WHERE p.store_id = ?
-         ORDER BY p.id DESC`, storeId));
-
-    const orders = (await db.all(`SELECT oi.*, o.order_number, o.customer_name, o.division, o.district, o.payment_method, o.payment_status, o.order_status, o.created_at
+         ORDER BY p.id DESC`, storeId),
+      db.all(`SELECT oi.*, o.order_number, o.customer_name, o.division, o.district, o.payment_method, o.payment_status, o.order_status, o.created_at
          FROM order_items oi
          JOIN orders o ON o.id = oi.order_id
          WHERE oi.store_id = ?
-         ORDER BY o.created_at DESC`, storeId));
-
-    const payouts = (await db.all('SELECT * FROM payouts WHERE store_id = ? ORDER BY requested_at DESC', storeId));
-    const reviews = (await db.all(`SELECT r.*, p.name as product_name
+         ORDER BY o.created_at DESC`, storeId),
+      db.all('SELECT * FROM payouts WHERE store_id = ? ORDER BY requested_at DESC', storeId),
+      db.all(`SELECT r.*, p.name as product_name
          FROM reviews r
          JOIN products p ON p.id = r.product_id
          WHERE p.store_id = ?
-         ORDER BY r.created_at DESC`, storeId));
-
-    const notifications = (await db.all("SELECT * FROM notifications WHERE user_id = ? OR role_target = 'seller' ORDER BY created_at DESC LIMIT 20", req.user!.id));
-
-    const topProducts = (await db.all(`SELECT p.id, p.name, c.name as category_name, p.selling_price, p.stock_qty, p.rating_avg,
+         ORDER BY r.created_at DESC`, storeId),
+      db.all("SELECT * FROM notifications WHERE user_id = ? OR (user_id IS NULL AND role_target = 'seller') ORDER BY id DESC LIMIT 30", req.user!.id),
+      db.all(`SELECT p.id, p.name, c.name as category_name, p.selling_price, p.stock_qty, p.rating_avg,
                 COALESCE(SUM(CASE WHEN o.id IS NOT NULL AND o.order_status != 'cancelled' AND o.payment_status NOT IN ('refunded', 'failed') THEN oi.quantity ELSE 0 END), 0) as units_sold,
                 COALESCE(SUM(CASE WHEN o.id IS NOT NULL AND o.order_status != 'cancelled' AND o.payment_status NOT IN ('refunded', 'failed') THEN oi.seller_earning ELSE 0 END), 0) as net_revenue
          FROM products p
@@ -3550,10 +3713,10 @@ export function createApiRouter() {
          WHERE p.store_id = ?
          GROUP BY p.id, c.name
          ORDER BY units_sold DESC, p.rating_avg DESC
-         LIMIT 6`, storeId));
-
-    const wallet = await db.get('SELECT * FROM seller_wallets WHERE store_id = ?', storeId);
-    const ledger = await db.all('SELECT * FROM seller_ledger WHERE store_id = ? ORDER BY id DESC LIMIT 40', storeId);
+         LIMIT 6`, storeId),
+      db.get('SELECT * FROM seller_wallets WHERE store_id = ?', storeId),
+      db.all('SELECT * FROM seller_ledger WHERE store_id = ? ORDER BY id DESC LIMIT 40', storeId),
+    ]);
 
     res.json({ store, financials, wallet, ledger, products, orders, payouts, reviews, notifications, topProducts });
   }));
@@ -4285,7 +4448,8 @@ export function createApiRouter() {
       db.all("SELECT store_id, status, amount FROM payouts WHERE status IN ('pending', 'approved', 'paid')") as Promise<
         Array<{ store_id: number; status: string; amount: number }>
       >,
-      db.all(`SELECT u.id, u.name, u.email, u.phone, u.division, u.district, u.loyalty_points, u.referral_code, u.is_suspended, u.created_at,
+      db.all(`SELECT u.id, u.name, u.email, u.phone, u.division, u.district, u.loyalty_points, u.referral_code, u.is_suspended,
+                u.premium_status, u.premium_plan_name, u.premium_expires_at, u.created_at,
                 COUNT(o.id) as order_count,
                 COALESCE(SUM(CASE WHEN o.id IS NOT NULL AND o.order_status != 'cancelled' AND o.payment_status NOT IN ('refunded', 'failed') THEN o.total_amount ELSE 0 END), 0) as total_spent
          FROM users u
@@ -6091,6 +6255,7 @@ export function createApiRouter() {
       }
     });
 
+    await recalculateRanksForOrder(id);
     broadcastOrderChange({
       orderId: id,
       orderNumber: String(updatedOrder.order_number),
@@ -6235,6 +6400,7 @@ export function createApiRouter() {
     });
 
     if (status === 'refunded' && targetOrderId > 0) {
+      await recalculateRanksForOrder(targetOrderId);
       const ord = (await db.get('SELECT * FROM orders WHERE id = ?', targetOrderId)) as Record<string, unknown> | undefined;
       if (ord) {
         broadcastOrderChange({
@@ -6979,15 +7145,16 @@ export function createApiRouter() {
       res.status(400).json({ error: 'Invalid ticket ID.' });
       return;
     }
-    const { status, adminReply, assignedAdminId, assignedAdminName, internalNote, aiPaused } = req.body as {
+    const { status, priority, adminReply, assignedAdminId, assignedAdminName, internalNote, aiPaused } = req.body as {
       status?: string;
+      priority?: string;
       adminReply?: string;
       assignedAdminId?: number | null;
       assignedAdminName?: string;
       internalNote?: string;
       aiPaused?: boolean;
     };
-    if (status !== undefined && !['open', 'in_progress', 'resolved', 'closed'].includes(status)) {
+    if (status !== undefined && !['open', 'in_progress', 'waiting_customer', 'resolved', 'closed'].includes(status)) {
       res.status(400).json({ error: 'Invalid ticket status.' });
       return;
     }
@@ -7004,10 +7171,12 @@ export function createApiRouter() {
           ? req.user!.name
           : String(existing.assigned_admin_name || '');
     const nextAiPaused = aiPaused !== undefined ? (aiPaused ? 1 : 0) : null;
+    const nextPriority = priority !== undefined ? normalizeTicketPriority(priority) : null;
 
     await db.run(
       `UPDATE support_tickets SET
         status = COALESCE(?, status),
+        priority = COALESCE(?, priority),
         admin_reply = COALESCE(?, admin_reply),
         assigned_admin_id = ?,
         assigned_admin_name = ?,
@@ -7017,6 +7186,7 @@ export function createApiRouter() {
         updated_at = datetime('now')
        WHERE id = ?`,
       status ?? null,
+      nextPriority,
       adminReply !== undefined ? String(adminReply).trim() : null,
       nextAdminId,
       nextAdminName,
@@ -7025,6 +7195,17 @@ export function createApiRouter() {
       req.user!.name,
       id
     );
+
+    if (adminReply?.trim()) {
+      await db.run(
+        `INSERT INTO support_ticket_messages (ticket_id, sender_user_id, sender_name, sender_role, message)
+         VALUES (?, ?, ?, 'admin', ?)`,
+        id,
+        req.user!.id,
+        req.user!.name,
+        adminReply.trim().slice(0, 4000)
+      );
+    }
 
     // Sync AI pause/resume state to linked AI conversation if present
     if (nextAiPaused !== null && existing.conversation_id) {
@@ -7037,10 +7218,14 @@ export function createApiRouter() {
     }
 
     if (existing.user_id && adminReply?.trim()) {
-      await db.run('INSERT INTO notifications (user_id, role_target, title, message) VALUES (?, ?, ?, ?)', existing.user_id,
-        'customer',
-        `Support Ticket #${id} Reply`,
-        `${req.user!.name} replied: ${adminReply.trim().slice(0, 120)}`);
+      const targetRole = String(existing.account_type || 'customer') === 'seller' ? 'seller' : 'customer';
+      await db.run(
+        'INSERT INTO notifications (user_id, role_target, title, message) VALUES (?, ?, ?, ?)',
+        existing.user_id,
+        targetRole,
+        `Support Ticket ${String(existing.ticket_code || `#${id}`)} Reply`,
+        `${req.user!.name} replied: ${adminReply.trim().slice(0, 120)}`
+      );
     }
     await logActivity(req.user!.id, req.user!.name, 'admin', 'TICKET_UPDATED', 'support_ticket', String(id), `status=${status || existing.status}${nextAiPaused !== null ? `, aiPaused=${nextAiPaused}` : ''}`);
     res.json({ ticket: (await db.get('SELECT * FROM support_tickets WHERE id = ?', id)) });
@@ -7319,6 +7504,7 @@ export function createApiRouter() {
         nowIso
       );
     });
+    invalidateAdminSetupCache();
     const adminHours = await getAdminSessionHours();
     const freshToken = await signToken(req.user!.id, 'admin', adminHours, nextTv);
     setSessionCookie(req, res, freshToken, adminHours);
@@ -7445,6 +7631,7 @@ export function createApiRouter() {
       nowIso,
       nowIso
     );
+    invalidateAdminSetupCache();
     const created = (await db.get('SELECT id, name, email, username, phone, admin_label, admin_permissions, division, created_at FROM users WHERE id = ?', adminId)) as Record<string, unknown>;
     created.admin_permissions = finalPerms;
     await logActivity(req.user!.id, req.user!.name, 'admin', 'ADMIN_CREATED', 'user', String(adminId), `${cleanEmail} (${cleanLabel})`);
@@ -7582,6 +7769,13 @@ export function createApiRouter() {
   registerCommerceHubRoutes(router, {
     asyncHandler,
     parsePositiveIntId,
+  });
+
+  registerUpgradeRoutes(router, {
+    asyncHandler,
+    parsePositiveIntId,
+    orderLimiter,
+    aiAssistantLimiter,
   });
 
   // Public anonymized Core Web Vitals telemetry beacon (strictly no PII)

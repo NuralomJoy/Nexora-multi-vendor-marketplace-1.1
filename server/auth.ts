@@ -129,6 +129,10 @@ export interface AuthUser {
   admin_permissions?: string[];
   loyalty_points?: number;
   referral_code?: string;
+  premium_status?: string;
+  premium_plan_id?: number | null;
+  premium_plan_name?: string;
+  premium_expires_at?: string;
 }
 
 declare global {
@@ -352,7 +356,11 @@ export async function loadUserById(userId: number, expectedTokenVersion?: number
             u.admin_permissions,
             u.loyalty_points,
             u.referral_code,
-            u.is_suspended
+            u.is_suspended,
+            u.premium_status,
+            u.premium_plan_id,
+            u.premium_plan_name,
+            u.premium_expires_at
      FROM users u
      LEFT JOIN profiles pr ON pr.user_id = u.id
      WHERE u.id = ?`,
@@ -392,6 +400,12 @@ export async function loadUserById(userId: number, expectedTokenVersion?: number
       adminPermissions = parseAdminPermissions(roleRow.permissions_json || rawPerms, adminLabel);
     }
   }
+  let premiumStatus = String(userFields.premium_status || 'none');
+  const premiumExpiresAt = String(userFields.premium_expires_at || '');
+  if (premiumStatus === 'active' && premiumExpiresAt && new Date(premiumExpiresAt).getTime() < Date.now()) {
+    premiumStatus = 'expired';
+    await db.run("UPDATE users SET premium_status = 'expired' WHERE id = ?", userFields.id).catch(() => {});
+  }
   return {
     ...userFields,
     admin_label: adminLabel,
@@ -403,6 +417,10 @@ export async function loadUserById(userId: number, expectedTokenVersion?: number
     updated_at: userFields.updated_at || '',
     loyalty_points: Number(userFields.loyalty_points || 0),
     referral_code: userFields.referral_code || '',
+    premium_status: premiumStatus,
+    premium_plan_id: userFields.premium_plan_id ? Number(userFields.premium_plan_id) : null,
+    premium_plan_name: userFields.premium_plan_name || '',
+    premium_expires_at: premiumExpiresAt,
     admin_permissions: adminPermissions,
     storeId,
     storeStatus,

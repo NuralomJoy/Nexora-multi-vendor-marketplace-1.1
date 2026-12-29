@@ -43,6 +43,9 @@ import nexoraSellerStudio from '../assets/images/nexora_seller_studio_1797314518
 interface HomeViewProps {
   categories: Category[];
   popularCategories?: Category[];
+  categoriesLoading?: boolean;
+  categoriesError?: string;
+  onRetryCategories?: () => void;
   banners: Banner[];
   campaigns?: Campaign[];
   stores: Store[];
@@ -332,6 +335,9 @@ const HeroSection = React.memo(function HeroSection({
 export const HomeView = React.memo(function HomeView({
   categories,
   popularCategories,
+  categoriesLoading = false,
+  categoriesError = '',
+  onRetryCategories,
   banners,
   campaigns = [],
   stores,
@@ -414,8 +420,9 @@ export const HomeView = React.memo(function HomeView({
     const visible = categories.filter((c) => Number(c.is_visible ?? 1) === 1);
 
     if (autoRank) {
-      return visible
-        .filter((c) => Number(c.product_count || 0) > 0)
+      const withProducts = visible.filter((c) => Number(c.product_count || 0) > 0);
+      const pool = withProducts.length > 0 ? withProducts : visible;
+      return pool
         .sort((a, b) => {
           const countDiff = Number(b.product_count || 0) - Number(a.product_count || 0);
           if (countDiff !== 0) return countDiff;
@@ -441,6 +448,14 @@ export const HomeView = React.memo(function HomeView({
       .slice(0, limit);
   }, [popularCatsEnabled, popularCategories, categories, settings.popular_categories_auto_rank, settings.popular_categories_limit]);
 
+  const uniqueCategoryCount = useMemo(() => {
+    const ids = new Set<number>();
+    for (const c of categories) {
+      if (c && Number.isInteger(c.id)) ids.add(c.id);
+    }
+    return ids.size;
+  }, [categories]);
+
   const trendingProducts = useMemo(() => products.filter((p) => p.is_trending === 1 || p.is_flash_sale === 1).slice(0, 8), [products]);
   const bestSellers = useMemo(() => products.filter((p) => p.is_best_seller === 1).slice(0, 8), [products]);
   const newArrivals = useMemo(() => products.filter((p) => p.is_new_arrival === 1).slice(0, 8), [products]);
@@ -461,7 +476,7 @@ export const HomeView = React.memo(function HomeView({
       />
 
       {/* Popular Categories Showcase */}
-      {popularCatsEnabled && featuredCats.length > 0 && (
+      {popularCatsEnabled && (featuredCats.length > 0 || categoriesLoading || Boolean(categoriesError)) && (
         <section className="max-w-[1320px] mx-auto px-4 lg:px-6" aria-label={isBn ? 'জনপ্রিয় ক্যাটাগরি' : 'Popular Categories'}>
           <div className="flex items-center justify-between mb-5">
             <div>
@@ -473,14 +488,16 @@ export const HomeView = React.memo(function HomeView({
               </p>
             </div>
             <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setAllCategoriesModalOpen(true)}
-                className="text-xs sm:text-sm font-bold text-white bg-[#0755E9] hover:bg-[#0645D9] px-3.5 py-1.5 rounded-xl shadow-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Grid className="w-4 h-4" />
-                <span>{isBn ? 'সকল ক্যাটাগরি' : 'All Categories'}</span>
-              </button>
+              {categories.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setAllCategoriesModalOpen(true)}
+                  className="text-xs sm:text-sm font-bold text-white bg-[#0755E9] hover:bg-[#0645D9] px-3.5 py-1.5 rounded-xl shadow-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Grid className="w-4 h-4" />
+                  <span>{isBn ? 'সকল ক্যাটাগরি' : 'All Categories'}</span>
+                </button>
+              )}
               <a
                 href="/catalog"
                 onClick={spaLinkHandler(() => onNavigate({ name: 'catalog' }))}
@@ -492,6 +509,37 @@ export const HomeView = React.memo(function HomeView({
             </div>
           </div>
 
+          {featuredCats.length === 0 && categoriesLoading ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-5 xl:grid-cols-10 gap-3.5" aria-busy="true">
+              {Array.from({ length: 10 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="h-28 rounded-2xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : featuredCats.length === 0 && categoriesError ? (
+            <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 p-6 flex flex-col sm:flex-row items-center justify-between gap-4">
+              <div className="text-center sm:text-left">
+                <p className="text-sm font-bold text-[#17233C] dark:text-white">
+                  {isBn ? 'ক্যাটাগরিগুলো লোড করা যায়নি' : 'Unable to load categories right now'}
+                </p>
+                <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
+                  {categoriesError}
+                </p>
+              </div>
+              {onRetryCategories && (
+                <button
+                  type="button"
+                  onClick={onRetryCategories}
+                  className="min-h-[40px] px-4 rounded-xl bg-[#0755E9] hover:bg-[#1746A2] text-white text-xs font-bold inline-flex items-center gap-2 transition-colors cursor-pointer shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{isBn ? 'আবার চেষ্টা করুন' : 'Retry'}</span>
+                </button>
+              )}
+            </div>
+          ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-5 xl:grid-cols-10 gap-3.5">
             {featuredCats.map((cat, idx) => (
               <a
@@ -512,6 +560,7 @@ export const HomeView = React.memo(function HomeView({
               </a>
             ))}
           </div>
+          )}
         </section>
       )}
 
@@ -837,7 +886,11 @@ export const HomeView = React.memo(function HomeView({
               <div>
                 <h3 className="font-display font-extrabold text-lg sm:text-xl text-[#101828] dark:text-white flex items-center gap-2">
                   <Layers className="w-5 h-5 text-[#0755E9]" />
-                  <span>{isBn ? 'সকল ক্যাটাগরি (৩৫+)' : 'All Categories (35+ Available)'}</span>
+                  <span>
+                    {isBn
+                      ? `সকল ক্যাটাগরি (${uniqueCategoryCount}টি)`
+                      : `All Categories (${uniqueCategoryCount} Available)`}
+                  </span>
                 </h3>
                 <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
                   {isBn ? 'আপনার পছন্দের ক্যাটাগরি বেছে নিন এবং কেনাকাটা শুরু করুন' : 'Explore all available product categories in NEXORA marketplace'}

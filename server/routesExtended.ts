@@ -27,6 +27,7 @@ import {
   validateManualPaymentMethodConfigured,
 } from './payments.ts';
 import { broadcastOrderChange, broadcastProductEvent, broadcastPublicEvent } from './realtime.ts';
+import { recalculateRanksForOrder } from './marketplaceUpgrades.ts';
 import { getAllSettingsMap } from './settingsDefaults.ts';
 import {
   readUploadedFile,
@@ -521,6 +522,7 @@ export function registerExtendedMarketplaceRoutes(router: express.Router, deps: 
 
     await logActivity(req.user!.id, req.user!.name, 'seller', 'SELLER_ITEM_FULFILLED', 'order_item', String(itemId), `status=${fulfillmentStatus || 'tracking_updated'}`);
     if (parentOrderSnapshot) {
+      await recalculateRanksForOrder(Number(parentOrderSnapshot.id));
       broadcastOrderChange({
         orderId: Number(parentOrderSnapshot.id),
         orderNumber: String(parentOrderSnapshot.order_number),
@@ -1367,7 +1369,7 @@ export function registerExtendedMarketplaceRoutes(router: express.Router, deps: 
     const previewToken = String(req.query.previewToken || '').trim();
     let authorized = false;
 
-    if (req.user?.role === 'admin' && hasAdminPermission(req.user, 'payments')) {
+    if (req.user?.role === 'admin' && (hasAdminPermission(req.user, 'payments') || hasAdminPermission(req.user, 'support'))) {
       authorized = true;
     } else if (req.user?.id) {
       const owned = await db.get<{ id: number }>(
@@ -1380,7 +1382,27 @@ export function registerExtendedMarketplaceRoutes(router: express.Router, deps: 
         receiptPath,
         receiptPath
       );
-      if (owned) authorized = true;
+      const ownedPremium = owned
+        ? null
+        : await db.get<{ id: number }>(
+            'SELECT id FROM premium_payment_requests WHERE user_id = ? AND screenshot_url = ? LIMIT 1',
+            req.user.id,
+            receiptPath
+          );
+      const ownedTicket =
+        owned || ownedPremium
+          ? null
+          : await db.get<{ id: number }>(
+              `SELECT st.id
+               FROM support_tickets st
+               LEFT JOIN support_ticket_messages stm ON stm.ticket_id = st.id
+               WHERE st.user_id = ? AND (st.attachment_url = ? OR stm.attachment_url = ?)
+               LIMIT 1`,
+              req.user.id,
+              receiptPath,
+              receiptPath
+            );
+      if (owned || ownedPremium || ownedTicket) authorized = true;
     }
 
     if (!authorized && previewToken) {
@@ -1883,6 +1905,7 @@ export function registerExtendedMarketplaceRoutes(router: express.Router, deps: 
     });
 
     if (updatedOrder) {
+      await recalculateRanksForOrder(Number(updatedOrder.id));
       broadcastOrderChange({
         orderId: Number(updatedOrder.id),
         orderNumber: String(updatedOrder.order_number),

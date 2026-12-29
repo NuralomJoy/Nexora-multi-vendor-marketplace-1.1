@@ -54,10 +54,10 @@ class NexoraRealtimeClient {
     });
   }
 
-  private emitSyncSignal() {
+  private emitSyncSignal(isPollingTick = false) {
     this.dispatch({
       type: 'reconnected',
-      payload: { mode: this.transportMode },
+      payload: { mode: this.transportMode, ...(isPollingTick ? { polling: true } : {}) },
       timestamp: new Date().toISOString(),
     });
   }
@@ -80,8 +80,8 @@ class NexoraRealtimeClient {
       this.pollingTimer = setInterval(() => {
         if (this.listeners.size === 0) return;
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-        this.emitSyncSignal();
-      }, 20000);
+        this.emitSyncSignal(true);
+      }, 60000);
     }
   }
 

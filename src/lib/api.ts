@@ -1,4 +1,5 @@
 import type { User } from '../types.ts';
+import { networkMonitor } from './networkMonitor.ts';
 import { realtimeClient } from './realtime.ts';
 
 let authToken: string | null = null;
@@ -38,6 +39,50 @@ export function invalidateApiCache(): void {
 
 const BOOT_CACHE_KEY = 'nexora_boot_swr_v1';
 const BOOT_CACHE_MAX_AGE_MS = 5 * 60_000;
+const CAT_CACHE_KEY = 'nexora_categories_swr_v1';
+const CAT_CACHE_MAX_AGE_MS = 15 * 60_000;
+
+export interface CachedCategoriesPayload<T = unknown> {
+  categories: T[];
+  popularCategories?: T[];
+}
+
+export function readCachedCategories<T = unknown>(): CachedCategoriesPayload<T> | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(CAT_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { ts?: number; data?: CachedCategoriesPayload<T> };
+    if (!parsed || typeof parsed.ts !== 'number' || !parsed.data || !Array.isArray(parsed.data.categories)) return null;
+    if (Date.now() - parsed.ts > CAT_CACHE_MAX_AGE_MS) return null;
+    return parsed.data;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedCategories<T = unknown>(data: CachedCategoriesPayload<T>): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage || !data || !Array.isArray(data.categories)) return;
+    const sanitized: CachedCategoriesPayload<T> = {
+      categories: data.categories,
+      ...(Array.isArray(data.popularCategories) ? { popularCategories: data.popularCategories } : {}),
+    };
+    window.localStorage.setItem(CAT_CACHE_KEY, JSON.stringify({ ts: Date.now(), data: sanitized }));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function invalidateCategoriesCache(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(CAT_CACHE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 export function readCachedBootstrap<T = unknown>(): T | null {
   try {
@@ -72,6 +117,12 @@ export function writeCachedBootstrap(data: unknown): void {
       homeProducts: Array.isArray(d.homeProducts) ? d.homeProducts.slice(0, 32) : undefined,
     };
     window.localStorage.setItem(BOOT_CACHE_KEY, JSON.stringify({ ts: Date.now(), data: sanitized }));
+    if (sanitized.categories.length > 0) {
+      writeCachedCategories({
+        categories: sanitized.categories,
+        popularCategories: sanitized.popularCategories,
+      });
+    }
   } catch {
     // ignore storage quota errors
   }
@@ -263,9 +314,15 @@ export async function apiFetch<T = unknown>(path: string, options: ApiFetchOptio
         }
         publicGetCache.set(fullPath, { data, expiresAt: Date.now() + PUBLIC_CACHE_TTL_MS });
       }
+      networkMonitor.reportRequestSuccess(fullPath);
       return data as T;
     } catch (err) {
-      throw normalizeFetchFailure(err, timedOut, callerAborted);
+      const normalized = normalizeFetchFailure(err, timedOut, callerAborted);
+      networkMonitor.reportRequestFailure(fullPath, {
+        code: normalized.code,
+        status: normalized.status,
+      });
+      throw normalized;
     } finally {
       if (timer) clearTimeout(timer);
       if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);

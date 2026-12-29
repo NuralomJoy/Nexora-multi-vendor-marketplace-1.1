@@ -1893,23 +1893,33 @@ export function registerCourierAndAiRoutes(router: express.Router, deps: Courier
   router.get('/admin/ai/conversations', requireAdminPermission('ai_pro'), asyncHandler(async (req, res) => {
     const q = String(req.query.q || '').trim().toLowerCase();
     const filter = String(req.query.filter || 'all').toLowerCase();
+    const accountTypeFilter = String(req.query.accountType || 'all').toLowerCase();
     const lang = String(req.query.lang || 'all').toLowerCase();
     const rows = (await db.all(
-      `SELECT ac.*, u.name as customer_name, u.email as customer_email,
+      `SELECT ac.*, u.name as customer_name, u.email as customer_email, u.role as user_role,
+              s.name as store_name,
+              CASE WHEN ac.mode = 'seller' OR u.role = 'seller' THEN 'seller'
+                   WHEN ac.user_id IS NOT NULL THEN 'customer'
+                   ELSE 'guest' END as account_type,
               (SELECT COUNT(*) FROM ai_messages am WHERE am.conversation_id = ac.id) as message_count,
               (SELECT content FROM ai_messages am WHERE am.conversation_id = ac.id ORDER BY am.id DESC LIMIT 1) as last_message
        FROM ai_conversations ac
        LEFT JOIN users u ON u.id = ac.user_id
-       ORDER BY ac.id DESC LIMIT 120`
+       LEFT JOIN stores s ON s.owner_user_id = u.id
+       ORDER BY ac.id DESC LIMIT 160`
     )) as Array<Record<string, unknown>>;
 
     const filtered = rows.filter((c) => {
+      const acct = String(c.account_type || 'guest').toLowerCase();
+      if (accountTypeFilter !== 'all' && acct !== accountTypeFilter) return false;
+      if (filter === 'customer' && acct !== 'customer' && acct !== 'guest') return false;
+      if (filter === 'seller' && acct !== 'seller') return false;
       if (filter === 'unanswered' && Number(c.unanswered_flag) !== 1) return false;
       if (filter === 'escalated' && !c.escalated_ticket_id) return false;
       if (filter === 'paused' && Number(c.ai_paused) !== 1) return false;
       if (lang !== 'all' && String(c.detected_lang_style || c.language || '').toLowerCase() !== lang) return false;
       if (q) {
-        const hay = `${c.id} ${c.title || ''} ${c.customer_name || ''} ${c.customer_email || ''} ${c.issue_category || ''} ${c.last_message || ''}`.toLowerCase();
+        const hay = `${c.id} ${c.title || ''} ${c.customer_name || ''} ${c.customer_email || ''} ${c.store_name || ''} ${acct} ${c.issue_category || ''} ${c.last_message || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1924,8 +1934,15 @@ export function registerCourierAndAiRoutes(router: express.Router, deps: Courier
       return;
     }
     const conv = await db.get(
-      `SELECT ac.*, u.name as customer_name, u.email as customer_email
-       FROM ai_conversations ac LEFT JOIN users u ON u.id = ac.user_id WHERE ac.id = ?`,
+      `SELECT ac.*, u.name as customer_name, u.email as customer_email, u.role as user_role,
+              s.name as store_name,
+              CASE WHEN ac.mode = 'seller' OR u.role = 'seller' THEN 'seller'
+                   WHEN ac.user_id IS NOT NULL THEN 'customer'
+                   ELSE 'guest' END as account_type
+       FROM ai_conversations ac
+       LEFT JOIN users u ON u.id = ac.user_id
+       LEFT JOIN stores s ON s.owner_user_id = u.id
+       WHERE ac.id = ?`,
       convId
     );
     if (!conv) {
@@ -1946,8 +1963,8 @@ export function registerCourierAndAiRoutes(router: express.Router, deps: Courier
       res.status(400).json({ error: 'Valid conversation ID and reply message are required.' });
       return;
     }
-    const conv = await db.get<{ id: number; user_id: number | null; escalated_ticket_id: number | null }>(
-      'SELECT id, user_id, escalated_ticket_id FROM ai_conversations WHERE id = ?',
+    const conv = await db.get<{ id: number; user_id: number | null; mode: string; escalated_ticket_id: number | null }>(
+      'SELECT id, user_id, mode, escalated_ticket_id FROM ai_conversations WHERE id = ?',
       convId
     );
     if (!conv) {
@@ -1978,7 +1995,7 @@ export function registerCourierAndAiRoutes(router: express.Router, deps: Courier
       await db.run(
         'INSERT INTO notifications (user_id, role_target, title, message) VALUES (?, ?, ?, ?)',
         conv.user_id,
-        'customer',
+        conv.mode === 'seller' ? 'seller' : 'customer',
         'Support Agent Replied',
         `${req.user!.name}: ${content.slice(0, 120)}`
       );

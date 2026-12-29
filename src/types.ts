@@ -54,6 +54,10 @@ export interface User {
   loyalty_points?: number;
   referral_code?: string;
   is_suspended?: number;
+  premium_status?: 'none' | 'active' | 'expired' | string;
+  premium_plan_id?: number | null;
+  premium_plan_name?: string;
+  premium_expires_at?: string;
 }
 
 export interface AdminSecuritySummary {
@@ -101,6 +105,8 @@ export interface Store {
   product_count?: number;
   owner_name?: string;
   owner_email?: string;
+  seller_rank?: string;
+  rank_updated_at?: string;
   financials?: SellerFinancials;
 }
 
@@ -226,17 +232,36 @@ export interface FaqItem {
 
 export interface SupportTicket {
   id: number;
+  ticket_code?: string;
   user_id: number | null;
+  account_type?: 'customer' | 'seller';
   customer_name: string;
   customer_email: string;
   customer_phone: string;
   category: string;
   subject: string;
   message: string;
-  status: 'open' | 'in_progress' | 'resolved' | 'closed';
+  attachment_url?: string;
+  priority?: 'low' | 'medium' | 'high' | 'urgent' | 'normal';
+  status: 'open' | 'in_progress' | 'waiting_customer' | 'resolved' | 'closed';
   admin_reply: string;
   replied_by: string;
+  assigned_admin_id?: number | null;
+  assigned_admin_name?: string;
+  source_channel?: string;
+  message_count?: number;
   updated_at: string;
+  created_at: string;
+}
+
+export interface SupportTicketMessage {
+  id: number;
+  ticket_id: number;
+  sender_user_id: number | null;
+  sender_name: string;
+  sender_role: 'customer' | 'seller' | 'admin';
+  message: string;
+  attachment_url?: string;
   created_at: string;
 }
 
@@ -642,8 +667,37 @@ export interface CustomerNotification {
   id: number;
   title: string;
   message: string;
+  role_target?: string;
+  metadata_json?: string;
   is_read?: number;
   created_at: string;
+}
+
+export interface SellerOrderNotificationMeta {
+  type: 'seller_order';
+  orderId: number;
+  orderNumber: string;
+  storeId: number;
+  storeName: string;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  orderStatus: string;
+  totalAmountForSeller: number;
+  createdAt: string;
+  items: Array<{
+    productId: number;
+    productName: string;
+    variantLabel: string;
+    imageUrl: string;
+    quantity: number;
+    originalUnitPrice: number;
+    discountPercent: number;
+    finalUnitPrice: number;
+    lineTotal: number;
+  }>;
 }
 
 export interface LoyaltyTransaction {
@@ -789,7 +843,7 @@ export interface AiPaymentGuideItem {
 export interface AiChatMessage {
   id: number;
   conversation_id: number;
-  sender_role: 'customer' | 'ai' | 'admin';
+  sender_role: 'customer' | 'seller' | 'ai' | 'admin';
   content: string;
   intent?: string;
   model_used?: string;
@@ -840,6 +894,10 @@ export interface SupportAgent {
 export interface AiConversationSummary {
   id: number;
   title?: string;
+  mode?: 'customer' | 'seller' | string;
+  account_type?: 'customer' | 'seller' | 'guest';
+  user_role?: string;
+  store_name?: string;
   customer_name?: string;
   customer_email?: string;
   language: string;
@@ -1201,10 +1259,187 @@ export type AppView =
   | { name: 'about' }
   | { name: 'contact' }
   | { name: 'checkout'; directProduct?: { product: Product; quantity: number; variantLabel: string } }
-  | { name: 'account'; tab?: 'profile' | 'orders' | 'track' | 'wishlist' | 'reviews' | 'coupons' | 'addresses' | 'loyalty' | 'support' }
+  | { name: 'account'; tab?: 'profile' | 'orders' | 'track' | 'wishlist' | 'reviews' | 'coupons' | 'addresses' | 'loyalty' | 'support' | 'premium' }
   | { name: 'seller' }
   | { name: 'admin' }
   | { name: 'compare' }
   | { name: 'auth'; mode: AuthModalMode | 'forgot' }
   | { name: 'notfound' };
+
+export interface PremiumPlan {
+  id: number;
+  slug: string;
+  target_role: 'customer' | 'seller';
+  name: string;
+  price_bdt: number;
+  duration_days: number;
+  badge_label: string;
+  benefits_json?: string;
+  benefits: string[];
+  is_active: number;
+  sort_order: number;
+}
+
+export interface PremiumPaymentRequest {
+  id: number;
+  request_code: string;
+  user_id: number;
+  user_role: 'customer' | 'seller';
+  plan_id: number;
+  plan_name: string;
+  amount_bdt: number;
+  payment_method: 'bkash' | 'nagad' | 'rocket';
+  sender_number: string;
+  trx_id: string;
+  screenshot_url: string;
+  note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  rejection_reason: string;
+  reviewed_by: string;
+  reviewed_at: string;
+  expires_at: string;
+  created_at: string;
+  updated_at?: string;
+  user_name?: string;
+  user_email?: string;
+  user_phone?: string;
+  store_name?: string;
+  duration_days?: number;
+  badge_label?: string;
+}
+
+export interface OrderReceiptLine {
+  productId: number;
+  productName: string;
+  variantLabel: string;
+  storeId: number;
+  storeName: string;
+  imageUrl: string;
+  quantity: number;
+  originalUnitPrice: number;
+  discountPercent: number;
+  discountAmount: number;
+  finalUnitPrice: number;
+  lineTotal: number;
+  fulfillmentStatus: string;
+}
+
+export interface OrderReceiptData {
+  orderId: number;
+  orderNumber: string;
+  createdAt: string;
+  scope: 'customer' | 'seller';
+  sellerStoreName?: string;
+  customerName: string;
+  phone: string;
+  division: string;
+  district: string;
+  upazila: string;
+  fullAddress: string;
+  deliveryInstructions: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  orderStatus: string;
+  transactionId: string;
+  courierName: string;
+  trackingNumber: string;
+  items: OrderReceiptLine[];
+  originalSubtotal: number;
+  productDiscountTotal: number;
+  couponDiscount: number;
+  loyaltyDiscount: number;
+  deliveryCharge: number;
+  totalPayable: number;
+}
+
+export interface SellerRankTier {
+  rank: 'Bronze Seller' | 'Silver Seller' | 'Gold Seller' | 'Platinum Seller' | 'Diamond Seller';
+  level: number;
+  minSalesBdt: number;
+  minOrders: number;
+  minRating: number;
+  maxCancellationRate: number;
+  badgeColor: string;
+  perks: string[];
+}
+
+export interface SellerRankingSummary {
+  storeId: number;
+  storeName: string;
+  sellerId: number;
+  sellerName: string;
+  currentRank: SellerRankTier['rank'];
+  completedSalesBdt: number;
+  successfulOrders: number;
+  totalOrders: number;
+  cancelledOrders: number;
+  returnedOrders: number;
+  fraudExcludedOrders: number;
+  approvedProducts: number;
+  avgRating: number;
+  reviewCount: number;
+  cancellationRate: number;
+  deliveryPerformanceRate: number;
+  responseRate: number;
+  nextRank: SellerRankTier | null;
+  progressPercent: number;
+  remainingSalesBdt: number;
+  remainingOrders: number;
+}
+
+export interface SellerRankHistoryEntry {
+  id: number;
+  store_id: number;
+  store_name?: string;
+  previous_rank: string;
+  new_rank: string;
+  completed_sales_amount: number;
+  successful_orders_count: number;
+  avg_rating: number;
+  cancellation_rate: number;
+  reason: string;
+  created_at: string;
+}
+
+export interface MysteryBoxReward {
+  id: number;
+  title: string;
+  description: string;
+  image_url: string;
+  reward_type: string;
+  trigger_type: 'sales_milestone' | 'orders_milestone' | 'rank_tier' | 'manual_gift';
+  min_sales_bdt: number;
+  min_orders_count: number;
+  required_rank: string;
+  is_active: number;
+  created_by: string;
+  created_at: string;
+  claim_status?: 'locked' | 'eligible' | 'claimed' | 'approved' | 'distributed' | 'rejected';
+  claim_id?: number | null;
+  claim_details?: SellerMysteryBoxClaim | null;
+}
+
+export interface SellerMysteryBoxClaim {
+  id: number;
+  reward_id: number;
+  store_id: number;
+  seller_id: number;
+  assignment_source: 'milestone' | 'admin_direct';
+  status: 'eligible' | 'claimed' | 'approved' | 'distributed' | 'rejected';
+  admin_note: string;
+  delivery_details: string;
+  claimed_at: string;
+  approved_at: string;
+  distributed_at: string;
+  created_at: string;
+  reward_title?: string;
+  reward_description?: string;
+  reward_image_url?: string;
+  reward_type?: string;
+  trigger_type?: string;
+  store_name?: string;
+  seller_rank?: string;
+  seller_name?: string;
+  seller_email?: string;
+}
 

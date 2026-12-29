@@ -100,6 +100,12 @@ const TABLES_WITH_ID = new Set([
   'facebook_sync_items',
   'facebook_sync_logs',
   'facebook_manual_posts',
+  'support_ticket_messages',
+  'premium_plans',
+  'premium_payment_requests',
+  'seller_rank_history',
+  'mystery_box_rewards',
+  'seller_mystery_box_claims',
 ]);
 
 /**
@@ -398,7 +404,7 @@ async function createPgPoolWithSsl(
     password: passwordOverride !== undefined ? passwordOverride : parsed.password,
     database: parsed.database,
     ssl: resolvedSsl,
-    max: isServerlessRuntime() ? 3 : 12,
+    max: isServerlessRuntime() ? 5 : 12,
     idleTimeoutMillis: 15000,
     connectionTimeoutMillis: 15000,
     allowExitOnIdle: isServerlessRuntime(),
@@ -628,6 +634,10 @@ const POSTGRES_SCHEMA_SQL = `
     is_suspended INTEGER NOT NULL DEFAULT 0,
     division TEXT DEFAULT 'Dhaka',
     district TEXT DEFAULT 'Dhaka',
+    premium_status TEXT NOT NULL DEFAULT 'none',
+    premium_plan_id INTEGER,
+    premium_plan_name TEXT DEFAULT '',
+    premium_expires_at TEXT DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
   );
 
@@ -661,6 +671,8 @@ const POSTGRES_SCHEMA_SQL = `
     verified INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('active', 'pending', 'suspended')),
     rating_avg DOUBLE PRECISION NOT NULL DEFAULT 0,
+    seller_rank TEXT NOT NULL DEFAULT 'Bronze Seller',
+    rank_updated_at TEXT DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
   );
 
@@ -920,6 +932,7 @@ const POSTGRES_SCHEMA_SQL = `
     role_target TEXT DEFAULT 'all',
     title TEXT NOT NULL,
     message TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
     is_read INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
   );
@@ -963,14 +976,17 @@ const POSTGRES_SCHEMA_SQL = `
 
   CREATE TABLE IF NOT EXISTS support_tickets (
     id SERIAL PRIMARY KEY,
+    ticket_code TEXT DEFAULT '',
     user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    account_type TEXT NOT NULL DEFAULT 'customer',
     customer_name TEXT NOT NULL,
     customer_email TEXT DEFAULT '',
     customer_phone TEXT DEFAULT '',
     category TEXT NOT NULL DEFAULT 'General Inquiry',
     subject TEXT NOT NULL,
     message TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'resolved', 'closed')),
+    attachment_url TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'waiting_customer', 'resolved', 'closed')),
     admin_reply TEXT DEFAULT '',
     replied_by TEXT DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
@@ -1160,7 +1176,7 @@ const POSTGRES_SCHEMA_SQL = `
     user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     guest_session_id TEXT DEFAULT '',
     language TEXT NOT NULL DEFAULT 'en' CHECK(language IN ('en', 'bn')),
-    mode TEXT NOT NULL DEFAULT 'customer' CHECK(mode IN ('customer', 'admin')),
+    mode TEXT NOT NULL DEFAULT 'customer' CHECK(mode IN ('customer', 'seller', 'admin')),
     title TEXT DEFAULT '',
     escalated_ticket_id INTEGER REFERENCES support_tickets(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
@@ -1170,7 +1186,7 @@ const POSTGRES_SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS ai_messages (
     id SERIAL PRIMARY KEY,
     conversation_id INTEGER NOT NULL REFERENCES ai_conversations(id) ON DELETE CASCADE,
-    sender_role TEXT NOT NULL CHECK(sender_role IN ('customer', 'ai', 'admin')),
+    sender_role TEXT NOT NULL CHECK(sender_role IN ('customer', 'seller', 'ai', 'admin')),
     content TEXT NOT NULL,
     intent TEXT DEFAULT '',
     model_used TEXT DEFAULT '',
@@ -1945,6 +1961,139 @@ async function initPostgresSchema(): Promise<void> {
       private_sent INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
     );
+
+    -- ==================== 015: NEXORA MARKETPLACE UPGRADES ====================
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_status TEXT NOT NULL DEFAULT 'none';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_plan_id INTEGER;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_plan_name TEXT DEFAULT '';
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS premium_expires_at TEXT DEFAULT '';
+
+    ALTER TABLE stores ADD COLUMN IF NOT EXISTS seller_rank TEXT NOT NULL DEFAULT 'Bronze Seller';
+    ALTER TABLE stores ADD COLUMN IF NOT EXISTS rank_updated_at TEXT DEFAULT '';
+
+    ALTER TABLE notifications ADD COLUMN IF NOT EXISTS metadata_json TEXT NOT NULL DEFAULT '{}';
+
+    ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS ticket_code TEXT DEFAULT '';
+    ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS account_type TEXT NOT NULL DEFAULT 'customer';
+    ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS attachment_url TEXT DEFAULT '';
+
+    DO $$ BEGIN
+      ALTER TABLE support_tickets DROP CONSTRAINT IF EXISTS support_tickets_status_check;
+      ALTER TABLE support_tickets ADD CONSTRAINT support_tickets_status_check CHECK(status IN ('open', 'in_progress', 'waiting_customer', 'resolved', 'closed'));
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END $$;
+
+    DO $$ BEGIN
+      ALTER TABLE ai_conversations DROP CONSTRAINT IF EXISTS ai_conversations_mode_check;
+      ALTER TABLE ai_conversations ADD CONSTRAINT ai_conversations_mode_check CHECK(mode IN ('customer', 'seller', 'admin'));
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END $$;
+
+    DO $$ BEGIN
+      ALTER TABLE ai_messages DROP CONSTRAINT IF EXISTS ai_messages_sender_role_check;
+      ALTER TABLE ai_messages ADD CONSTRAINT ai_messages_sender_role_check CHECK(sender_role IN ('customer', 'seller', 'ai', 'admin'));
+    EXCEPTION WHEN OTHERS THEN NULL;
+    END $$;
+
+    CREATE TABLE IF NOT EXISTS support_ticket_messages (
+      id SERIAL PRIMARY KEY,
+      ticket_id INTEGER NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE,
+      sender_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      sender_name TEXT NOT NULL,
+      sender_role TEXT NOT NULL CHECK(sender_role IN ('customer', 'seller', 'admin', 'system')),
+      message TEXT NOT NULL,
+      attachment_url TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ticket_msgs_ticket ON support_ticket_messages(ticket_id, id);
+
+    CREATE TABLE IF NOT EXISTS premium_plans (
+      id SERIAL PRIMARY KEY,
+      code TEXT NOT NULL UNIQUE,
+      target_role TEXT NOT NULL CHECK(target_role IN ('customer', 'seller')),
+      name TEXT NOT NULL,
+      price_bdt INTEGER NOT NULL CHECK(price_bdt >= 0),
+      duration_days INTEGER NOT NULL DEFAULT 30,
+      benefits_json TEXT NOT NULL DEFAULT '[]',
+      badge_label TEXT DEFAULT 'PREMIUM',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS premium_payment_requests (
+      id SERIAL PRIMARY KEY,
+      request_code TEXT NOT NULL UNIQUE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      user_role TEXT NOT NULL CHECK(user_role IN ('customer', 'seller')),
+      plan_id INTEGER NOT NULL REFERENCES premium_plans(id) ON DELETE RESTRICT,
+      plan_name TEXT NOT NULL,
+      amount_bdt INTEGER NOT NULL CHECK(amount_bdt > 0),
+      payment_method TEXT NOT NULL CHECK(payment_method IN ('bkash', 'nagad', 'rocket')),
+      sender_number TEXT NOT NULL,
+      trx_id TEXT NOT NULL,
+      trx_id_norm TEXT NOT NULL,
+      screenshot_url TEXT DEFAULT '',
+      note TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
+      rejection_reason TEXT DEFAULT '',
+      reviewed_by TEXT DEFAULT '',
+      reviewed_at TEXT DEFAULT '',
+      expires_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_prem_req_user ON premium_payment_requests(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_prem_req_status ON premium_payment_requests(status, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_premium_trx_unique ON premium_payment_requests(payment_method, trx_id_norm) WHERE trx_id_norm <> '' AND status IN ('pending', 'approved');
+
+    CREATE TABLE IF NOT EXISTS seller_rank_history (
+      id SERIAL PRIMARY KEY,
+      store_id INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+      previous_rank TEXT NOT NULL,
+      new_rank TEXT NOT NULL,
+      completed_sales_amount INTEGER NOT NULL DEFAULT 0,
+      successful_orders_count INTEGER NOT NULL DEFAULT 0,
+      avg_rating DOUBLE PRECISION NOT NULL DEFAULT 0,
+      cancellation_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
+      reason TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_rank_hist_store ON seller_rank_history(store_id, id);
+
+    CREATE TABLE IF NOT EXISTS mystery_box_rewards (
+      id SERIAL PRIMARY KEY,
+      title TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      image_url TEXT DEFAULT '',
+      reward_type TEXT NOT NULL DEFAULT 'mystery_box',
+      trigger_type TEXT NOT NULL DEFAULT 'sales_milestone' CHECK(trigger_type IN ('sales_milestone', 'orders_milestone', 'rank_tier', 'manual_gift')),
+      min_sales_bdt INTEGER NOT NULL DEFAULT 0,
+      min_orders_count INTEGER NOT NULL DEFAULT 0,
+      required_rank TEXT DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_by TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    );
+
+    CREATE TABLE IF NOT EXISTS seller_mystery_box_claims (
+      id SERIAL PRIMARY KEY,
+      reward_id INTEGER NOT NULL REFERENCES mystery_box_rewards(id) ON DELETE CASCADE,
+      store_id INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+      seller_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      assignment_source TEXT NOT NULL DEFAULT 'milestone' CHECK(assignment_source IN ('milestone', 'admin_direct')),
+      status TEXT NOT NULL DEFAULT 'claimed' CHECK(status IN ('eligible', 'claimed', 'approved', 'distributed', 'rejected')),
+      admin_note TEXT DEFAULT '',
+      delivery_details TEXT DEFAULT '',
+      claimed_at TEXT DEFAULT '',
+      approved_at TEXT DEFAULT '',
+      distributed_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      updated_at TEXT NOT NULL DEFAULT (to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')),
+      UNIQUE(reward_id, store_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_mystery_claims_store ON seller_mystery_box_claims(store_id, status);
   `);
 
   const pgMigrations: Array<[string, string]> = [
@@ -1962,6 +2111,7 @@ async function initPostgresSchema(): Promise<void> {
     ['012_manual_fb_import_page_name', 'Add products.fb_page_name and fb_post_url index for zero-budget Manual Facebook Product Import Center'],
     ['013_ai_commerce_hub', 'Add Unified Inbox, Social Pages, AI Settings, Automation Rules, Product Import Jobs/Logs, Order Invoices, 6 Courier Accounts, Shipment Tracking Events, Integration Logs, and Customer Support Sessions'],
     ['014_ai_sales_assistant_automation', 'Add customer_followups, notification_delivery_logs, and facebook_comment_automations tables'],
+    ['015_nexora_marketplace_upgrades', 'Add premium memberships, support ticket threads, seller AI mode, seller 5-tier rank history, mystery box rewards, and notification metadata'],
   ];
   for (const [ver, desc] of pgMigrations) {
     await pool.query(
@@ -1991,6 +2141,10 @@ async function initSqliteSchema(): Promise<void> {
       is_suspended INTEGER NOT NULL DEFAULT 0,
       division TEXT DEFAULT 'Dhaka',
       district TEXT DEFAULT 'Dhaka',
+      premium_status TEXT NOT NULL DEFAULT 'none',
+      premium_plan_id INTEGER,
+      premium_plan_name TEXT DEFAULT '',
+      premium_expires_at TEXT DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -2024,6 +2178,8 @@ async function initSqliteSchema(): Promise<void> {
       verified INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('active', 'pending', 'suspended')),
       rating_avg REAL NOT NULL DEFAULT 0,
+      seller_rank TEXT NOT NULL DEFAULT 'Bronze Seller',
+      rank_updated_at TEXT DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -2278,6 +2434,7 @@ async function initSqliteSchema(): Promise<void> {
       role_target TEXT DEFAULT 'all',
       title TEXT NOT NULL,
       message TEXT NOT NULL,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
       is_read INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -2321,14 +2478,17 @@ async function initSqliteSchema(): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS support_tickets (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_code TEXT DEFAULT '',
       user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      account_type TEXT NOT NULL DEFAULT 'customer',
       customer_name TEXT NOT NULL,
       customer_email TEXT DEFAULT '',
       customer_phone TEXT DEFAULT '',
       category TEXT NOT NULL DEFAULT 'General Inquiry',
       subject TEXT NOT NULL,
       message TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'resolved', 'closed')),
+      attachment_url TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'waiting_customer', 'resolved', 'closed')),
       admin_reply TEXT DEFAULT '',
       replied_by TEXT DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -2518,7 +2678,7 @@ async function initSqliteSchema(): Promise<void> {
       user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
       guest_session_id TEXT DEFAULT '',
       language TEXT NOT NULL DEFAULT 'en' CHECK(language IN ('en', 'bn')),
-      mode TEXT NOT NULL DEFAULT 'customer' CHECK(mode IN ('customer', 'admin')),
+      mode TEXT NOT NULL DEFAULT 'customer' CHECK(mode IN ('customer', 'seller', 'admin')),
       title TEXT DEFAULT '',
       escalated_ticket_id INTEGER REFERENCES support_tickets(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -2528,7 +2688,7 @@ async function initSqliteSchema(): Promise<void> {
     CREATE TABLE IF NOT EXISTS ai_messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       conversation_id INTEGER NOT NULL REFERENCES ai_conversations(id) ON DELETE CASCADE,
-      sender_role TEXT NOT NULL CHECK(sender_role IN ('customer', 'ai', 'admin')),
+      sender_role TEXT NOT NULL CHECK(sender_role IN ('customer', 'seller', 'ai', 'admin')),
       content TEXT NOT NULL,
       intent TEXT DEFAULT '',
       model_used TEXT DEFAULT '',
@@ -3705,6 +3865,283 @@ async function initSqliteSchema(): Promise<void> {
   `);
   insertMig.run('013_ai_commerce_hub', 'Add Unified Inbox, Social Pages, AI Settings, Automation Rules, Product Import Jobs/Logs, Order Invoices, 6 Courier Accounts, Shipment Tracking Events, Integration Logs, and Customer Support Sessions');
   insertMig.run('014_ai_sales_assistant_automation', 'Add customer_followups, notification_delivery_logs, and facebook_comment_automations tables');
+
+  // ==================== 015: NEXORA MARKETPLACE UPGRADES (SQLite) ====================
+  const userCols015 = new Set((sqlite.pragma('table_info(users)') as Array<{ name: string }>).map((c) => c.name));
+  if (!userCols015.has('premium_status')) sqlite.exec("ALTER TABLE users ADD COLUMN premium_status TEXT NOT NULL DEFAULT 'none'");
+  if (!userCols015.has('premium_plan_id')) sqlite.exec('ALTER TABLE users ADD COLUMN premium_plan_id INTEGER');
+  if (!userCols015.has('premium_plan_name')) sqlite.exec("ALTER TABLE users ADD COLUMN premium_plan_name TEXT DEFAULT ''");
+  if (!userCols015.has('premium_expires_at')) sqlite.exec("ALTER TABLE users ADD COLUMN premium_expires_at TEXT DEFAULT ''");
+
+  const storeCols015 = new Set((sqlite.pragma('table_info(stores)') as Array<{ name: string }>).map((c) => c.name));
+  if (!storeCols015.has('seller_rank')) sqlite.exec("ALTER TABLE stores ADD COLUMN seller_rank TEXT NOT NULL DEFAULT 'Bronze Seller'");
+  if (!storeCols015.has('rank_updated_at')) sqlite.exec("ALTER TABLE stores ADD COLUMN rank_updated_at TEXT DEFAULT ''");
+
+  const notifCols015 = new Set((sqlite.pragma('table_info(notifications)') as Array<{ name: string }>).map((c) => c.name));
+  if (!notifCols015.has('metadata_json')) sqlite.exec("ALTER TABLE notifications ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'");
+
+  const stCols015 = new Set((sqlite.pragma('table_info(support_tickets)') as Array<{ name: string }>).map((c) => c.name));
+  if (!stCols015.has('ticket_code')) sqlite.exec("ALTER TABLE support_tickets ADD COLUMN ticket_code TEXT DEFAULT ''");
+  if (!stCols015.has('account_type')) sqlite.exec("ALTER TABLE support_tickets ADD COLUMN account_type TEXT NOT NULL DEFAULT 'customer'");
+  if (!stCols015.has('attachment_url')) sqlite.exec("ALTER TABLE support_tickets ADD COLUMN attachment_url TEXT DEFAULT ''");
+
+  const stSqlRow = sqlite.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'support_tickets'").get() as { sql?: string } | undefined;
+  if (stSqlRow?.sql && !stSqlRow.sql.includes("'waiting_customer'")) {
+    const freshStCols = new Set((sqlite.pragma('table_info(support_tickets)') as Array<{ name: string }>).map((c) => c.name));
+    const stColOr = (name: string, fallback: string) => (freshStCols.has(name) ? name : fallback);
+    sqlite.pragma('foreign_keys = OFF');
+    const migrateSupportTickets = sqlite.transaction(() => {
+      sqlite.exec(`
+        CREATE TABLE support_tickets_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ticket_code TEXT DEFAULT '',
+          user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          account_type TEXT NOT NULL DEFAULT 'customer',
+          customer_name TEXT NOT NULL,
+          customer_email TEXT DEFAULT '',
+          customer_phone TEXT DEFAULT '',
+          category TEXT NOT NULL DEFAULT 'General Inquiry',
+          subject TEXT NOT NULL,
+          message TEXT NOT NULL,
+          attachment_url TEXT DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'in_progress', 'waiting_customer', 'resolved', 'closed')),
+          admin_reply TEXT DEFAULT '',
+          replied_by TEXT DEFAULT '',
+          conversation_id INTEGER REFERENCES ai_conversations(id) ON DELETE SET NULL,
+          assigned_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          assigned_admin_name TEXT DEFAULT '',
+          ai_paused INTEGER NOT NULL DEFAULT 0,
+          internal_note TEXT DEFAULT '',
+          context_summary TEXT DEFAULT '',
+          resolution_rating INTEGER DEFAULT NULL,
+          resolution_comment TEXT DEFAULT '',
+          priority TEXT NOT NULL DEFAULT 'normal',
+          assigned_agent_id INTEGER REFERENCES support_agents(id) ON DELETE SET NULL,
+          source_channel TEXT NOT NULL DEFAULT 'web',
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO support_tickets_migrated (
+          id, ticket_code, user_id, account_type, customer_name, customer_email, customer_phone,
+          category, subject, message, attachment_url, status, admin_reply, replied_by,
+          conversation_id, assigned_admin_id, assigned_admin_name, ai_paused, internal_note,
+          context_summary, resolution_rating, resolution_comment, priority, assigned_agent_id,
+          source_channel, updated_at, created_at
+        )
+        SELECT
+          id, ${stColOr('ticket_code', "''")}, user_id, ${stColOr('account_type', "'customer'")}, customer_name, customer_email, customer_phone,
+          category, subject, message, ${stColOr('attachment_url', "''")}, status, admin_reply, replied_by,
+          ${stColOr('conversation_id', 'NULL')}, ${stColOr('assigned_admin_id', 'NULL')}, ${stColOr('assigned_admin_name', "''")}, ${stColOr('ai_paused', '0')}, ${stColOr('internal_note', "''")},
+          ${stColOr('context_summary', "''")}, ${stColOr('resolution_rating', 'NULL')}, ${stColOr('resolution_comment', "''")}, ${stColOr('priority', "'normal'")}, ${stColOr('assigned_agent_id', 'NULL')},
+          ${stColOr('source_channel', "'web'")}, updated_at, created_at
+        FROM support_tickets;
+        DROP TABLE support_tickets;
+        ALTER TABLE support_tickets_migrated RENAME TO support_tickets;
+        CREATE INDEX IF NOT EXISTS idx_support_conv ON support_tickets(conversation_id);
+      `);
+    });
+    migrateSupportTickets();
+    sqlite.pragma('foreign_keys = ON');
+  }
+
+  const aiConvSqlRow = sqlite.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ai_conversations'").get() as { sql?: string } | undefined;
+  if (aiConvSqlRow?.sql && !aiConvSqlRow.sql.includes("'seller'")) {
+    const freshAcCols = new Set((sqlite.pragma('table_info(ai_conversations)') as Array<{ name: string }>).map((c) => c.name));
+    const acColOr = (name: string, fallback: string) => (freshAcCols.has(name) ? name : fallback);
+    sqlite.pragma('foreign_keys = OFF');
+    const migrateAiConv = sqlite.transaction(() => {
+      sqlite.exec(`
+        CREATE TABLE ai_conversations_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          guest_session_id TEXT DEFAULT '',
+          language TEXT NOT NULL DEFAULT 'en' CHECK(language IN ('en', 'bn')),
+          mode TEXT NOT NULL DEFAULT 'customer' CHECK(mode IN ('customer', 'seller', 'admin')),
+          title TEXT DEFAULT '',
+          escalated_ticket_id INTEGER REFERENCES support_tickets(id) ON DELETE SET NULL,
+          language_selected INTEGER NOT NULL DEFAULT 0,
+          ai_paused INTEGER NOT NULL DEFAULT 0,
+          issue_category TEXT DEFAULT '',
+          urgency TEXT DEFAULT 'low',
+          assigned_agent_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          unanswered_flag INTEGER NOT NULL DEFAULT 0,
+          escalation_priority TEXT NOT NULL DEFAULT 'normal',
+          escalation_reason TEXT DEFAULT '',
+          resolved_by_ai INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'active',
+          detected_lang_style TEXT NOT NULL DEFAULT 'en',
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO ai_conversations_migrated (
+          id, user_id, guest_session_id, language, mode, title, escalated_ticket_id,
+          language_selected, ai_paused, issue_category, urgency, assigned_agent_id,
+          unanswered_flag, escalation_priority, escalation_reason, resolved_by_ai, status, detected_lang_style,
+          created_at, updated_at
+        )
+        SELECT
+          id, user_id, guest_session_id, language, mode, title, escalated_ticket_id,
+          ${acColOr('language_selected', '0')}, ${acColOr('ai_paused', '0')}, ${acColOr('issue_category', "''")}, ${acColOr('urgency', "'low'")}, ${acColOr('assigned_agent_id', 'NULL')},
+          ${acColOr('unanswered_flag', '0')}, ${acColOr('escalation_priority', "'normal'")}, ${acColOr('escalation_reason', "''")}, ${acColOr('resolved_by_ai', '0')}, ${acColOr('status', "'active'")}, ${acColOr('detected_lang_style', "'en'")},
+          created_at, updated_at
+        FROM ai_conversations;
+        DROP TABLE ai_conversations;
+        ALTER TABLE ai_conversations_migrated RENAME TO ai_conversations;
+        CREATE INDEX IF NOT EXISTS idx_ai_conv_guest_mode ON ai_conversations(guest_session_id, mode, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_ai_conv_user_mode ON ai_conversations(user_id, mode, updated_at);
+      `);
+    });
+    migrateAiConv();
+    sqlite.pragma('foreign_keys = ON');
+  }
+
+  const aiMsgSqlRow = sqlite.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ai_messages'").get() as { sql?: string } | undefined;
+  if (aiMsgSqlRow?.sql && !aiMsgSqlRow.sql.includes("'seller'")) {
+    const freshAmCols = new Set((sqlite.pragma('table_info(ai_messages)') as Array<{ name: string }>).map((c) => c.name));
+    const amColOr = (name: string, fallback: string) => (freshAmCols.has(name) ? name : fallback);
+    sqlite.pragma('foreign_keys = OFF');
+    const migrateAiMsg = sqlite.transaction(() => {
+      sqlite.exec(`
+        CREATE TABLE ai_messages_migrated (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          conversation_id INTEGER NOT NULL REFERENCES ai_conversations(id) ON DELETE CASCADE,
+          sender_role TEXT NOT NULL CHECK(sender_role IN ('customer', 'seller', 'ai', 'admin')),
+          content TEXT NOT NULL,
+          intent TEXT DEFAULT '',
+          model_used TEXT DEFAULT '',
+          metadata_json TEXT DEFAULT '{}',
+          feedback TEXT DEFAULT NULL,
+          input_mode TEXT NOT NULL DEFAULT 'text',
+          intent_secondary TEXT DEFAULT '',
+          urgency TEXT DEFAULT 'low',
+          latency_ms INTEGER NOT NULL DEFAULT 0,
+          tokens_used INTEGER NOT NULL DEFAULT 0,
+          is_unanswered INTEGER NOT NULL DEFAULT 0,
+          prompt_injection_flagged INTEGER NOT NULL DEFAULT 0,
+          confidence TEXT NOT NULL DEFAULT 'high',
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO ai_messages_migrated (
+          id, conversation_id, sender_role, content, intent, model_used, metadata_json, feedback,
+          input_mode, intent_secondary, urgency, latency_ms, tokens_used,
+          is_unanswered, prompt_injection_flagged, confidence, created_at
+        )
+        SELECT
+          id, conversation_id, sender_role, content, intent, model_used, metadata_json, feedback,
+          ${amColOr('input_mode', "'text'")}, ${amColOr('intent_secondary', "''")}, ${amColOr('urgency', "'low'")}, ${amColOr('latency_ms', '0')}, ${amColOr('tokens_used', '0')},
+          ${amColOr('is_unanswered', '0')}, ${amColOr('prompt_injection_flagged', '0')}, ${amColOr('confidence', "'high'")}, created_at
+        FROM ai_messages;
+        DROP TABLE ai_messages;
+        ALTER TABLE ai_messages_migrated RENAME TO ai_messages;
+        CREATE INDEX IF NOT EXISTS idx_ai_msg_conv ON ai_messages(conversation_id, created_at);
+      `);
+    });
+    migrateAiMsg();
+    sqlite.pragma('foreign_keys = ON');
+  }
+
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS support_ticket_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id INTEGER NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE,
+      sender_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      sender_name TEXT NOT NULL,
+      sender_role TEXT NOT NULL CHECK(sender_role IN ('customer', 'seller', 'admin', 'system')),
+      message TEXT NOT NULL,
+      attachment_url TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ticket_msgs_ticket ON support_ticket_messages(ticket_id, id);
+
+    CREATE TABLE IF NOT EXISTS premium_plans (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT NOT NULL UNIQUE,
+      target_role TEXT NOT NULL CHECK(target_role IN ('customer', 'seller')),
+      name TEXT NOT NULL,
+      price_bdt INTEGER NOT NULL CHECK(price_bdt >= 0),
+      duration_days INTEGER NOT NULL DEFAULT 30,
+      benefits_json TEXT NOT NULL DEFAULT '[]',
+      badge_label TEXT DEFAULT 'PREMIUM',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS premium_payment_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_code TEXT NOT NULL UNIQUE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      user_role TEXT NOT NULL CHECK(user_role IN ('customer', 'seller')),
+      plan_id INTEGER NOT NULL REFERENCES premium_plans(id) ON DELETE RESTRICT,
+      plan_name TEXT NOT NULL,
+      amount_bdt INTEGER NOT NULL CHECK(amount_bdt > 0),
+      payment_method TEXT NOT NULL CHECK(payment_method IN ('bkash', 'nagad', 'rocket')),
+      sender_number TEXT NOT NULL,
+      trx_id TEXT NOT NULL,
+      trx_id_norm TEXT NOT NULL,
+      screenshot_url TEXT DEFAULT '',
+      note TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
+      rejection_reason TEXT DEFAULT '',
+      reviewed_by TEXT DEFAULT '',
+      reviewed_at TEXT DEFAULT '',
+      expires_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_prem_req_user ON premium_payment_requests(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_prem_req_status ON premium_payment_requests(status, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_premium_trx_unique ON premium_payment_requests(payment_method, trx_id_norm) WHERE trx_id_norm <> '' AND status IN ('pending', 'approved');
+
+    CREATE TABLE IF NOT EXISTS seller_rank_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+      previous_rank TEXT NOT NULL,
+      new_rank TEXT NOT NULL,
+      completed_sales_amount INTEGER NOT NULL DEFAULT 0,
+      successful_orders_count INTEGER NOT NULL DEFAULT 0,
+      avg_rating REAL NOT NULL DEFAULT 0,
+      cancellation_rate REAL NOT NULL DEFAULT 0,
+      reason TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_rank_hist_store ON seller_rank_history(store_id, id);
+
+    CREATE TABLE IF NOT EXISTS mystery_box_rewards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      image_url TEXT DEFAULT '',
+      reward_type TEXT NOT NULL DEFAULT 'mystery_box',
+      trigger_type TEXT NOT NULL DEFAULT 'sales_milestone' CHECK(trigger_type IN ('sales_milestone', 'orders_milestone', 'rank_tier', 'manual_gift')),
+      min_sales_bdt INTEGER NOT NULL DEFAULT 0,
+      min_orders_count INTEGER NOT NULL DEFAULT 0,
+      required_rank TEXT DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_by TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS seller_mystery_box_claims (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reward_id INTEGER NOT NULL REFERENCES mystery_box_rewards(id) ON DELETE CASCADE,
+      store_id INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+      seller_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      assignment_source TEXT NOT NULL DEFAULT 'milestone' CHECK(assignment_source IN ('milestone', 'admin_direct')),
+      status TEXT NOT NULL DEFAULT 'claimed' CHECK(status IN ('eligible', 'claimed', 'approved', 'distributed', 'rejected')),
+      admin_note TEXT DEFAULT '',
+      delivery_details TEXT DEFAULT '',
+      claimed_at TEXT DEFAULT '',
+      approved_at TEXT DEFAULT '',
+      distributed_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(reward_id, store_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_mystery_claims_store ON seller_mystery_box_claims(store_id, status);
+  `);
+  insertMig.run('015_nexora_marketplace_upgrades', 'Add premium memberships, support ticket threads, seller AI mode, seller 5-tier rank history, mystery box rewards, and notification metadata');
 }
 
 let schemaInitialized = false;
@@ -3808,6 +4245,148 @@ export async function checkDatabaseHealth(): Promise<{
   }
 }
 
+async function seedUpgradeDefaults(): Promise<void> {
+  try {
+    const planCountRow = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM premium_plans');
+    if (Number(planCountRow?.c || 0) === 0) {
+      const defaultPlans = [
+        {
+          code: 'cust-plus-monthly',
+          target_role: 'customer',
+          name: 'NEXORA Plus (Monthly)',
+          price_bdt: 199,
+          duration_days: 30,
+          benefits: [
+            'Free delivery voucher on 3 orders/month',
+            'Priority 24/7 customer support & AI fast-track',
+            'Early access to Flash Sales & Eid campaigns',
+            '2x Loyalty Points on verified orders',
+          ],
+          badge_label: 'NEXORA PLUS',
+          sort_order: 1,
+        },
+        {
+          code: 'cust-vip-annual',
+          target_role: 'customer',
+          name: 'NEXORA VIP Shield (Annual)',
+          price_bdt: 1499,
+          duration_days: 365,
+          benefits: [
+            'Unlimited priority support & instant ticket routing',
+            'Exclusive VIP coupon drops every month',
+            'Extended 14-day hassle-free return support',
+            '3x Loyalty Points + VIP Profile Badge',
+          ],
+          badge_label: 'VIP MEMBER',
+          sort_order: 2,
+        },
+        {
+          code: 'seller-growth-monthly',
+          target_role: 'seller',
+          name: 'Seller Pro Growth (Monthly)',
+          price_bdt: 499,
+          duration_days: 30,
+          benefits: [
+            'Verified Premium Seller Badge on Storefront & Products',
+            'Priority catalog approval & featured category boost',
+            'Dedicated Seller AI Support Assistant & Sales Insights',
+            'Priority payout review queue',
+          ],
+          badge_label: 'PRO SELLER',
+          sort_order: 1,
+        },
+        {
+          code: 'seller-enterprise-annual',
+          target_role: 'seller',
+          name: 'Seller Elite Flagship (Annual)',
+          price_bdt: 4499,
+          duration_days: 365,
+          benefits: [
+            'Top search & homepage spotlight eligibility',
+            'Reduced promotional campaign fee priority',
+            'Priority Seller Support & Mystery Box Bonus Eligibility',
+            'Elite Flagship Storefront Badge for 365 days',
+          ],
+          badge_label: 'ELITE SELLER',
+          sort_order: 2,
+        },
+      ];
+      for (const p of defaultPlans) {
+        await db.run(
+          `INSERT INTO premium_plans (code, target_role, name, price_bdt, duration_days, benefits_json, badge_label, is_active, sort_order)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+           ON CONFLICT(code) DO NOTHING`,
+          p.code,
+          p.target_role,
+          p.name,
+          p.price_bdt,
+          p.duration_days,
+          JSON.stringify(p.benefits),
+          p.badge_label,
+          p.sort_order
+        );
+      }
+    }
+
+    const boxCountRow = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM mystery_box_rewards');
+    if (Number(boxCountRow?.c || 0) === 0) {
+      const defaultBoxes = [
+        {
+          title: 'Rising Star Seller Welcome Kit',
+          description: 'Unlocked upon completing 10 verified delivered orders with zero fraud flags. Includes NEXORA Official Packaging Kit & Store Spotlight Voucher.',
+          reward_type: 'mystery_box',
+          trigger_type: 'orders_milestone',
+          min_sales_bdt: 0,
+          min_orders_count: 10,
+          required_rank: '',
+        },
+        {
+          title: 'Silver Tier Milestone Mystery Box',
+          description: 'Celebrate reaching Silver Seller status or ৳50,000 in verified delivered sales with exclusive NEXORA Seller Merchandise & Fee Credit.',
+          reward_type: 'mystery_box',
+          trigger_type: 'sales_milestone',
+          min_sales_bdt: 50000,
+          min_orders_count: 0,
+          required_rank: 'Silver Seller',
+        },
+        {
+          title: 'Gold Seller Champions Box',
+          description: 'Premium courier kit, homepage banner credit & surprise tech/lifestyle gift for Gold Sellers.',
+          reward_type: 'mystery_box',
+          trigger_type: 'rank_tier',
+          min_sales_bdt: 150000,
+          min_orders_count: 50,
+          required_rank: 'Gold Seller',
+        },
+        {
+          title: 'Diamond Elite Trophy & Surprise Box',
+          description: 'NEXORA Diamond Seller crystal plaque, zero-fee promo week, and curated executive mystery box.',
+          reward_type: 'mystery_box',
+          trigger_type: 'rank_tier',
+          min_sales_bdt: 500000,
+          min_orders_count: 150,
+          required_rank: 'Diamond Seller',
+        },
+      ];
+      for (const b of defaultBoxes) {
+        await db.run(
+          `INSERT INTO mystery_box_rewards (title, description, image_url, reward_type, trigger_type, min_sales_bdt, min_orders_count, required_rank, is_active, created_by)
+           VALUES (?, ?, '', ?, ?, ?, ?, ?, 1, 'System')`,
+          b.title,
+          b.description,
+          b.reward_type,
+          b.trigger_type,
+          b.min_sales_bdt,
+          b.min_orders_count,
+          b.required_rank
+        );
+      }
+    }
+  } catch (err) {
+    console.warn('[NEXORA DB] Non-fatal warning seeding upgrade defaults:', err instanceof Error ? err.message : err);
+  }
+}
+
 export async function initSchema(): Promise<void> {
   if (!schemaPromise) {
     schemaPromise = (async () => {
@@ -3816,6 +4395,7 @@ export async function initSchema(): Promise<void> {
       } else {
         await initSqliteSchema();
       }
+      await seedUpgradeDefaults();
       schemaInitialized = true;
       lastDatabaseError = null;
     })().catch((err) => {
@@ -3905,6 +4485,12 @@ export const BACKUP_TABLES = [
   'ai_feedback',
   'customer_ai_preferences',
   'facebook_manual_posts',
+  'support_ticket_messages',
+  'premium_plans',
+  'premium_payment_requests',
+  'seller_rank_history',
+  'mystery_box_rewards',
+  'seller_mystery_box_claims',
 ] as const;
 
 export interface DatabaseBackupSnapshot {

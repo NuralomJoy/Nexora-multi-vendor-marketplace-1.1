@@ -7,6 +7,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  Award,
   BadgeCheck,
   BarChart3,
   Bell,
@@ -24,11 +25,13 @@ import {
   Eye,
   FileSpreadsheet,
   FolderTree,
+  Gift,
   Globe,
   Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
   LayoutTemplate,
+  LifeBuoy,
   LogOut,
   Maximize2,
   Megaphone,
@@ -119,6 +122,15 @@ const AdminCommerceHub = React.lazy(() =>
 );
 const AdminPerformanceMonitor = React.lazy(() =>
   import('./AdminPerformanceMonitor.tsx').then((m) => ({ default: m.AdminPerformanceMonitor }))
+);
+const AdminPremiumPaymentsPanel = React.lazy(() =>
+  import('./AdminPremiumPaymentsPanel.tsx').then((m) => ({ default: m.AdminPremiumPaymentsPanel }))
+);
+const AdminSupportTicketsPanel = React.lazy(() =>
+  import('./AdminSupportTicketsPanel.tsx').then((m) => ({ default: m.AdminSupportTicketsPanel }))
+);
+const AdminMysteryBoxPanel = React.lazy(() =>
+  import('./AdminMysteryBoxPanel.tsx').then((m) => ({ default: m.AdminMysteryBoxPanel }))
 );
 import type { AdminAiAnalyticsData, AdminAiOverviewData } from './AdminAiControlCenter.tsx';
 
@@ -249,8 +261,10 @@ type AdminTab =
   | 'customers'
   | 'orders'
   | 'marketing'
+  | 'sales'
   | 'analytics'
   | 'messages'
+  | 'support'
   | 'payments'
   | 'fraud'
   | 'commissions'
@@ -320,6 +334,9 @@ interface AdminPayload {
     loyalty_points?: number;
     referral_code?: string;
     is_suspended?: number;
+    premium_status?: string;
+    premium_plan_name?: string;
+    premium_expires_at?: string;
     order_count: number;
     total_spent: number;
   }>;
@@ -369,6 +386,9 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
   const [marketingSubTab, setMarketingSubTab] = useState<'banners' | 'campaigns' | 'reviews' | 'homepage'>('banners');
   const [messagesSubTab, setMessagesSubTab] = useState<'tickets' | 'notifications'>('tickets');
   const [revenueSubTab, setRevenueSubTab] = useState<'commissions' | 'payouts' | 'payments' | 'fraud'>('commissions');
+  const [sellersSubTab, setSellersSubTab] = useState<'stores' | 'rewards'>('stores');
+  const [paymentHubMode, setPaymentHubMode] = useState<'premium' | 'orders'>('premium');
+  const [premiumPendingCount, setPremiumPendingCount] = useState(0);
 
   // Real-Time Period Analytics State
   const [analyticsRange, setAnalyticsRange] = useState<'today' | '7d' | '30d' | '90d' | 'custom'>('30d');
@@ -381,9 +401,6 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
   const [selectedOrderForModal, setSelectedOrderForModal] = useState<Order | null>(null);
   const [commissionRateInput, setCommissionRateInput] = useState('10');
   const [commissionSaving, setCommissionSaving] = useState(false);
-  const [ticketReplies, setTicketReplies] = useState<Record<number, string>>({});
-  const [ticketStatuses, setTicketStatuses] = useState<Record<number, SupportTicket['status']>>({});
-  const [ticketBusyId, setTicketBusyId] = useState<number | null>(null);
   const [campTitle, setCampTitle] = useState('');
   const [campSub, setCampSub] = useState('');
   const [campBadge, setCampBadge] = useState('');
@@ -699,6 +716,9 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
     try {
       const res = await apiFetch<AdminPayload>('/admin/dashboard');
       setData(res);
+      apiFetch<{ counts?: { pending?: number } }>('/admin/premium/requests?status=pending')
+        .then((prem) => setPremiumPendingCount(Number(prem.counts?.pending || 0)))
+        .catch(() => {});
       if (!silent) {
         setAnnouncementsText((res.settings.announcements || []).join('\n'));
         setSupportPhone(String(res.settings.support_phone || ''));
@@ -835,8 +855,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
       return;
     }
     if (target === 'payments') {
-      setTab('commissions');
-      setRevenueSubTab('payments');
+      setTab('payments');
       return;
     }
     if (target === 'payouts') {
@@ -876,7 +895,6 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
 
   useEffect(() => {
     loadAdmin(false);
-    loadAnalytics('30d', customDateFrom, customDateTo, false);
     if (hasPerm('products')) {
       apiFetch<{ stats?: { unpostedLiveCount?: number } }>('/admin/facebook-publisher/overview')
         .then((res) => setFbPendingCount(Number(res.stats?.unpostedLiveCount || 0)))
@@ -889,6 +907,9 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
 
     let reloadTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubscribe = realtimeClient.subscribe((msg) => {
+      if (msg.type === 'reconnected' && msg.payload?.polling === true) {
+        return;
+      }
       if (
         msg.type === 'order:changed' ||
         msg.type === 'product:created' ||
@@ -968,7 +989,7 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
     },
     {
       id: 'facebook_import',
-      label: isBn ? 'ফেসবুক প্রোডাক্ট ইমপোর্ট' : 'Facebook Product Import Center',
+      label: isBn ? 'ফেসবুক প্রোডাক্ট ইমপোর্ট' : 'Facebook Product Import',
       icon: UploadCloud,
       perm: 'products',
       badge: fbImportCount,
@@ -985,6 +1006,28 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
     { id: 'customers', label: isBn ? 'কাস্টমার' : 'Customers', icon: Users, perm: 'customers' },
     { id: 'categories', label: isBn ? 'ক্যাটাগরি' : 'Categories', icon: FolderTree, perm: 'categories' },
     { id: 'marketing', label: isBn ? 'মার্কেটিং' : 'Marketing', icon: Megaphone, perm: ['content', 'reviews'] },
+    { id: 'sales', label: isBn ? 'বিক্রয়' : 'Sales', icon: TrendingUp, perm: 'orders' },
+    {
+      id: 'payments',
+      label: isBn ? 'পেমেন্ট সিস্টেম' : 'Payment System',
+      icon: CreditCard,
+      perm: ['payments', 'commissions', 'payouts'],
+      badge: premiumPendingCount,
+    },
+    {
+      id: 'ai_pro',
+      label: isBn ? 'এআই সাপোর্ট' : 'AI Support',
+      icon: Bot,
+      perm: 'ai_pro',
+      badge: data?.aiPendingOrderCount || 0,
+    },
+    {
+      id: 'support',
+      label: isBn ? 'কাস্টমার সাপোর্ট' : 'Customer Support',
+      icon: LifeBuoy,
+      perm: ['support', 'orders', 'settings'],
+      badge: openMessagesCount,
+    },
     { id: 'coupons', label: isBn ? 'কুপন' : 'Coupons', icon: Percent, perm: 'coupons' },
     { id: 'analytics', label: isBn ? 'অ্যানালিটিক্স' : 'Analytics', icon: BarChart3 },
     { id: 'delivery', label: isBn ? 'ডেলিভারি ও কুরিয়ার' : 'Delivery Management', icon: Truck, perm: 'delivery' },
@@ -996,7 +1039,6 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
     },
     { id: 'reports', label: isBn ? 'রিপোর্ট' : 'Reports', icon: FileSpreadsheet, perm: 'reports' },
     { id: 'performance', label: isBn ? 'পারফরম্যান্স' : 'Performance', icon: Activity, perm: 'settings' },
-    { id: 'settings', label: isBn ? 'সেটিংস' : 'Settings', icon: Settings, perm: ['settings', 'admins', 'content', 'support', 'payments', 'delivery'] },
     {
       id: 'commissions',
       label: isBn ? 'রেভিনিউ ও কমিশন' : 'Revenue & Commission',
@@ -1004,15 +1046,13 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
       perm: ['commissions', 'payouts', 'payments', 'fraud'],
       badge: data?.kpis.openFraudAlerts || 0,
     },
+    { id: 'settings', label: isBn ? 'সেটিংস' : 'Settings', icon: Settings, perm: ['settings', 'admins', 'content', 'support', 'payments', 'delivery'] },
   ];
   const navItems = allNavItems.filter((item) => hasPerm(item.perm));
-  const activeNavLabel =
-    tab === 'ai_pro'
-      ? (isBn ? 'নেক্সোরা এআই প্রো' : 'NEXORA AI PRO')
-      : navItems.find((n) => n.id === tab)?.label || tab;
+  const activeNavLabel = navItems.find((n) => n.id === tab)?.label || tab;
 
   useEffect(() => {
-    if (navItems.length > 0 && tab !== 'ai_pro' && !navItems.some((n) => n.id === tab)) {
+    if (navItems.length > 0 && !navItems.some((n) => n.id === tab)) {
       setTab(navItems[0].id);
     }
   }, [tab, navItems.length]);
@@ -4576,129 +4616,171 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
               );
             })()}
 
-            {/* 4. SELLERS */}
+            {/* 4. SELLERS & RANKINGS / MYSTERY BOX */}
             {tab === 'sellers' && (
               <div className="space-y-4">
-                {issuedResetCode && (
-                  <div className="bg-[#EFF6FF] dark:bg-blue-950/40 border border-[#1746A2]/40 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div>
-                      <p className="font-bold text-[#0B1F3A] dark:text-white flex items-center gap-1.5">
-                        <KeyRound className="w-4 h-4 text-[#1746A2] dark:text-blue-400" />
-                        <span>One-Time Password Reset Code Issued for {issuedResetCode.userName}</span>
-                      </p>
-                      <p className="text-[#667085] dark:text-slate-300 mt-1">
-                        Email: <span className="font-medium text-[#101828] dark:text-white">{issuedResetCode.email}</span> · Code:{' '}
-                        <span className="font-mono font-bold text-sm text-[#1746A2] dark:text-blue-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded border border-[#1746A2]/30">
-                          {issuedResetCode.code}
-                        </span>{' '}
-                        · Expires in 15 minutes
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(issuedResetCode.code).catch(() => {});
-                          notify('Reset code copied to clipboard.');
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer"
-                      >
-                        Copy Code
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setIssuedResetCode(null)}
-                        className="px-3 py-1.5 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 cursor-pointer"
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl overflow-x-auto">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-[#F8FAFC] dark:bg-slate-800 border-b border-[#E4E7EC] dark:border-slate-700 text-[#667085] dark:text-slate-400">
-                      <tr>
-                        <th className="p-3.5">Store Name</th>
-                        <th className="p-3.5">Owner</th>
-                        <th className="p-3.5">Division</th>
-                        <th className="p-3.5 text-right">Products</th>
-                        <th className="p-3.5 text-right">Gross Sales</th>
-                        <th className="p-3.5">Verified</th>
-                        <th className="p-3.5">Status</th>
-                        <th className="p-3.5 text-right">Security</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
-                      {data.stores.map((s) => (
-                        <tr key={s.id} className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/40">
-                          <td className="p-3.5 font-semibold text-[#101828] dark:text-white">{s.name}</td>
-                          <td className="p-3.5 text-[#667085] dark:text-slate-400">{s.owner_email}</td>
-                          <td className="p-3.5">{s.division}</td>
-                          <td className="p-3.5 text-right tabular-nums">{s.product_count}</td>
-                          <td className="p-3.5 text-right tabular-nums font-semibold">{formatBDT(s.financials?.grossSales || 0)}</td>
-                          <td className="p-3.5">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await apiFetch(`/admin/stores/${s.id}`, { method: 'PATCH', body: JSON.stringify({ verified: s.verified === 0 }) });
-                                  notify(s.verified === 0 ? `Store "${s.name}" verified.` : `Verification removed for "${s.name}".`);
-                                  await loadAdmin();
-                                  onRefreshBootstrap();
-                                } catch (err) {
-                                  notify(err instanceof Error ? err.message : 'Unable to update store.');
-                                }
-                              }}
-                              className="inline-flex items-center gap-1 font-semibold text-[#1746A2] dark:text-blue-400 cursor-pointer"
-                            >
-                              <BadgeCheck className="w-4 h-4" />
-                              <span>{s.verified ? 'Verified' : 'Verify Store'}</span>
-                            </button>
-                          </td>
-                          <td className="p-3.5">
-                            <div className="flex items-center gap-2">
-                              <span className={`font-semibold ${s.status === 'active' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
-                                {localizeStatus(s.status || '', lang)}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const nextStatus = s.status === 'active' ? 'suspended' : 'active';
-                                  try {
-                                    await apiFetch(`/admin/stores/${s.id}`, {
-                                      method: 'PATCH',
-                                      body: JSON.stringify({ status: nextStatus }),
-                                    });
-                                    notify(`Store "${s.name}" set to ${nextStatus}.`);
-                                    await loadAdmin();
-                                    onRefreshBootstrap();
-                                  } catch (err) {
-                                    notify(err instanceof Error ? err.message : 'Unable to update store status.');
-                                  }
-                                }}
-                                className="px-2 py-1 rounded border border-[#E4E7EC] dark:border-slate-700 text-[11px] font-semibold hover:border-[#1746A2] cursor-pointer"
-                              >
-                                {s.status === 'active' ? 'Suspend' : 'Activate'}
-                              </button>
-                            </div>
-                          </td>
-                          <td className="p-3.5 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleIssueResetCode(s.owner_user_id, s.owner_name || s.name, s.owner_email || '')}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#E4E7EC] dark:border-slate-700 text-[11px] font-semibold text-[#1746A2] dark:text-blue-400 hover:border-[#1746A2] cursor-pointer"
-                            >
-                              <KeyRound className="w-3 h-3" />
-                              <span>Reset Code</span>
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-[#0B1739]/80 border border-white/10 w-fit">
+                  <button
+                    type="button"
+                    onClick={() => setSellersSubTab('stores')}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                      sellersSubTab === 'stores'
+                        ? 'bg-[#0066FF] text-white shadow-[0_6px_18px_rgba(0,102,255,0.4)]'
+                        : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <StoreIcon className="w-3.5 h-3.5" />
+                    <span>Seller Stores ({data.stores.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSellersSubTab('rewards')}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                      sellersSubTab === 'rewards'
+                        ? 'bg-[#0066FF] text-white shadow-[0_6px_18px_rgba(0,102,255,0.4)]'
+                        : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <Gift className="w-3.5 h-3.5" />
+                    <span>Rankings &amp; Mystery Box</span>
+                  </button>
                 </div>
+
+                {sellersSubTab === 'rewards' ? (
+                  <Suspense fallback={<div className="p-6 text-xs text-slate-400">Loading Seller Rankings &amp; Mystery Box center...</div>}>
+                    <AdminMysteryBoxPanel stores={data.stores} onNotify={notify} />
+                  </Suspense>
+                ) : (
+                  <>
+                    {issuedResetCode && (
+                      <div className="bg-[#EFF6FF] dark:bg-blue-950/40 border border-[#1746A2]/40 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div>
+                          <p className="font-bold text-[#0B1F3A] dark:text-white flex items-center gap-1.5">
+                            <KeyRound className="w-4 h-4 text-[#1746A2] dark:text-blue-400" />
+                            <span>One-Time Password Reset Code Issued for {issuedResetCode.userName}</span>
+                          </p>
+                          <p className="text-[#667085] dark:text-slate-300 mt-1">
+                            Email: <span className="font-medium text-[#101828] dark:text-white">{issuedResetCode.email}</span> · Code:{' '}
+                            <span className="font-mono font-bold text-sm text-[#1746A2] dark:text-blue-300 bg-white dark:bg-slate-900 px-2 py-0.5 rounded border border-[#1746A2]/30">
+                              {issuedResetCode.code}
+                            </span>{' '}
+                            · Expires in 15 minutes
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(issuedResetCode.code).catch(() => {});
+                              notify('Reset code copied to clipboard.');
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer"
+                          >
+                            Copy Code
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIssuedResetCode(null)}
+                            className="px-3 py-1.5 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 cursor-pointer"
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl overflow-x-auto">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-[#F8FAFC] dark:bg-slate-800 border-b border-[#E4E7EC] dark:border-slate-700 text-[#667085] dark:text-slate-400">
+                          <tr>
+                            <th className="p-3.5">Store Name</th>
+                            <th className="p-3.5">Owner</th>
+                            <th className="p-3.5">Division</th>
+                            <th className="p-3.5">Rank</th>
+                            <th className="p-3.5 text-right">Products</th>
+                            <th className="p-3.5 text-right">Gross Sales</th>
+                            <th className="p-3.5">Verified</th>
+                            <th className="p-3.5">Status</th>
+                            <th className="p-3.5 text-right">Security</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
+                          {data.stores.map((s) => (
+                            <tr key={s.id} className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/40">
+                              <td className="p-3.5 font-semibold text-[#101828] dark:text-white">{s.name}</td>
+                              <td className="p-3.5 text-[#667085] dark:text-slate-400">{s.owner_email}</td>
+                              <td className="p-3.5">{s.division}</td>
+                              <td className="p-3.5">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/50 text-[#1746A2] dark:text-blue-300 font-semibold text-[11px]">
+                                  <Award className="w-3 h-3" />
+                                  {s.seller_rank || 'Bronze Seller'}
+                                </span>
+                              </td>
+                              <td className="p-3.5 text-right tabular-nums">{s.product_count}</td>
+                              <td className="p-3.5 text-right tabular-nums font-semibold">{formatBDT(s.financials?.grossSales || 0)}</td>
+                              <td className="p-3.5">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await apiFetch(`/admin/stores/${s.id}`, { method: 'PATCH', body: JSON.stringify({ verified: s.verified === 0 }) });
+                                      notify(s.verified === 0 ? `Store "${s.name}" verified.` : `Verification removed for "${s.name}".`);
+                                      await loadAdmin();
+                                      onRefreshBootstrap();
+                                    } catch (err) {
+                                      notify(err instanceof Error ? err.message : 'Unable to update store.');
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 font-semibold text-[#1746A2] dark:text-blue-400 cursor-pointer"
+                                >
+                                  <BadgeCheck className="w-4 h-4" />
+                                  <span>{s.verified ? 'Verified' : 'Verify Store'}</span>
+                                </button>
+                              </td>
+                              <td className="p-3.5">
+                                <div className="flex items-center gap-2">
+                                  <span className={`font-semibold ${s.status === 'active' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
+                                    {localizeStatus(s.status || '', lang)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const nextStatus = s.status === 'active' ? 'suspended' : 'active';
+                                      try {
+                                        await apiFetch(`/admin/stores/${s.id}`, {
+                                          method: 'PATCH',
+                                          body: JSON.stringify({ status: nextStatus }),
+                                        });
+                                        notify(`Store "${s.name}" set to ${nextStatus}.`);
+                                        await loadAdmin();
+                                        onRefreshBootstrap();
+                                      } catch (err) {
+                                        notify(err instanceof Error ? err.message : 'Unable to update store status.');
+                                      }
+                                    }}
+                                    className="px-2 py-1 rounded border border-[#E4E7EC] dark:border-slate-700 text-[11px] font-semibold hover:border-[#1746A2] cursor-pointer"
+                                  >
+                                    {s.status === 'active' ? 'Suspend' : 'Activate'}
+                                  </button>
+                                </div>
+                              </td>
+                              <td className="p-3.5 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => handleIssueResetCode(s.owner_user_id, s.owner_name || s.name, s.owner_email || '')}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#E4E7EC] dark:border-slate-700 text-[11px] font-semibold text-[#1746A2] dark:text-blue-400 hover:border-[#1746A2] cursor-pointer"
+                                >
+                                  <KeyRound className="w-3 h-3" />
+                                  <span>Reset Code</span>
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -4817,7 +4899,18 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
                           return (
                             <tr key={c.id} className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/40">
                               <td className="p-3.5">
-                                <p className="font-semibold text-[#101828] dark:text-white">{c.name}</p>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <p className="font-semibold text-[#101828] dark:text-white">{c.name}</p>
+                                  {c.premium_status === 'active' && (
+                                    <span
+                                      title={c.premium_plan_name || 'Premium Member'}
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 border border-amber-400/30 text-[10px] font-bold"
+                                    >
+                                      <Crown className="w-2.5 h-2.5" />
+                                      PRO
+                                    </span>
+                                  )}
+                                </div>
                                 {c.referral_code && (
                                   <p className="text-[10px] font-mono text-[#667085] dark:text-slate-400">Ref: {c.referral_code}</p>
                                 )}
@@ -5276,13 +5369,108 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
               );
             })()}
 
-            {/* UNIFIED REVENUE, COMMISSION, PAYOUTS, PAYMENTS & FRAUD HUB */}
-            {(tab === 'commissions' || tab === 'payments' || tab === 'payouts' || tab === 'fraud') && (
+            {/* SALES PERFORMANCE CENTER */}
+            {tab === 'sales' && (
+              <div className="space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-4 sm:p-5">
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white flex items-center gap-2">
+                      <TrendingUp className="w-4 h-4 text-[#1746A2] dark:text-blue-400" />
+                      <span>Marketplace Sales Overview</span>
+                    </h2>
+                    <p className="text-xs text-[#667085] dark:text-slate-400 mt-0.5">
+                      Confirmed sales, payment channel mix, commission yield, and recent customer orders.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadReportCsv}
+                      className="px-3.5 py-2 rounded-xl bg-[#1746A2] hover:bg-[#2563EB] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export Sales CSV</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openAdminTab('reports')}
+                      className="px-3.5 py-2 rounded-xl border border-[#1746A2]/30 text-[#1746A2] dark:text-blue-400 text-xs font-semibold cursor-pointer"
+                    >
+                      Financial Reports
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                  {[
+                    { label: 'Confirmed Sales', value: formatBDT(data.kpis.confirmedSales), sub: `${data.kpis.totalOrders} total orders` },
+                    { label: 'Gross Order Value', value: formatBDT(data.kpis.totalOrderValue), sub: `${data.kpis.pendingOrders || 0} active pending` },
+                    { label: 'bKash / MFS Verified', value: formatBDT(data.kpis.bkashTotal), sub: `${formatBDT(data.kpis.pendingPayments)} pending verification` },
+                    { label: 'COD Volume', value: formatBDT(data.kpis.codTotal), sub: 'Cash on Delivery' },
+                    { label: 'Platform Commission', value: formatBDT(data.kpis.platformCommission), sub: `Seller net ${formatBDT(data.kpis.sellerEarnings)}` },
+                  ].map((item) => (
+                    <div key={item.label} className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-4">
+                      <p className="text-[11px] font-semibold text-[#667085] dark:text-slate-400">{item.label}</p>
+                      <p className="font-display font-extrabold text-xl text-[#0B1F3A] dark:text-white mt-1 tabular-nums">{item.value}</p>
+                      <p className="text-[11px] text-[#667085] dark:text-slate-400 mt-1">{item.sub}</p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl overflow-x-auto">
+                  <div className="p-4 border-b border-[#E4E7EC] dark:border-slate-800 flex items-center justify-between gap-2">
+                    <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">Recent Marketplace Sales</h3>
+                    <button
+                      type="button"
+                      onClick={() => openAdminTab('orders')}
+                      className="text-xs font-semibold text-[#1746A2] dark:text-blue-400 cursor-pointer"
+                    >
+                      Manage All Orders →
+                    </button>
+                  </div>
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-[#F8FAFC] dark:bg-slate-800 border-b border-[#E4E7EC] dark:border-slate-700 text-[#667085] dark:text-slate-400">
+                      <tr>
+                        <th className="p-3.5">Order #</th>
+                        <th className="p-3.5">Customer</th>
+                        <th className="p-3.5">Method</th>
+                        <th className="p-3.5">Payment</th>
+                        <th className="p-3.5">Status</th>
+                        <th className="p-3.5 text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E4E7EC] dark:divide-slate-800">
+                      {data.orders.slice(0, 15).map((o) => (
+                        <tr key={o.id} className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/40">
+                          <td className="p-3.5">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedOrderForModal(o)}
+                              className="font-mono font-bold text-[#1746A2] dark:text-blue-400 hover:underline cursor-pointer"
+                            >
+                              {o.order_number}
+                            </button>
+                          </td>
+                          <td className="p-3.5 font-semibold text-[#101828] dark:text-white">{o.customer_name}</td>
+                          <td className="p-3.5 uppercase">{o.payment_method}</td>
+                          <td className="p-3.5 capitalize">{localizeStatus(o.payment_status, lang)}</td>
+                          <td className="p-3.5 capitalize">{localizeStatus(o.order_status, lang)}</td>
+                          <td className="p-3.5 text-right font-bold tabular-nums">{formatBDT(o.total_amount)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* UNIFIED REVENUE, COMMISSION, PAYOUTS & FRAUD HUB */}
+            {(tab === 'commissions' || tab === 'payouts' || tab === 'fraud') && (
               <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-[#0B1739]/80 border border-white/10 w-fit">
                 {[
                   { id: 'commissions' as const, label: 'Commission Control & Ledger', active: tab === 'commissions' && revenueSubTab === 'commissions' },
                   { id: 'payouts' as const, label: `Seller Payouts (${data.payouts.filter((p) => p.status === 'pending').length})`, active: tab === 'payouts' || (tab === 'commissions' && revenueSubTab === 'payouts') },
-                  { id: 'payments' as const, label: 'Manual Payments & COD', active: tab === 'payments' || (tab === 'commissions' && revenueSubTab === 'payments') },
+                  { id: 'payments' as const, label: 'Manual Payments & COD', active: tab === 'commissions' && revenueSubTab === 'payments' },
                   { id: 'fraud' as const, label: `Fraud Monitor (${(data.fraudAlerts || []).filter((f) => f.status === 'open').length})`, active: tab === 'fraud' || (tab === 'commissions' && revenueSubTab === 'fraud') },
                 ].map((sub) => (
                   <button
@@ -5304,8 +5492,54 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
               </div>
             )}
 
+            {/* PAYMENT SYSTEM HUB SWITCHER (PREMIUM MEMBERSHIP + ORDER PAYMENTS) */}
+            {tab === 'payments' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-[#0B1739]/80 border border-white/10 w-fit">
+                    <button
+                      type="button"
+                      onClick={() => setPaymentHubMode('premium')}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                        paymentHubMode === 'premium'
+                          ? 'bg-[#0066FF] text-white shadow-[0_6px_18px_rgba(0,102,255,0.4)]'
+                          : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <Crown className="w-3.5 h-3.5" />
+                      <span>Premium Membership Payments ({premiumPendingCount} pending)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaymentHubMode('orders');
+                        loadPaymentCenter(false);
+                      }}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                        paymentHubMode === 'orders'
+                          ? 'bg-[#0066FF] text-white shadow-[0_6px_18px_rgba(0,102,255,0.4)]'
+                          : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <CreditCard className="w-3.5 h-3.5" />
+                      <span>Order Manual Payments &amp; COD</span>
+                    </button>
+                  </div>
+                </div>
+
+                {paymentHubMode === 'premium' && (
+                  <Suspense fallback={<div className="p-6 text-xs text-slate-400">Loading Premium Membership Payments...</div>}>
+                    <AdminPremiumPaymentsPanel
+                      onNotify={notify}
+                      onReloadAdmin={() => loadAdmin(true)}
+                    />
+                  </Suspense>
+                )}
+              </div>
+            )}
+
             {/* 7. PAYMENT VERIFICATION & RECONCILIATION CENTER */}
-            {(tab === 'payments' || (tab === 'commissions' && revenueSubTab === 'payments')) && (
+            {((tab === 'payments' && paymentHubMode === 'orders') || (tab === 'commissions' && revenueSubTab === 'payments')) && (
               <div className="space-y-6">
                 <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-4 sm:p-5">
                   <div>
@@ -7190,106 +7424,13 @@ export function AdminDashboard({ user, lang = 'en', onBackToStorefront, onRefres
               </div>
             )}
 
-            {tab === 'messages' && messagesSubTab === 'tickets' && (
-              <div className="space-y-4">
-                <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white flex items-center gap-2">
-                      <MessageSquare className="w-4 h-4 text-[#38BDF8]" />
-                      <span>Customer Support Inbox</span>
-                    </h2>
-                    <p className="text-xs text-[#667085] dark:text-slate-400 mt-0.5">
-                      Respond to customer inquiries, delivery escalations, and refund tickets directly.
-                    </p>
-                  </div>
-                </div>
-
-                {(data.supportTickets || []).length === 0 ? (
-                  <div className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-8 text-center text-xs text-[#667085] dark:text-slate-400">
-                    No customer support tickets submitted yet.
-                  </div>
-                ) : (
-                  <div className="space-y-3.5">
-                    {(data.supportTickets || []).map((tk) => {
-                      const currentStatus = ticketStatuses[tk.id] ?? tk.status;
-                      const replyText = ticketReplies[tk.id] ?? tk.admin_reply ?? '';
-                      return (
-                        <div key={tk.id} className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 rounded-2xl p-5 space-y-3 text-xs">
-                          <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div>
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="font-mono font-bold text-[#38BDF8]">Ticket #{tk.id}</span>
-                                <span className="font-bold text-sm text-[#0B1F3A] dark:text-white">{tk.subject}</span>
-                                <span className="px-2 py-0.5 rounded-full bg-blue-500/15 text-[#38BDF8] font-bold uppercase text-[10px]">
-                                  {localizeStatus(tk.status, lang)}
-                                </span>
-                              </div>
-                              <p className="text-[#667085] dark:text-slate-400 mt-1">
-                                From: <strong className="text-white">{tk.customer_name || tk.customer_email}</strong> ({tk.customer_email}) · {formatRelativeTime(tk.created_at)}
-                              </p>
-                            </div>
-                            <select
-                              aria-label={`Status for ticket #${tk.id}`}
-                              value={currentStatus}
-                              onChange={(e) =>
-                                setTicketStatuses((prev) => ({
-                                  ...prev,
-                                  [tk.id]: e.target.value as SupportTicket['status'],
-                                }))
-                              }
-                              className="px-3 py-1.5 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold"
-                            >
-                              <option value="open">Open</option>
-                              <option value="in_progress">In Progress</option>
-                              <option value="resolved">Resolved</option>
-                              <option value="closed">Closed</option>
-                            </select>
-                          </div>
-
-                          <div className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800/70 border border-[#E4E7EC] dark:border-slate-700 text-slate-200 whitespace-pre-wrap">
-                            {tk.message}
-                          </div>
-
-                          <div className="flex flex-col sm:flex-row gap-2.5">
-                            <textarea
-                              rows={2}
-                              value={replyText}
-                              onChange={(e) => setTicketReplies((prev) => ({ ...prev, [tk.id]: e.target.value }))}
-                              placeholder="Type official admin reply to customer..."
-                              className="flex-1 px-3 py-2 rounded-xl border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
-                            />
-                            <button
-                              type="button"
-                              disabled={ticketBusyId === tk.id}
-                              onClick={async () => {
-                                setTicketBusyId(tk.id);
-                                try {
-                                  await apiFetch(`/admin/support/tickets/${tk.id}`, {
-                                    method: 'PATCH',
-                                    body: JSON.stringify({
-                                      status: currentStatus,
-                                      adminReply: replyText,
-                                    }),
-                                  });
-                                  notify(`Ticket #${tk.id} updated & reply sent.`);
-                                  await loadAdmin(true);
-                                } catch (err) {
-                                  notify(err instanceof Error ? err.message : 'Unable to update support ticket.');
-                                } finally {
-                                  setTicketBusyId(null);
-                                }
-                              }}
-                              className="px-4 py-2 rounded-xl bg-[#0066FF] hover:bg-[#0875FF] text-white font-semibold cursor-pointer shrink-0 disabled:opacity-50"
-                            >
-                              {ticketBusyId === tk.id ? 'Sending...' : 'Send Reply & Save'}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+            {(tab === 'support' || (tab === 'messages' && messagesSubTab === 'tickets')) && (
+              <Suspense fallback={<div className="p-6 text-xs text-slate-400">Loading Customer &amp; Seller Support Center...</div>}>
+                <AdminSupportTicketsPanel
+                  onNotify={notify}
+                  onReloadAdmin={() => loadAdmin(true)}
+                />
+              </Suspense>
             )}
 
             {(tab === 'notifications' || (tab === 'messages' && messagesSubTab === 'notifications')) && (

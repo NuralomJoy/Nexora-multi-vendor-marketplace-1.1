@@ -215,11 +215,11 @@ async function main(): Promise<void> {
     assert.equal(health.data.database, 'sqlite');
     assert.equal(health.data.paymentMode, 'manual_verification');
     assert.ok(typeof health.data.dbLatencyMs === 'number' && health.data.dbLatencyMs >= 0);
-    assert.ok(health.data.migrationVersion && health.data.migrationVersion.startsWith('014_'), `Expected migration 014_*, got ${health.data.migrationVersion}`);
+    assert.ok(health.data.migrationVersion && health.data.migrationVersion.startsWith('015_'), `Expected migration 015_*, got ${health.data.migrationVersion}`);
 
     // Verify schema_migrations rows exist
     const migrations = await db.all<{ version: string }>('SELECT version FROM schema_migrations ORDER BY version ASC');
-    assert.ok(migrations.length >= 14, 'Expected at least 14 recorded schema migrations');
+    assert.ok(migrations.length >= 15, 'Expected at least 15 recorded schema migrations');
 
     // Verify bootstrap defaults
     const boot = await reqJson<{

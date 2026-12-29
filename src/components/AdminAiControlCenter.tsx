@@ -162,6 +162,7 @@ export const AdminAiControlCenter: React.FC<AdminAiControlCenterProps> = ({
 
   // Conversations viewer & live human reply
   const [convSearch, setConvSearch] = useState('');
+  const [convAccountType, setConvAccountType] = useState<'all' | 'customer' | 'seller' | 'guest'>('all');
   const [convFilter, setConvFilter] = useState<'all' | 'unanswered' | 'escalated' | 'paused'>('all');
   const [convLang, setConvLang] = useState<'all' | 'en' | 'bn' | 'banglish'>('all');
   const [convList, setConvList] = useState<AiConversationSummary[]>([]);
@@ -171,6 +172,7 @@ export const AdminAiControlCenter: React.FC<AdminAiControlCenterProps> = ({
   const [transcriptLoading, setTranscriptLoading] = useState(false);
   const [agentReply, setAgentReply] = useState('');
   const [replyBusy, setReplyBusy] = useState(false);
+  const [escalatingBusy, setEscalatingBusy] = useState(false);
 
   // Support agents CRUD
   const [agents, setAgents] = useState<SupportAgent[]>([]);
@@ -204,6 +206,7 @@ export const AdminAiControlCenter: React.FC<AdminAiControlCenterProps> = ({
     try {
       const qs = new URLSearchParams();
       if (convSearch.trim()) qs.set('q', convSearch.trim());
+      if (convAccountType !== 'all') qs.set('accountType', convAccountType);
       if (convFilter !== 'all') qs.set('filter', convFilter);
       if (convLang !== 'all') qs.set('lang', convLang);
       const res = await apiFetch<{ conversations: AiConversationSummary[] }>(`/admin/ai/conversations?${qs.toString()}`);
@@ -213,7 +216,7 @@ export const AdminAiControlCenter: React.FC<AdminAiControlCenterProps> = ({
     } finally {
       setConvLoading(false);
     }
-  }, [convSearch, convFilter, convLang, onNotify]);
+  }, [convSearch, convAccountType, convFilter, convLang, onNotify]);
 
   const loadTranscript = async (conv: AiConversationSummary) => {
     setActiveConv(conv);
@@ -344,6 +347,30 @@ export const AdminAiControlCenter: React.FC<AdminAiControlCenterProps> = ({
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Unable to toggle pause state.');
+    }
+  };
+
+  const handleEscalateConversation = async (conv: AiConversationSummary) => {
+    setEscalatingBusy(true);
+    try {
+      const res = await apiFetch<{ ticket?: SupportTicket; alreadyEscalated?: boolean }>(
+        `/admin/ai/conversations/${conv.id}/escalate`,
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      const code = res.ticket?.ticket_code || (res.ticket?.id ? `#${res.ticket.id}` : '');
+      onNotify(
+        res.alreadyEscalated
+          ? `Conversation #${conv.id} was already escalated to Ticket ${code}.`
+          : `Escalated conversation #${conv.id} to Support Ticket ${code}.`
+      );
+      if (res.ticket?.id) {
+        setActiveConv((prev) => (prev ? { ...prev, escalated_ticket_id: res.ticket!.id, ai_paused: 1 } : prev));
+      }
+      await Promise.all([loadConversations(), onReloadAdmin(true)]);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Unable to escalate conversation to ticket.');
+    } finally {
+      setEscalatingBusy(false);
     }
   };
 
@@ -1061,7 +1088,17 @@ export const AdminAiControlCenter: React.FC<AdminAiControlCenterProps> = ({
                 Filter
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <select
+                value={convAccountType}
+                onChange={(e) => setConvAccountType(e.target.value as typeof convAccountType)}
+                className="px-2.5 py-1.5 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800"
+              >
+                <option value="all">All Users</option>
+                <option value="customer">Customer</option>
+                <option value="seller">Seller</option>
+                <option value="guest">Guest</option>
+              </select>
               <select
                 value={convFilter}
                 onChange={(e) => setConvFilter(e.target.value as typeof convFilter)}
@@ -1105,7 +1142,7 @@ export const AdminAiControlCenter: React.FC<AdminAiControlCenterProps> = ({
                       <span className="font-bold text-[#0B1F3A] dark:text-white truncate">
                         #{conv.id} · {conv.customer_name || 'Guest'}
                       </span>
-                      <span className="text-[10px] font-bold uppercase text-[#1746A2] dark:text-blue-300">
+                      <span className="text-[10px] font-bold uppercase text-[#1746A2] dark:text-blue-300 shrink-0">
                         {conv.detected_lang_style || conv.language}
                       </span>
                     </div>
@@ -1113,7 +1150,20 @@ export const AdminAiControlCenter: React.FC<AdminAiControlCenterProps> = ({
                       <p className="text-[11px] text-[#475467] dark:text-slate-300 line-clamp-1 mt-1">{conv.last_message}</p>
                     )}
                     <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[10px] font-semibold">
+                      <span
+                        className={`px-1.5 py-0.5 rounded uppercase ${
+                          conv.account_type === 'seller'
+                            ? 'bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300'
+                            : conv.account_type === 'customer'
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {conv.account_type || (conv.mode === 'seller' ? 'seller' : 'guest')}
+                      </span>
+                      {conv.store_name && <span className="text-[#1746A2] dark:text-blue-300 truncate max-w-[120px]">{conv.store_name}</span>}
                       <span className="text-[#667085]">{conv.message_count} msgs</span>
+                      <span className="text-[#667085] tabular-nums">{String(conv.updated_at || conv.created_at).slice(0, 16).replace('T', ' ')}</span>
                       {Number(conv.ai_paused) === 1 && <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">Human Active</span>}
                       {conv.escalated_ticket_id && <span className="px-1.5 py-0.5 rounded bg-blue-100 text-[#1746A2]">Ticket #{conv.escalated_ticket_id}</span>}
                       {Number(conv.unanswered_flag) === 1 && <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700">Unanswered</span>}
@@ -1133,50 +1183,79 @@ export const AdminAiControlCenter: React.FC<AdminAiControlCenterProps> = ({
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E4E7EC] dark:border-slate-800">
                   <div>
-                    <p className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">
-                      Conversation #{activeConv.id} · {activeConv.customer_name || 'Guest Customer'}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">
+                        Conversation #{activeConv.id} · {activeConv.customer_name || 'Guest User'}
+                      </p>
+                      <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-[#1746A2] dark:text-blue-300 text-[10px] font-bold uppercase">
+                        {activeConv.account_type || activeConv.mode || 'customer'}
+                      </span>
+                      {activeConv.store_name && (
+                        <span className="text-[11px] font-semibold text-purple-600 dark:text-purple-400">
+                          Store: {activeConv.store_name}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-[#667085]">
-                      {activeConv.customer_email || 'Guest Session'} · Lang: {(activeConv.detected_lang_style || activeConv.language).toUpperCase()}
+                      {activeConv.customer_email || 'Guest Session'} · Lang: {(activeConv.detected_lang_style || activeConv.language).toUpperCase()} ·{' '}
+                      {String(activeConv.updated_at || activeConv.created_at).slice(0, 16).replace('T', ' ')}
                       {activeConv.escalated_ticket_id ? ` · Ticket #${activeConv.escalated_ticket_id}` : ''}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleTogglePause(activeConv)}
-                    className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
-                      activeConv.ai_paused ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-[#1746A2] text-white hover:bg-[#123985]'
-                    }`}
-                  >
-                    {activeConv.ai_paused ? 'Resume AI' : 'Pause AI'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={escalatingBusy || Boolean(activeConv.escalated_ticket_id)}
+                      onClick={() => handleEscalateConversation(activeConv)}
+                      className="px-3 py-1.5 rounded-lg border border-amber-400/60 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {activeConv.escalated_ticket_id
+                        ? `Ticket #${activeConv.escalated_ticket_id}`
+                        : escalatingBusy
+                          ? 'Escalating...'
+                          : 'Escalate to Ticket'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePause(activeConv)}
+                      className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                        activeConv.ai_paused ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-[#1746A2] text-white hover:bg-[#123985]'
+                      }`}
+                    >
+                      {activeConv.ai_paused ? 'Resume AI' : 'Pause AI'}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex-1 overflow-y-auto py-3 space-y-2.5 max-h-[400px]">
                   {transcriptLoading ? (
                     <p className="text-[#667085]">Loading transcript...</p>
                   ) : (
-                    activeMessages.map((m) => (
-                      <div
-                        key={m.id}
-                        className={`flex flex-col ${m.sender_role === 'customer' ? 'items-start' : 'items-end'}`}
-                      >
-                        <span className="text-[10px] font-semibold uppercase text-[#667085] mb-0.5">
-                          {m.sender_role === 'admin' ? `Human Agent (${m.model_used || 'Admin'})` : m.sender_role}
-                        </span>
+                    activeMessages.map((m) => {
+                      const isUserSide = m.sender_role === 'customer' || m.sender_role === 'seller';
+                      return (
                         <div
-                          className={`max-w-[85%] rounded-xl px-3 py-2 whitespace-pre-wrap ${
-                            m.sender_role === 'customer'
-                              ? 'bg-[#F7F8FA] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700'
-                              : m.sender_role === 'admin'
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-[#1746A2] text-white'
-                          }`}
+                          key={m.id}
+                          className={`flex flex-col ${isUserSide ? 'items-start' : 'items-end'}`}
                         >
-                          {m.content}
+                          <span className="text-[10px] font-semibold uppercase text-[#667085] mb-0.5">
+                            {m.sender_role === 'admin' ? `Human Agent (${m.model_used || 'Admin'})` : m.sender_role} ·{' '}
+                            {String(m.created_at || '').slice(11, 16)}
+                          </span>
+                          <div
+                            className={`max-w-[85%] rounded-xl px-3 py-2 whitespace-pre-wrap ${
+                              isUserSide
+                                ? 'bg-[#F7F8FA] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700'
+                                : m.sender_role === 'admin'
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-[#1746A2] text-white'
+                            }`}
+                          >
+                            {m.content}
+                          </div>
                         </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
@@ -1184,7 +1263,7 @@ export const AdminAiControlCenter: React.FC<AdminAiControlCenterProps> = ({
                   <input
                     value={agentReply}
                     onChange={(e) => setAgentReply(e.target.value)}
-                    placeholder="Type a live human agent reply (pushes immediately to customer & pauses AI)..."
+                    placeholder="Type a live human agent reply (pushes immediately & pauses AI)..."
                     className="flex-1 px-3 py-2 rounded-xl border border-[#D0D5DD] dark:border-slate-700 bg-[#F7F8FA] dark:bg-slate-800"
                   />
                   <button

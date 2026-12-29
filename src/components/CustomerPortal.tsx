@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -13,6 +13,7 @@ import {
   CreditCard,
   Crown,
   Eye,
+  FileDown,
   Heart,
   HelpCircle,
   ImagePlus,
@@ -22,6 +23,7 @@ import {
   MapPin,
   MessageSquare,
   Package,
+  Paperclip,
   Pencil,
   Phone,
   RefreshCw,
@@ -43,12 +45,14 @@ import type {
   FaqItem,
   LoyaltyTransaction,
   Order,
+  OrderReceiptData,
   PaymentMethodConfig,
   Product,
   ReferralRecord,
   Review,
   SiteSettings,
   SupportTicket,
+  SupportTicketMessage,
   User,
 } from '../types.ts';
 import {
@@ -56,16 +60,21 @@ import {
   BD_DIVISIONS,
   fetchAuthorizedBlobUrl,
   formatBDT,
+  getAuthToken,
   getDistrictsForDivision,
+  getGuestSessionId,
   isManualPaymentConfigured,
   removeProfileAvatar,
   uploadPaymentReceipt,
   uploadProfileAvatar,
 } from '../lib/api.ts';
 import { type AppLanguage, getUiCopy, isValidBangladeshPhoneInput, localizeStatus } from '../lib/i18n.ts';
+import { downloadOrderReceiptPdf } from '../lib/receiptPdf.ts';
 import { realtimeClient } from '../lib/realtime.ts';
 import { ProductCard } from './ProductCard.tsx';
 import { ProductVisual } from './ProductVisual.tsx';
+
+const CustomerPremiumPanel = React.lazy(() => import('./CustomerPremiumPanel.tsx'));
 
 type AccountTab =
   | 'profile'
@@ -76,6 +85,7 @@ type AccountTab =
   | 'coupons'
   | 'addresses'
   | 'loyalty'
+  | 'premium'
   | 'support';
 
 type AuthoredReview = Review & { product_image_url?: string };
@@ -196,19 +206,41 @@ export function CustomerAccountView({
   const [resubmitSubmitting, setResubmitSubmitting] = useState(false);
 
   const [receiptModal, setReceiptModal] = useState<{ title: string; objectUrl: string; loading: boolean; error: string } | null>(null);
+  const [downloadingReceiptOrderId, setDownloadingReceiptOrderId] = useState<number | null>(null);
 
-  const supportCats =
-    settings?.support_categories && settings.support_categories.length > 0
-      ? settings.support_categories
-      : ['Order Issue', 'Payment Verification', 'Delivery Delay', 'Seller Inquiry', 'Technical Bug'];
+  const supportCats = Array.from(
+    new Set([
+      'Payment',
+      'Order',
+      'Delivery',
+      'Account',
+      'Seller',
+      'Technical Issue',
+      'Others',
+      ...(settings?.support_categories || []),
+    ])
+  );
   const [ticketName, setTicketName] = useState(user?.name || '');
   const [ticketEmail, setTicketEmail] = useState(user?.email || '');
   const [ticketPhone, setTicketPhone] = useState(user?.phone || '');
-  const [ticketCat, setTicketCat] = useState(supportCats[0] || 'Order Issue');
+  const [ticketCat, setTicketCat] = useState(supportCats[0] || 'Payment');
+  const [ticketPriority, setTicketPriority] = useState<'low' | 'medium' | 'high' | 'urgent'>('medium');
   const [ticketSubject, setTicketSubject] = useState('');
   const [ticketMsg, setTicketMsg] = useState('');
+  const [ticketAttachmentUrl, setTicketAttachmentUrl] = useState('');
+  const [ticketAttachmentPreview, setTicketAttachmentPreview] = useState('');
+  const [uploadingTicketAttach, setUploadingTicketAttach] = useState(false);
   const [ticketFeedback, setTicketFeedback] = useState('');
   const [sendingTicket, setSendingTicket] = useState(false);
+
+  const [activeThreadTicket, setActiveThreadTicket] = useState<SupportTicket | null>(null);
+  const [threadMessages, setThreadMessages] = useState<SupportTicketMessage[]>([]);
+  const [loadingThread, setLoadingThread] = useState(false);
+  const [threadReplyMsg, setThreadReplyMsg] = useState('');
+  const [threadReplyAttachUrl, setThreadReplyAttachUrl] = useState('');
+  const [threadReplyAttachPreview, setThreadReplyAttachPreview] = useState('');
+  const [uploadingReplyAttach, setUploadingReplyAttach] = useState(false);
+  const [sendingThreadReply, setSendingThreadReply] = useState(false);
 
   const [addrLabel, setAddrLabel] = useState('Home');
   const [addrPhone, setAddrPhone] = useState(user?.phone || '');
@@ -656,29 +688,137 @@ export function CustomerAccountView({
     }
   };
 
+  const handleDownloadOrderPdf = async (ord: Order) => {
+    setAccountErr('');
+    setDownloadingReceiptOrderId(ord.id);
+    try {
+      const res = await apiFetch<{ receipt: OrderReceiptData }>(
+        `/orders/${ord.id}/receipt${ord.phone ? `?phone=${encodeURIComponent(ord.phone)}` : ''}`
+      );
+      await downloadOrderReceiptPdf(res.receipt);
+    } catch (err) {
+      setAccountErr(err instanceof Error ? err.message : isBn ? 'রসিদ ডাউনলোড করা যায়নি।' : 'Unable to download PDF receipt.');
+    } finally {
+      setDownloadingReceiptOrderId(null);
+    }
+  };
+
+  const handleUploadTicketAttachment = async (
+    file: File,
+    target: 'new' | 'reply'
+  ) => {
+    setAccountErr('');
+    if (target === 'new') setUploadingTicketAttach(true);
+    else setUploadingReplyAttach(true);
+    try {
+      const form = new FormData();
+      form.append('attachment', file);
+      const headers: Record<string, string> = {
+        'X-Requested-With': 'XMLHttpRequest',
+        'x-guest-session': getGuestSessionId(),
+      };
+      const tok = getAuthToken();
+      if (tok) headers['Authorization'] = `Bearer ${tok}`;
+      const res = await fetch('/api/support/upload-attachment', {
+        method: 'POST',
+        headers,
+        body: form,
+        credentials: 'include',
+      });
+      const json = (await res.json().catch(() => ({}))) as { url?: string; previewUrl?: string; error?: string };
+      if (!res.ok || !json.url) {
+        throw new Error(json.error || `Attachment upload failed (${res.status})`);
+      }
+      if (target === 'new') {
+        setTicketAttachmentUrl(json.url);
+        setTicketAttachmentPreview(json.previewUrl || '');
+      } else {
+        setThreadReplyAttachUrl(json.url);
+        setThreadReplyAttachPreview(json.previewUrl || '');
+      }
+    } catch (err) {
+      setAccountErr(err instanceof Error ? err.message : 'Unable to upload screenshot attachment.');
+    } finally {
+      if (target === 'new') setUploadingTicketAttach(false);
+      else setUploadingReplyAttach(false);
+    }
+  };
+
+  const handleOpenTicketThread = async (ticket: SupportTicket) => {
+    setActiveThreadTicket(ticket);
+    setLoadingThread(true);
+    setThreadReplyMsg('');
+    setThreadReplyAttachUrl('');
+    setThreadReplyAttachPreview('');
+    try {
+      const res = await apiFetch<{ ticket: SupportTicket; messages: SupportTicketMessage[] }>(
+        `/support/tickets/${ticket.id}/messages`
+      );
+      setActiveThreadTicket(res.ticket);
+      setThreadMessages(res.messages || []);
+    } catch (err) {
+      setAccountErr(err instanceof Error ? err.message : 'Could not load ticket conversation.');
+    } finally {
+      setLoadingThread(false);
+    }
+  };
+
+  const handleSendTicketReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeThreadTicket || !threadReplyMsg.trim()) return;
+    setAccountErr('');
+    setSendingThreadReply(true);
+    try {
+      const res = await apiFetch<{ ticket: SupportTicket; messages: SupportTicketMessage[] }>(
+        `/support/tickets/${activeThreadTicket.id}/reply`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            message: threadReplyMsg.trim(),
+            attachmentUrl: threadReplyAttachUrl,
+          }),
+        }
+      );
+      setActiveThreadTicket(res.ticket);
+      setThreadMessages(res.messages || []);
+      setThreadReplyMsg('');
+      setThreadReplyAttachUrl('');
+      setThreadReplyAttachPreview('');
+      await loadMyTickets();
+    } catch (err) {
+      setAccountErr(err instanceof Error ? err.message : 'Unable to send reply.');
+    } finally {
+      setSendingThreadReply(false);
+    }
+  };
+
   const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     setAccountErr('');
     setTicketFeedback('');
     setSendingTicket(true);
     try {
-      await apiFetch('/support/tickets', {
+      const res = await apiFetch<{ ticket?: SupportTicket }>('/support/tickets', {
         method: 'POST',
         body: JSON.stringify({
           customerName: ticketName,
           customerEmail: ticketEmail,
           customerPhone: ticketPhone,
           category: ticketCat,
+          priority: ticketPriority,
           subject: ticketSubject,
           message: ticketMsg,
+          attachmentUrl: ticketAttachmentUrl,
         }),
       });
       setTicketSubject('');
       setTicketMsg('');
+      setTicketAttachmentUrl('');
+      setTicketAttachmentPreview('');
       setTicketFeedback(
         isBn
-          ? 'আপনার সাপোর্ট টিকেট জমা হয়েছে। আমাদের টিম শীঘ্রই উত্তর দেবে।'
-          : 'Your support ticket has been submitted. Our team will reply shortly.'
+          ? `আপনার সাপোর্ট টিকেট (${res.ticket?.ticket_code || 'Created'}) জমা হয়েছে। আমাদের টিম শীঘ্রই উত্তর দেবে।`
+          : `Support ticket ${res.ticket?.ticket_code ? `(${res.ticket.ticket_code}) ` : ''}submitted. Our team will reply shortly.`
       );
       await loadMyTickets();
     } catch (err) {
@@ -760,6 +900,7 @@ export function CustomerAccountView({
     { id: 'addresses', label: ui.savedAddresses, icon: MapPin },
     { id: 'track', label: ui.trackOrderTab, icon: Search },
     { id: 'loyalty', label: isBn ? 'লয়্যালটি ও রেফারেল' : 'Loyalty & Referral', icon: Award },
+    { id: 'premium', label: isBn ? 'প্রিমিয়াম মেম্বারশিপ' : 'Premium Membership', icon: Crown },
     { id: 'support', label: ui.supportFaq, icon: HelpCircle },
   ];
 
@@ -865,6 +1006,12 @@ export function CustomerAccountView({
               {user.role !== 'customer' && (
                 <span className="inline-block mt-2 px-2.5 py-0.5 rounded-full bg-[#EAF2FF] dark:bg-slate-800 text-[10px] font-bold text-[#0755E9] dark:text-blue-300 uppercase">
                   {user.role}
+                </span>
+              )}
+              {user.premium_status === 'active' && (
+                <span className="inline-flex items-center gap-1 mt-2 ml-1 px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                  <Crown className="w-3 h-3" />
+                  <span>{user.premium_plan_name || 'Premium'}</span>
                 </span>
               )}
             </div>
@@ -1560,10 +1707,16 @@ export function CustomerAccountView({
                       </div>
                       <button
                         type="button"
-                        onClick={() => setTab('loyalty')}
+                        onClick={() => setTab('premium')}
                         className="px-5 min-h-[40px] rounded-xl bg-[#0755E9] hover:bg-[#1D6BFF] text-white text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0 shadow-xs"
                       >
-                        {isBn ? 'রিওয়ার্ড দেখুন' : 'View Rewards'}
+                        {user.premium_status === 'active'
+                          ? isBn
+                            ? 'প্রিমিয়াম স্ট্যাটাস'
+                            : 'Manage Premium'
+                          : isBn
+                            ? 'প্রিমিয়াম মেম্বারশিপ'
+                            : 'Upgrade to Premium'}
                       </button>
                     </div>
                   </div>
@@ -1924,13 +2077,28 @@ export function CustomerAccountView({
                               </div>
                             )}
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => setDetailOrder(ord)}
-                            className="text-xs font-semibold text-[#0755E9] dark:text-blue-400 hover:underline cursor-pointer"
-                          >
-                            {isBn ? 'সম্পূর্ণ বিবরণ দেখুন' : 'View Details'}
-                          </button>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              disabled={downloadingReceiptOrderId === ord.id}
+                              onClick={() => handleDownloadOrderPdf(ord)}
+                              className="inline-flex items-center gap-1.5 px-3 min-h-[32px] rounded-lg bg-[#EAF2FF] dark:bg-slate-800 text-[#0755E9] dark:text-blue-300 border border-[#CFE0FF] dark:border-slate-700 text-xs font-semibold hover:bg-[#0755E9] hover:text-white transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {downloadingReceiptOrderId === ord.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <FileDown className="w-3.5 h-3.5" />
+                              )}
+                              <span>{isBn ? 'পিডিএফ রসিদ' : 'Download PDF'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDetailOrder(ord)}
+                              className="text-xs font-semibold text-[#0755E9] dark:text-blue-400 hover:underline cursor-pointer"
+                            >
+                              {isBn ? 'সম্পূর্ণ বিবরণ দেখুন' : 'View Details'}
+                            </button>
+                          </div>
                         </div>
                       </div>
                     );
@@ -2497,6 +2665,32 @@ export function CustomerAccountView({
               </div>
             )}
 
+            {tab === 'premium' && (
+              <Suspense
+                fallback={
+                  <div className="py-12 flex items-center justify-center gap-2 text-xs text-[#64748B]">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#0755E9]" />
+                    <span>Loading Premium Membership...</span>
+                  </div>
+                }
+              >
+                <CustomerPremiumPanel
+                  user={user}
+                  role="customer"
+                  lang={lang}
+                  onOpenAuthModal={onOpenAuthModal}
+                  onRefreshUser={async () => {
+                    try {
+                      const me = await apiFetch<{ user: User }>('/auth/me');
+                      if (me?.user) onUserUpdated(me.user);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                />
+              </Suspense>
+            )}
+
             {tab === 'support' && (
               <div className="space-y-8">
                 <div>
@@ -2570,7 +2764,7 @@ export function CustomerAccountView({
                           className="px-3 min-h-[40px] rounded-xl border border-[#DCE5F5] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-[#17233C] dark:text-slate-100"
                         />
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                         <select
                           aria-label="Support ticket category"
                           value={ticketCat}
@@ -2582,6 +2776,17 @@ export function CustomerAccountView({
                               {cat}
                             </option>
                           ))}
+                        </select>
+                        <select
+                          aria-label="Support ticket priority"
+                          value={ticketPriority}
+                          onChange={(e) => setTicketPriority(e.target.value as 'low' | 'medium' | 'high' | 'urgent')}
+                          className="px-3 min-h-[40px] rounded-xl border border-[#DCE5F5] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-[#17233C] dark:text-slate-100"
+                        >
+                          <option value="low">{isBn ? 'অগ্রাধিকার: কম' : 'Priority: Low'}</option>
+                          <option value="medium">{isBn ? 'অগ্রাধিকার: মাঝারি' : 'Priority: Medium'}</option>
+                          <option value="high">{isBn ? 'অগ্রাধিকার: বেশি' : 'Priority: High'}</option>
+                          <option value="urgent">{isBn ? 'অগ্রাধিকার: জরুরি' : 'Priority: Urgent'}</option>
                         </select>
                         <input
                           required
@@ -2600,14 +2805,60 @@ export function CustomerAccountView({
                         placeholder={isBn ? 'আপনার প্রশ্ন বা সমস্যা বিস্তারিত লিখুন...' : 'Describe your question or issue clearly...'}
                         className="w-full px-3 py-2 rounded-xl border border-[#DCE5F5] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-[#17233C] dark:text-slate-100"
                       />
-                      <button
-                        type="submit"
-                        disabled={sendingTicket}
-                        className="inline-flex items-center gap-1.5 px-4 min-h-[40px] rounded-xl bg-[#0755E9] hover:bg-[#0645C4] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>{sendingTicket ? (isBn ? 'জমা হচ্ছে...' : 'Submitting...') : ui.submitTicket}</span>
-                      </button>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <label className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl border border-dashed border-[#0755E9]/50 bg-white dark:bg-slate-900 text-xs font-semibold text-[#0755E9] dark:text-blue-400 cursor-pointer">
+                            <Paperclip className="w-3.5 h-3.5" />
+                            <span>
+                              {uploadingTicketAttach
+                                ? isBn
+                                  ? 'আপলোড হচ্ছে...'
+                                  : 'Uploading...'
+                                : ticketAttachmentUrl
+                                  ? isBn
+                                    ? 'স্ক্রিনশট যুক্ত হয়েছে'
+                                    : 'Screenshot Attached'
+                                  : isBn
+                                    ? 'স্ক্রিনশট যুক্ত করুন (ঐচ্ছিক)'
+                                    : 'Attach Screenshot (Optional)'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp,image/avif"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = '';
+                                if (f) handleUploadTicketAttachment(f, 'new');
+                              }}
+                              className="sr-only"
+                            />
+                          </label>
+                          {ticketAttachmentPreview && (
+                            <div className="relative">
+                              <img src={ticketAttachmentPreview} alt="Ticket attachment preview" className="w-9 h-9 rounded-lg object-cover border border-[#DCE5F5]" />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTicketAttachmentUrl('');
+                                  setTicketAttachmentPreview('');
+                                }}
+                                className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-rose-600 text-white flex items-center justify-center cursor-pointer"
+                                aria-label="Remove attachment"
+                              >
+                                <X className="w-2.5 h-2.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={sendingTicket || uploadingTicketAttach}
+                          className="inline-flex items-center gap-1.5 px-4 min-h-[40px] rounded-xl bg-[#0755E9] hover:bg-[#0645C4] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{sendingTicket ? (isBn ? 'জমা হচ্ছে...' : 'Submitting...') : ui.submitTicket}</span>
+                        </button>
+                      </div>
                     </form>
                   </div>
                 )}
@@ -2619,24 +2870,76 @@ export function CustomerAccountView({
                     </h2>
                     <div className="space-y-2.5">
                       {myTickets.map((t) => (
-                        <div key={t.id} className="p-4 rounded-2xl border border-[#E4E7EC] dark:border-slate-700 text-xs space-y-2">
+                        <div key={t.id} className="p-4 rounded-2xl border border-[#E4E7EC] dark:border-slate-700 text-xs space-y-2.5 bg-white dark:bg-slate-900">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-semibold text-[#17233C] dark:text-white">
-                              #{t.id} · {t.subject}
-                            </span>
-                            <span className="capitalize font-semibold text-[#0755E9] dark:text-blue-400">
-                              {localizeStatus(t.status, lang)}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-bold text-[#0755E9] dark:text-blue-400">
+                                {t.ticket_code || `#${t.id}`}
+                              </span>
+                              <span className="font-semibold text-[#17233C] dark:text-white">{t.subject}</span>
+                              <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-[#475467] dark:text-slate-300">
+                                {t.category}
+                              </span>
+                              {t.priority && (
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                    t.priority === 'urgent'
+                                      ? 'bg-rose-100 text-rose-700'
+                                      : t.priority === 'high'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-slate-100 text-slate-600'
+                                  }`}
+                                >
+                                  {t.priority}
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full border capitalize font-semibold text-[11px] ${
+                                t.status === 'waiting_customer'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : t.status === 'resolved' || t.status === 'closed'
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-[#EAF2FF] text-[#0755E9] border-[#CFE0FF]'
+                              }`}
+                            >
+                              {t.status.replace(/_/g, ' ')}
                             </span>
                           </div>
                           <p className="text-[#64748B] dark:text-slate-400">{t.message}</p>
                           {t.admin_reply && (
                             <div className="p-3 rounded-xl bg-[#EAF2FF] dark:bg-slate-800 border border-[#CFE0FF] dark:border-slate-700 text-[#071B42] dark:text-slate-100">
                               <p className="font-semibold text-[11px] text-[#0755E9] dark:text-blue-400 mb-0.5">
-                                {isBn ? `সাপোর্ট উত্তর (${t.replied_by || 'টিম'})` : `Admin Reply (${t.replied_by || 'Support Team'})`}:
+                                {isBn ? `সাপোর্ট উত্তর (${t.replied_by || 'টিম'})` : `Support Reply (${t.replied_by || 'Support Team'})`}:
                               </p>
                               <p>{t.admin_reply}</p>
                             </div>
                           )}
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <span className="text-[11px] text-[#94A3B8] tabular-nums">
+                              Updated: {String(t.updated_at || t.created_at || '').slice(0, 16).replace('T', ' ')}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {t.attachment_url && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenReceipt(t.attachment_url!, `Attachment — ${t.ticket_code || `#${t.id}`}`)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#DCE5F5] dark:border-slate-700 text-[#0755E9] dark:text-blue-400 font-semibold cursor-pointer"
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  <span>Attachment</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleOpenTicketThread(t)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0755E9] text-white font-semibold cursor-pointer"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" />
+                                <span>{isBn ? 'কথোপকথন ও উত্তর' : 'View Thread & Reply'}</span>
+                              </button>
+                            </div>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -2777,6 +3080,19 @@ export function CustomerAccountView({
                 )}
                 <button
                   type="button"
+                  disabled={downloadingReceiptOrderId === detailOrder.id}
+                  onClick={() => handleDownloadOrderPdf(detailOrder)}
+                  className="px-3.5 min-h-[36px] rounded-xl border border-[#0755E9] font-semibold text-[#0755E9] dark:text-blue-300 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {downloadingReceiptOrderId === detailOrder.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileDown className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isBn ? 'পিডিএফ ডাউনলোড' : 'Download PDF'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setTrackNum(detailOrder.order_number);
                     setTrackPhone(detailOrder.phone);
@@ -2790,6 +3106,134 @@ export function CustomerAccountView({
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Support Ticket Conversation Thread Modal */}
+      {activeThreadTicket && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onClick={() => setActiveThreadTicket(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-700 rounded-2xl max-w-xl w-full overflow-hidden shadow-2xl max-h-[88vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-[#E4E7EC] dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-bold text-[#0755E9] dark:text-blue-400">
+                    {activeThreadTicket.ticket_code || `#${activeThreadTicket.id}`}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-[#EAF2FF] text-[#0755E9] text-[10px] font-bold uppercase">
+                    {activeThreadTicket.status.replace(/_/g, ' ')}
+                  </span>
+                </div>
+                <h3 className="font-display font-bold text-sm text-[#071B42] dark:text-white truncate mt-0.5">
+                  {activeThreadTicket.subject}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveThreadTicket(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-3 flex-1 bg-[#F8FAFC] dark:bg-slate-950/60 text-xs">
+              {loadingThread ? (
+                <div className="py-8 flex items-center justify-center gap-2 text-[#64748B]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#0755E9]" />
+                  <span>Loading conversation...</span>
+                </div>
+              ) : (
+                threadMessages.map((m) => {
+                  const isStaff = m.sender_role === 'admin';
+                  return (
+                    <div
+                      key={m.id}
+                      className={`p-3.5 rounded-xl border ${
+                        isStaff
+                          ? 'bg-[#EAF2FF] dark:bg-slate-800 border-[#CFE0FF] dark:border-slate-700 mr-6'
+                          : 'bg-white dark:bg-slate-900 border-[#E4E7EC] dark:border-slate-700 ml-6'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="font-bold text-[#071B42] dark:text-white">
+                          {m.sender_name}{' '}
+                          <span className="text-[10px] font-semibold uppercase text-[#0755E9] dark:text-blue-400">
+                            ({isStaff ? 'NEXORA Support' : m.sender_role})
+                          </span>
+                        </span>
+                        <span className="text-[10px] text-[#64748B] tabular-nums">
+                          {String(m.created_at || '').slice(0, 16).replace('T', ' ')}
+                        </span>
+                      </div>
+                      <p className="text-[#334155] dark:text-slate-200 whitespace-pre-wrap">{m.message}</p>
+                      {m.attachment_url && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenReceipt(m.attachment_url!, `Attachment — ${activeThreadTicket.ticket_code || activeThreadTicket.id}`)}
+                          className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[#0755E9] hover:underline cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>View Screenshot Attachment</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            {activeThreadTicket.status !== 'closed' ? (
+              <form onSubmit={handleSendTicketReply} className="p-4 border-t border-[#E4E7EC] dark:border-slate-800 space-y-2.5 bg-white dark:bg-slate-900 text-xs">
+                <textarea
+                  required
+                  rows={2}
+                  value={threadReplyMsg}
+                  onChange={(e) => setThreadReplyMsg(e.target.value)}
+                  placeholder={isBn ? 'আপনার উত্তর লিখুন...' : 'Write your follow-up message...'}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DCE5F5] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg border border-dashed border-[#0755E9]/50 text-[#0755E9] font-semibold cursor-pointer">
+                      <Paperclip className="w-3.5 h-3.5" />
+                      <span>{uploadingReplyAttach ? 'Uploading...' : threadReplyAttachUrl ? 'Attached' : 'Attach'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/avif"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (f) handleUploadTicketAttachment(f, 'reply');
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                    {threadReplyAttachPreview && (
+                      <img src={threadReplyAttachPreview} alt="Reply preview" className="w-8 h-8 rounded object-cover border" />
+                    )}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={sendingThreadReply || uploadingReplyAttach}
+                    className="inline-flex items-center gap-1.5 px-4 min-h-[36px] rounded-xl bg-[#0755E9] hover:bg-[#0645C4] text-white font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{sendingThreadReply ? 'Sending...' : 'Send Reply'}</span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="p-3 bg-slate-50 dark:bg-slate-800 text-center text-xs text-[#64748B]">
+                This support ticket is closed. Open a new ticket if you need further help.
+              </div>
+            )}
           </div>
         </div>
       )}

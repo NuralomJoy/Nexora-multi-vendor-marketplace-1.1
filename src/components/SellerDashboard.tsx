@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -6,10 +6,18 @@ import {
   BarChart3,
   Bell,
   Boxes,
+  CheckCheck,
+  Crown,
   DollarSign,
   Download,
+  Eye,
+  FileDown,
   LayoutDashboard,
+  LifeBuoy,
+  Loader2,
+  MessageSquare,
   Package,
+  Paperclip,
   Pencil,
   PlusCircle,
   Receipt,
@@ -20,28 +28,54 @@ import {
   Star,
   Store as StoreIcon,
   Trash2,
+  Trophy,
   Upload,
   Wallet,
+  X,
 } from 'lucide-react';
 import type {
   Category,
+  CustomerNotification,
   OrderItem,
+  OrderReceiptData,
   Payout,
   Product,
   ProductAssistantOutput,
   Review,
   SellerAnalyticsResponse,
   SellerFinancials,
+  SellerOrderNotificationMeta,
   SellerWalletSummary,
   SiteSettings,
   Store,
+  SupportTicket,
+  SupportTicketMessage,
   User,
 } from '../types.ts';
-import { apiFetch, BD_DIVISIONS, fetchAuthorizedBlobUrl, formatBDT, getDistrictsForDivision } from '../lib/api.ts';
+import {
+  apiFetch,
+  BD_DIVISIONS,
+  fetchAuthorizedBlobUrl,
+  formatBDT,
+  getAuthToken,
+  getDistrictsForDivision,
+  getGuestSessionId,
+} from '../lib/api.ts';
 import { type AppLanguage, localizeStatus } from '../lib/i18n.ts';
 import { realtimeClient } from '../lib/realtime.ts';
+import { downloadOrderReceiptPdf } from '../lib/receiptPdf.ts';
 import { ProductImageManager } from './ProductImageManager.tsx';
 import { ProductVisual } from './ProductVisual.tsx';
+
+const SellerRankRewardsPanel = React.lazy(() =>
+  import('./SellerRankRewardsPanel.tsx').then((m) => ({ default: m.SellerRankRewardsPanel }))
+);
+const SellerAiSupportPanel = React.lazy(() =>
+  import('./SellerAiSupportPanel.tsx').then((m) => ({ default: m.SellerAiSupportPanel }))
+);
+const CustomerPremiumPanel = React.lazy(() =>
+  import('./CustomerPremiumPanel.tsx').then((m) => ({ default: m.CustomerPremiumPanel }))
+);
 
 function parseSellerGallery(p: Product): string[] {
   try {
@@ -182,6 +216,7 @@ interface SellerDashboardProps {
   lang?: AppLanguage;
   onBackToStorefront: () => void;
   onRefreshCatalog: () => void;
+  onUserUpdated?: (user: User) => void;
 }
 
 type SellerTab =
@@ -195,6 +230,10 @@ type SellerTab =
   | 'commissions'
   | 'payouts'
   | 'reviews'
+  | 'ranking-rewards'
+  | 'premium'
+  | 'ai-support'
+  | 'support-tickets'
   | 'notifications';
 
 export function SellerDashboard({
@@ -204,6 +243,7 @@ export function SellerDashboard({
   lang = 'bn',
   onBackToStorefront,
   onRefreshCatalog,
+  onUserUpdated,
 }: SellerDashboardProps) {
   const commissionPct = Math.round(Number(settings?.platform_commission_rate ?? 0.1) * 100);
   const sellerSharePct = Math.max(0, 100 - commissionPct);
@@ -229,9 +269,10 @@ export function SellerDashboard({
   const [orders, setOrders] = useState<OrderItem[]>([]);
   const [payouts, setPayouts] = useState<Payout[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
-  const [notifications, setNotifications] = useState<Array<{ id: number; title: string; message: string; created_at: string }>>([]);
+  const [notifications, setNotifications] = useState<CustomerNotification[]>([]);
   const [topProducts, setTopProducts] = useState<Array<{ id: number; name: string; category_name: string; selling_price: number; stock_qty: number; rating_avg: number; units_sold: number; net_revenue: number }>>([]);
   const [toast, setToast] = useState('');
+  const [downloadingOrderId, setDownloadingOrderId] = useState<number | null>(null);
   const [sellerProdPage, setSellerProdPage] = useState(1);
   const [sellerOrderPage, setSellerOrderPage] = useState(1);
   const SELLER_PAGE_SIZE = 25;
@@ -311,9 +352,220 @@ export function SellerDashboard({
   // Exact Inventory stock edit state
   const [stockEdits, setStockEdits] = useState<Record<number, string>>({});
 
+  // Seller Support Ticket state
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [loadingTickets, setLoadingTickets] = useState(false);
+  const [ticketCategory, setTicketCategory] = useState('Seller');
+  const [ticketPriority, setTicketPriority] = useState<'low' | 'medium' | 'high' | 'urgent'>('medium');
+  const [ticketSubject, setTicketSubject] = useState('');
+  const [ticketMessage, setTicketMessage] = useState('');
+  const [ticketAttachmentUrl, setTicketAttachmentUrl] = useState('');
+  const [ticketAttachmentPreview, setTicketAttachmentPreview] = useState('');
+  const [uploadingTicketAttach, setUploadingTicketAttach] = useState(false);
+  const [submittingTicket, setSubmittingTicket] = useState(false);
+  const [activeTicket, setActiveTicket] = useState<SupportTicket | null>(null);
+  const [ticketMessages, setTicketMessages] = useState<SupportTicketMessage[]>([]);
+  const [loadingThread, setLoadingThread] = useState(false);
+  const [replyMessage, setReplyMessage] = useState('');
+  const [replyAttachmentUrl, setReplyAttachmentUrl] = useState('');
+  const [replyAttachmentPreview, setReplyAttachmentPreview] = useState('');
+  const [uploadingReplyAttach, setUploadingReplyAttach] = useState(false);
+  const [sendingReply, setSendingReply] = useState(false);
+  const [previewModal, setPreviewModal] = useState<{ title: string; objectUrl: string; loading: boolean; error?: string } | null>(null);
+
   const notify = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(''), 3500);
+  };
+
+  const refreshCurrentUser = useCallback(async () => {
+    if (!onUserUpdated) return;
+    try {
+      const me = await apiFetch<{ user: User | null }>('/auth/me');
+      if (me?.user) onUserUpdated(me.user);
+    } catch {
+      // ignore transient refresh failure
+    }
+  }, [onUserUpdated]);
+
+  const loadSellerTickets = useCallback(async () => {
+    setLoadingTickets(true);
+    try {
+      const res = await apiFetch<{ tickets: SupportTicket[] }>('/support/tickets/my');
+      setTickets(res.tickets || []);
+    } catch {
+      // keep previous tickets
+    } finally {
+      setLoadingTickets(false);
+    }
+  }, []);
+
+  const handleUploadTicketAttachment = async (file: File, target: 'new' | 'reply') => {
+    if (!file.type.startsWith('image/')) {
+      notify('Please select a PNG, JPG, WebP, or AVIF screenshot.');
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      notify('Attachment must be under 4 MB.');
+      return;
+    }
+    if (target === 'new') setUploadingTicketAttach(true);
+    else setUploadingReplyAttach(true);
+    try {
+      const form = new FormData();
+      form.append('attachment', file);
+      const token = getAuthToken();
+      const guestId = getGuestSessionId();
+      const headers: Record<string, string> = {};
+      if (token) headers.Authorization = `Bearer ${token}`;
+      if (guestId) headers['X-Guest-Id'] = guestId;
+      const resp = await fetch('/api/support/upload-attachment', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: form,
+      });
+      const json = (await resp.json().catch(() => ({}))) as { url?: string; previewUrl?: string; error?: string };
+      if (!resp.ok || !json.url) {
+        throw new Error(json.error || 'Failed to upload screenshot.');
+      }
+      if (target === 'new') {
+        setTicketAttachmentUrl(json.url);
+        setTicketAttachmentPreview(json.previewUrl || '');
+      } else {
+        setReplyAttachmentUrl(json.url);
+        setReplyAttachmentPreview(json.previewUrl || '');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to upload attachment.');
+    } finally {
+      if (target === 'new') setUploadingTicketAttach(false);
+      else setUploadingReplyAttach(false);
+    }
+  };
+
+  const handleOpenAttachmentPreview = async (url: string, title: string) => {
+    setPreviewModal({ title, objectUrl: '', loading: true });
+    try {
+      const { objectUrl } = await fetchAuthorizedBlobUrl(url);
+      setPreviewModal({ title, objectUrl, loading: false });
+    } catch (err) {
+      setPreviewModal({
+        title,
+        objectUrl: '',
+        loading: false,
+        error: err instanceof Error ? err.message : 'Unable to load attachment.',
+      });
+    }
+  };
+
+  const handleSubmitSellerTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ticketSubject.trim() || !ticketMessage.trim()) return;
+    setSubmittingTicket(true);
+    try {
+      const res = await apiFetch<{ ticket?: SupportTicket }>('/support/tickets', {
+        method: 'POST',
+        body: JSON.stringify({
+          customerName: store?.name || user.name,
+          customerEmail: user.email,
+          customerPhone: user.phone || '',
+          category: ticketCategory,
+          priority: ticketPriority,
+          subject: ticketSubject.trim(),
+          message: ticketMessage.trim(),
+          attachmentUrl: ticketAttachmentUrl,
+        }),
+      });
+      setTicketSubject('');
+      setTicketMessage('');
+      setTicketAttachmentUrl('');
+      setTicketAttachmentPreview('');
+      notify(
+        lang === 'bn'
+          ? `সাপোর্ট টিকেট (${res.ticket?.ticket_code || 'Created'}) জমা হয়েছে।`
+          : `Support ticket (${res.ticket?.ticket_code || 'Created'}) submitted.`
+      );
+      await loadSellerTickets();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to submit support ticket.');
+    } finally {
+      setSubmittingTicket(false);
+    }
+  };
+
+  const handleOpenTicketThread = async (ticket: SupportTicket) => {
+    setActiveTicket(ticket);
+    setLoadingThread(true);
+    setReplyMessage('');
+    setReplyAttachmentUrl('');
+    setReplyAttachmentPreview('');
+    try {
+      const res = await apiFetch<{ ticket: SupportTicket; messages: SupportTicketMessage[] }>(
+        `/support/tickets/${ticket.id}/messages`
+      );
+      setActiveTicket(res.ticket);
+      setTicketMessages(res.messages || []);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to load ticket thread.');
+    } finally {
+      setLoadingThread(false);
+    }
+  };
+
+  const handleSendSellerTicketReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTicket || !replyMessage.trim()) return;
+    setSendingReply(true);
+    try {
+      const res = await apiFetch<{ ticket: SupportTicket; messages: SupportTicketMessage[] }>(
+        `/support/tickets/${activeTicket.id}/reply`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            message: replyMessage.trim(),
+            attachmentUrl: replyAttachmentUrl,
+          }),
+        }
+      );
+      setActiveTicket(res.ticket);
+      setTicketMessages(res.messages || []);
+      setReplyMessage('');
+      setReplyAttachmentUrl('');
+      setReplyAttachmentPreview('');
+      await loadSellerTickets();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to send reply.');
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const handleDownloadSellerReceipt = async (orderId: number) => {
+    setDownloadingOrderId(orderId);
+    try {
+      const res = await apiFetch<{ receipt: OrderReceiptData }>(`/seller/orders/${orderId}/receipt`);
+      await downloadOrderReceiptPdf(res.receipt);
+      notify(lang === 'bn' ? 'অর্ডার রসিদ (.PDF) ডাউনলোড হয়েছে।' : 'Seller order receipt (.PDF) downloaded.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to generate order receipt PDF.');
+    } finally {
+      setDownloadingOrderId(null);
+    }
+  };
+
+  const handleMarkNotificationsRead = async (notificationId?: number) => {
+    try {
+      await apiFetch('/notifications/read', {
+        method: 'POST',
+        body: JSON.stringify(notificationId ? { notificationId } : {}),
+      });
+      setNotifications((prev) =>
+        prev.map((n) => (notificationId && n.id !== notificationId ? n : { ...n, is_read: 1 }))
+      );
+    } catch {
+      // ignore transient error
+    }
   };
 
   const loadDashboard = async (silent = false) => {
@@ -412,13 +664,17 @@ export function SellerDashboard({
   }, []);
 
   useEffect(() => {
+    if (tab === 'support-tickets') {
+      loadSellerTickets();
+      return;
+    }
     if (tab !== 'analytics') return;
     setLoadingAnalytics(true);
     apiFetch<SellerAnalyticsResponse>(`/seller/analytics?days=${analyticsDays}`)
       .then((res) => setAnalytics(res))
       .catch(() => {})
       .finally(() => setLoadingAnalytics(false));
-  }, [tab, analyticsDays]);
+  }, [tab, analyticsDays, loadSellerTickets]);
 
   const handleSaveStore = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -764,7 +1020,17 @@ export function SellerDashboard({
     }
   };
 
-  const navItems: Array<{ id: SellerTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  const unreadNotificationsCount = useMemo(
+    () => notifications.filter((n) => Number(n.is_read ?? 1) === 0).length,
+    [notifications]
+  );
+
+  const navItems: Array<{
+    id: SellerTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: number;
+  }> = [
     { id: 'overview', label: lang === 'bn' ? 'ওভারভিউ' : 'Overview', icon: LayoutDashboard },
     { id: 'profile', label: lang === 'bn' ? 'স্টোর প্রোফাইল' : 'Store Profile', icon: StoreIcon },
     { id: 'products', label: lang === 'bn' ? 'পণ্য তালিকা' : 'Products', icon: Package },
@@ -774,8 +1040,17 @@ export function SellerDashboard({
     { id: 'analytics', label: lang === 'bn' ? 'বিক্রয় বিশ্লেষণ' : 'Sales Analytics', icon: BarChart3 },
     { id: 'commissions', label: lang === 'bn' ? 'কমিশন রিপোর্ট' : 'Commission Reports', icon: Receipt },
     { id: 'payouts', label: lang === 'bn' ? 'আয় ও পেআউট' : 'Earnings & Payouts', icon: Wallet },
+    { id: 'ranking-rewards', label: lang === 'bn' ? 'র‍্যাংক ও মিস্ট্রি বক্স' : 'Rank & Rewards', icon: Trophy },
+    { id: 'premium', label: lang === 'bn' ? 'প্রিমিয়াম মেম্বারশিপ' : 'Seller Premium', icon: Crown },
+    { id: 'ai-support', label: lang === 'bn' ? 'AI সাপোর্ট' : 'AI Support', icon: Sparkles },
+    { id: 'support-tickets', label: lang === 'bn' ? 'সাপোর্ট টিকেট' : 'Support Tickets', icon: LifeBuoy },
     { id: 'reviews', label: lang === 'bn' ? 'রিভিউ' : 'Reviews', icon: Star },
-    { id: 'notifications', label: lang === 'bn' ? 'নোটিফিকেশন' : 'Notifications', icon: Bell },
+    {
+      id: 'notifications',
+      label: lang === 'bn' ? 'নোটিফিকেশন' : 'Notifications',
+      icon: Bell,
+      badge: unreadNotificationsCount,
+    },
   ];
 
   const monthlySeries = useMemo<Array<[string, { gross: number; comm: number }]>>(() => {
@@ -829,12 +1104,19 @@ export function SellerDashboard({
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
-              className={`px-3.5 min-h-[40px] rounded-xl text-xs font-semibold flex items-center gap-2.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`px-3.5 min-h-[40px] rounded-xl text-xs font-semibold flex items-center justify-between gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 tab === item.id ? 'bg-[#1746A2] text-white' : 'text-slate-300 hover:bg-white/10 hover:text-white'
               }`}
             >
-              <item.icon className="w-4 h-4 shrink-0" />
-              <span>{item.label}</span>
+              <span className="flex items-center gap-2.5">
+                <item.icon className="w-4 h-4 shrink-0" />
+                <span>{item.label}</span>
+              </span>
+              {item.badge != null && item.badge > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold tabular-nums">
+                  {item.badge}
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -853,7 +1135,29 @@ export function SellerDashboard({
               <span>{lang === 'bn' ? 'ফিরুন' : 'Back'}</span>
             </button>
             <div>
-              <h1 className="font-display font-bold text-2xl text-[#0B1F3A] dark:text-white">{activeNavTitle}</h1>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="font-display font-bold text-2xl text-[#0B1F3A] dark:text-white">{activeNavTitle}</h1>
+                {store?.seller_rank && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('ranking-rewards')}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-[11px] font-bold text-amber-800 dark:text-amber-300 cursor-pointer"
+                  >
+                    <Trophy className="w-3 h-3" />
+                    <span>{store.seller_rank}</span>
+                  </button>
+                )}
+                {user.premium_status === 'active' && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('premium')}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#EAF2FF] dark:bg-blue-950/60 border border-[#0755E9]/40 text-[11px] font-bold text-[#0755E9] dark:text-blue-300 cursor-pointer"
+                  >
+                    <Crown className="w-3 h-3" />
+                    <span>{user.premium_plan_name || 'Premium Seller'}</span>
+                  </button>
+                )}
+              </div>
               <p className="text-xs text-[#475467] dark:text-slate-400 mt-0.5 tabular-nums">
                 {lang === 'bn'
                   ? `সেলার কন্ট্রোল প্যানেল · ${commissionPct}% প্ল্যাটফর্ম কমিশন · স্টোর #${user.storeId}`
@@ -2316,6 +2620,20 @@ export function SellerDashboard({
                               <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
                                 <button
                                   type="button"
+                                  disabled={downloadingOrderId === o.order_id}
+                                  onClick={() => handleDownloadSellerReceipt(o.order_id)}
+                                  title={lang === 'bn' ? 'অর্ডার রসিদ (.PDF) ডাউনলোড' : 'Download Seller Receipt (.PDF)'}
+                                  className="px-2.5 min-h-[36px] rounded-lg border border-[#DCE5F5] dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-[#0755E9] text-[#1746A2] dark:text-blue-300 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  {downloadingOrderId === o.order_id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <FileDown className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>PDF</span>
+                                </button>
+                                <button
+                                  type="button"
                                   disabled={savingFulfillmentId === o.id}
                                   onClick={() => handleSaveFulfillment(o)}
                                   className="px-3 min-h-[36px] rounded-lg bg-[#1746A2] text-white font-semibold cursor-pointer disabled:opacity-50"
@@ -2593,28 +2911,551 @@ export function SellerDashboard({
               </div>
             )}
 
+            {tab === 'ranking-rewards' && (
+              <Suspense
+                fallback={
+                  <div className={`${cardCls} p-8 flex items-center justify-center gap-2 text-xs text-[#667085]`}>
+                    <Loader2 className="w-4 h-4 animate-spin text-[#1746A2]" />
+                    <span>Loading Seller Ranking & Mystery Box Rewards...</span>
+                  </div>
+                }
+              >
+                <SellerRankRewardsPanel lang={lang} />
+              </Suspense>
+            )}
+
+            {tab === 'premium' && (
+              <Suspense
+                fallback={
+                  <div className={`${cardCls} p-8 flex items-center justify-center gap-2 text-xs text-[#667085]`}>
+                    <Loader2 className="w-4 h-4 animate-spin text-[#1746A2]" />
+                    <span>Loading Seller Premium Plans...</span>
+                  </div>
+                }
+              >
+                <CustomerPremiumPanel user={user} role="seller" lang={lang} onRefreshUser={refreshCurrentUser} />
+              </Suspense>
+            )}
+
+            {tab === 'ai-support' && (
+              <Suspense
+                fallback={
+                  <div className={`${cardCls} p-8 flex items-center justify-center gap-2 text-xs text-[#667085]`}>
+                    <Loader2 className="w-4 h-4 animate-spin text-[#1746A2]" />
+                    <span>Loading Seller AI Support...</span>
+                  </div>
+                }
+              >
+                <SellerAiSupportPanel storeName={store?.name} lang={lang} />
+              </Suspense>
+            )}
+
+            {tab === 'support-tickets' && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <form onSubmit={handleSubmitSellerTicket} className={`lg:col-span-5 ${cardCls} p-6 space-y-3.5`}>
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
+                      {lang === 'bn' ? 'সাপোর্ট টিকেট খুলুন' : 'Open Seller Support Ticket'}
+                    </h2>
+                    <p className="text-xs text-[#667085] dark:text-slate-400 mt-0.5">
+                      {lang === 'bn'
+                        ? 'পেআউট, অর্ডার বা সেলার অ্যাকাউন্ট সংক্রান্ত সহায়তার জন্য টিকেট পাঠান।'
+                        : 'Reach NEXORA Seller Operations for payouts, orders, verification, or store technical help.'}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="seller-ticket-cat" className="block text-xs font-medium mb-1">
+                        {lang === 'bn' ? 'ক্যাটাগরি' : 'Category'}
+                      </label>
+                      <select
+                        id="seller-ticket-cat"
+                        value={ticketCategory}
+                        onChange={(e) => setTicketCategory(e.target.value)}
+                        className={compactInputCls}
+                      >
+                        <option value="Seller">Seller Operations</option>
+                        <option value="Payment">Payment / Payout</option>
+                        <option value="Order">Order / Fulfillment</option>
+                        <option value="Delivery">Delivery / Courier</option>
+                        <option value="Account">Account / Verification</option>
+                        <option value="Technical Issue">Technical Issue</option>
+                        <option value="Others">Others</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="seller-ticket-prio" className="block text-xs font-medium mb-1">
+                        {lang === 'bn' ? 'অগ্রাধিকার' : 'Priority'}
+                      </label>
+                      <select
+                        id="seller-ticket-prio"
+                        value={ticketPriority}
+                        onChange={(e) => setTicketPriority(e.target.value as 'low' | 'medium' | 'high' | 'urgent')}
+                        className={compactInputCls}
+                      >
+                        <option value="low">Low</option>
+                        <option value="medium">Medium</option>
+                        <option value="high">High</option>
+                        <option value="urgent">Urgent</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium mb-1">{lang === 'bn' ? 'বিষয় *' : 'Subject *'}</label>
+                    <input
+                      required
+                      maxLength={200}
+                      value={ticketSubject}
+                      onChange={(e) => setTicketSubject(e.target.value)}
+                      placeholder={lang === 'bn' ? 'সমস্যার সংক্ষিপ্ত শিরোনাম' : 'Brief summary of your issue'}
+                      className={inputCls}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium mb-1">{lang === 'bn' ? 'বিস্তারিত বার্তা *' : 'Message *'}</label>
+                    <textarea
+                      required
+                      rows={4}
+                      maxLength={4000}
+                      value={ticketMessage}
+                      onChange={(e) => setTicketMessage(e.target.value)}
+                      placeholder={lang === 'bn' ? 'অর্ডার নম্বর বা বিস্তারিত তথ্য লিখুন...' : 'Include Order ID, TrxID, or details...'}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-[#E4E7EC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-[#101828] dark:text-slate-100 focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-1.5 px-3 min-h-[36px] rounded-lg border border-dashed border-[#1746A2]/50 text-[#1746A2] dark:text-blue-400 text-xs font-semibold cursor-pointer">
+                      <Paperclip className="w-3.5 h-3.5" />
+                      <span>
+                        {uploadingTicketAttach
+                          ? 'Uploading...'
+                          : ticketAttachmentUrl
+                            ? 'Screenshot Attached'
+                            : lang === 'bn'
+                              ? 'স্ক্রিনশট সংযুক্ত করুন'
+                              : 'Attach Screenshot'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/avif"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (f) handleUploadTicketAttachment(f, 'new');
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                    {ticketAttachmentPreview && (
+                      <img src={ticketAttachmentPreview} alt="Ticket attachment preview" className="w-10 h-10 rounded-lg object-cover border border-[#E4E7EC]" />
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={submittingTicket || uploadingTicketAttach}
+                    className="w-full min-h-[42px] rounded-xl bg-[#1746A2] hover:bg-[#2563EB] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{submittingTicket ? 'Submitting...' : lang === 'bn' ? 'টিকেট জমা দিন' : 'Submit Support Ticket'}</span>
+                  </button>
+                </form>
+
+                <div className={`lg:col-span-7 ${cardCls} p-6 space-y-4`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
+                      {lang === 'bn' ? 'আপনার সাপোর্ট টিকেটসমূহ' : 'Your Seller Support Tickets'}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={loadSellerTickets}
+                      className="text-xs font-semibold text-[#1746A2] dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      {lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}
+                    </button>
+                  </div>
+
+                  {loadingTickets ? (
+                    <div className="py-8 flex items-center justify-center gap-2 text-xs text-[#667085]">
+                      <Loader2 className="w-4 h-4 animate-spin text-[#1746A2]" />
+                      <span>Loading support tickets...</span>
+                    </div>
+                  ) : tickets.length === 0 ? (
+                    <p className="text-xs text-[#667085] dark:text-slate-400 py-4">
+                      {lang === 'bn' ? 'এখনো কোনো সাপোর্ট টিকেট খোলা হয়নি।' : 'No support tickets submitted yet.'}
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {tickets.map((tk) => (
+                        <button
+                          key={tk.id}
+                          type="button"
+                          onClick={() => handleOpenTicketThread(tk)}
+                          className="w-full text-left p-4 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 hover:border-[#1746A2] transition-colors space-y-1.5 cursor-pointer"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-xs font-bold text-[#1746A2] dark:text-blue-400">
+                                {tk.ticket_code || `#${tk.id}`}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-700 text-[10px] font-semibold">
+                                {tk.category}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-bold uppercase">
+                                {tk.priority || 'medium'}
+                              </span>
+                            </div>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                tk.status === 'resolved' || tk.status === 'closed'
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                  : tk.status === 'waiting_customer'
+                                    ? 'bg-blue-50 text-[#1746A2] dark:bg-blue-950/60 dark:text-blue-300'
+                                    : 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                              }`}
+                            >
+                              {tk.status.replace(/_/g, ' ')}
+                            </span>
+                          </div>
+                          <p className="font-semibold text-xs text-[#0B1F3A] dark:text-white">{tk.subject}</p>
+                          <div className="flex items-center justify-between text-[11px] text-[#667085] dark:text-slate-400">
+                            <span className="inline-flex items-center gap-1">
+                              <MessageSquare className="w-3 h-3" />
+                              <span>{tk.message_count ?? 1} messages · Click to view thread</span>
+                            </span>
+                            <span className="tabular-nums">{String(tk.updated_at || tk.created_at).slice(0, 16).replace('T', ' ')}</span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {tab === 'notifications' && (
-              <div className={`${cardCls} p-6 space-y-3`}>
-                <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
-                  {lang === 'bn' ? 'সেলার নোটিফিকেশন' : 'Seller Notifications'}
-                </h2>
+              <div className={`${cardCls} p-6 space-y-4`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
+                      {lang === 'bn' ? 'সেলার ও অর্ডার নোটিফিকেশন' : 'Seller & Order Notifications'}
+                    </h2>
+                    <p className="text-xs text-[#667085] dark:text-slate-400">
+                      {lang === 'bn'
+                        ? 'নতুন অর্ডার, ক্রেতার ডেলিভারি ঠিকানা এবং PDF রসিদ সরাসরি এখান থেকে দেখুন।'
+                        : 'Instant alerts with your store-scoped items, customer delivery info, and PDF receipt download.'}
+                    </p>
+                  </div>
+                  {unreadNotificationsCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleMarkNotificationsRead()}
+                      className="inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg border border-[#DCE5F5] dark:border-slate-700 bg-[#F5F9FF] dark:bg-slate-800 text-xs font-semibold text-[#1746A2] dark:text-blue-300 cursor-pointer"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" />
+                      <span>{lang === 'bn' ? 'সবগুলো পঠিত চিহ্নিত করুন' : `Mark All Read (${unreadNotificationsCount})`}</span>
+                    </button>
+                  )}
+                </div>
+
                 {notifications.length === 0 ? (
                   <p className="text-xs text-[#667085] dark:text-slate-400">
                     {lang === 'bn' ? 'এখনো কোনো নোটিফিকেশন নেই।' : 'No notifications yet.'}
                   </p>
                 ) : (
-                  notifications.map((n) => (
-                    <div key={n.id} className="p-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 text-xs">
-                      <p className="font-semibold text-[#101828] dark:text-white">{n.title}</p>
-                      <p className="text-[#667085] dark:text-slate-300 mt-0.5">{n.message}</p>
-                    </div>
-                  ))
+                  <div className="space-y-3">
+                    {notifications.map((n) => {
+                      let orderMeta: SellerOrderNotificationMeta | null = null;
+                      if (n.metadata_json) {
+                        try {
+                          const parsed = JSON.parse(n.metadata_json) as SellerOrderNotificationMeta;
+                          if (parsed && parsed.type === 'seller_order' && Array.isArray(parsed.items)) {
+                            orderMeta = parsed;
+                          }
+                        } catch {
+                          orderMeta = null;
+                        }
+                      }
+                      const isUnread = Number(n.is_read ?? 1) === 0;
+                      return (
+                        <div
+                          key={n.id}
+                          onClick={() => {
+                            if (isUnread) handleMarkNotificationsRead(n.id);
+                          }}
+                          className={`p-4 rounded-xl border text-xs space-y-3 transition-colors ${
+                            isUnread
+                              ? 'bg-[#F5F9FF] dark:bg-slate-800/90 border-[#1746A2]/40'
+                              : 'bg-[#F8FAFC] dark:bg-slate-800 border-[#E4E7EC] dark:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-2">
+                                {isUnread && <span className="w-2 h-2 rounded-full bg-[#0755E9]" />}
+                                <p className="font-semibold text-[#101828] dark:text-white">{n.title}</p>
+                              </div>
+                              <p className="text-[#667085] dark:text-slate-300">{n.message}</p>
+                            </div>
+                            <span className="text-[11px] text-[#667085] dark:text-slate-400 tabular-nums shrink-0">
+                              {String(n.created_at || '').slice(0, 16).replace('T', ' ')}
+                            </span>
+                          </div>
+
+                          {orderMeta && (
+                            <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-700 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E4E7EC] dark:border-slate-800">
+                                <div>
+                                  <p className="font-mono font-bold text-[#1746A2] dark:text-blue-400">
+                                    {orderMeta.orderNumber}
+                                  </p>
+                                  <p className="text-[11px] text-[#475467] dark:text-slate-300">
+                                    Customer: <strong>{orderMeta.customerName}</strong> ({orderMeta.customerPhone}) ·{' '}
+                                    {orderMeta.deliveryAddress}
+                                  </p>
+                                  <p className="text-[11px] text-[#667085] dark:text-slate-400 uppercase">
+                                    {orderMeta.paymentMethod} · {orderMeta.paymentStatus} · Store Subtotal:{' '}
+                                    <strong className="text-[#0B1F3A] dark:text-white">{formatBDT(orderMeta.totalAmountForSeller)}</strong>
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={downloadingOrderId === orderMeta.orderId}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDownloadSellerReceipt(orderMeta!.orderId);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3.5 min-h-[36px] rounded-xl bg-[#0755E9] hover:bg-[#0645C4] text-white font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  {downloadingOrderId === orderMeta.orderId ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <FileDown className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>{lang === 'bn' ? 'রসিদ ডাউনলোড (.PDF)' : 'Download Receipt (.PDF)'}</span>
+                                </button>
+                              </div>
+
+                              <div className="space-y-2">
+                                {orderMeta.items.map((item, idx) => (
+                                  <div
+                                    key={`${orderMeta!.orderId}-${item.productId}-${idx}`}
+                                    className="flex items-center justify-between gap-3 py-1.5 border-b last:border-b-0 border-dashed border-[#E4E7EC] dark:border-slate-800"
+                                  >
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      {item.imageUrl ? (
+                                        <img
+                                          src={item.imageUrl}
+                                          alt={item.productName}
+                                          loading="lazy"
+                                          className="w-10 h-10 rounded-lg object-cover border border-[#E4E7EC] shrink-0"
+                                        />
+                                      ) : (
+                                        <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+                                          <Package className="w-4 h-4 text-slate-400" />
+                                        </div>
+                                      )}
+                                      <div className="min-w-0">
+                                        <p className="font-semibold text-[#101828] dark:text-slate-100 truncate">
+                                          {item.productName}
+                                        </p>
+                                        <p className="text-[11px] text-[#667085] dark:text-slate-400">
+                                          {item.variantLabel || 'Standard'} × {item.quantity} · Unit: {formatBDT(item.finalUnitPrice)}
+                                          {item.discountPercent > 0 && ` (-${item.discountPercent}%)`}
+                                        </p>
+                                      </div>
+                                    </div>
+                                    <span className="font-bold text-[#1746A2] dark:text-blue-400 tabular-nums shrink-0">
+                                      {formatBDT(item.lineTotal)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}
           </>
         )}
       </main>
+
+      {/* Seller Support Ticket Conversation Thread Modal */}
+      {activeTicket && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onClick={() => setActiveTicket(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-700 rounded-2xl max-w-xl w-full overflow-hidden shadow-2xl max-h-[88vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-[#E4E7EC] dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-bold text-[#1746A2] dark:text-blue-400">
+                    {activeTicket.ticket_code || `#${activeTicket.id}`}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-[#EAF2FF] text-[#1746A2] text-[10px] font-bold uppercase">
+                    {activeTicket.status.replace(/_/g, ' ')}
+                  </span>
+                </div>
+                <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white truncate mt-0.5">
+                  {activeTicket.subject}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTicket(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-3 flex-1 bg-[#F8FAFC] dark:bg-slate-950/60 text-xs">
+              {loadingThread ? (
+                <div className="py-8 flex items-center justify-center gap-2 text-[#667085]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#1746A2]" />
+                  <span>Loading conversation...</span>
+                </div>
+              ) : (
+                ticketMessages.map((m) => {
+                  const isStaff = m.sender_role === 'admin';
+                  return (
+                    <div
+                      key={m.id}
+                      className={`p-3.5 rounded-xl border ${
+                        isStaff
+                          ? 'bg-[#EAF2FF] dark:bg-slate-800 border-[#CFE0FF] dark:border-slate-700 mr-6'
+                          : 'bg-white dark:bg-slate-900 border-[#E4E7EC] dark:border-slate-700 ml-6'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="font-bold text-[#0B1F3A] dark:text-white">
+                          {m.sender_name}{' '}
+                          <span className="text-[10px] font-semibold uppercase text-[#1746A2] dark:text-blue-400">
+                            ({isStaff ? 'NEXORA Support' : m.sender_role})
+                          </span>
+                        </span>
+                        <span className="text-[10px] text-[#667085] tabular-nums">
+                          {String(m.created_at || '').slice(0, 16).replace('T', ' ')}
+                        </span>
+                      </div>
+                      <p className="text-[#334155] dark:text-slate-200 whitespace-pre-wrap">{m.message}</p>
+                      {m.attachment_url && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAttachmentPreview(m.attachment_url!, `Attachment — ${activeTicket.ticket_code || activeTicket.id}`)}
+                          className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[#1746A2] hover:underline cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>View Screenshot Attachment</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            {activeTicket.status !== 'closed' ? (
+              <form onSubmit={handleSendSellerTicketReply} className="p-4 border-t border-[#E4E7EC] dark:border-slate-800 space-y-2.5 bg-white dark:bg-slate-900 text-xs">
+                <textarea
+                  required
+                  rows={2}
+                  value={replyMessage}
+                  onChange={(e) => setReplyMessage(e.target.value)}
+                  placeholder={lang === 'bn' ? 'আপনার উত্তর লিখুন...' : 'Write your reply...'}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DCE5F5] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-3 min-h-[34px] rounded-lg border border-dashed border-[#1746A2]/50 text-[#1746A2] font-semibold cursor-pointer">
+                      <Paperclip className="w-3.5 h-3.5" />
+                      <span>{uploadingReplyAttach ? 'Uploading...' : replyAttachmentUrl ? 'Attached' : 'Attach'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/avif"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (f) handleUploadTicketAttachment(f, 'reply');
+                        }}
+                        className="sr-only"
+                      />
+                    </label>
+                    {replyAttachmentPreview && (
+                      <img src={replyAttachmentPreview} alt="Reply preview" className="w-8 h-8 rounded object-cover border" />
+                    )}
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={sendingReply || uploadingReplyAttach}
+                    className="inline-flex items-center gap-1.5 px-4 min-h-[36px] rounded-xl bg-[#1746A2] hover:bg-[#2563EB] text-white font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{sendingReply ? 'Sending...' : 'Send Reply'}</span>
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="p-3 bg-slate-50 dark:bg-slate-800 text-center text-xs text-[#667085]">
+                This support ticket is closed.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Protected Attachment Preview Modal */}
+      {previewModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onClick={() => {
+            if (previewModal.objectUrl) URL.revokeObjectURL(previewModal.objectUrl);
+            setPreviewModal(null);
+          }}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-700 rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-[#E4E7EC] dark:border-slate-800 flex items-center justify-between">
+              <h3 className="font-display font-bold text-sm text-[#0B1F3A] dark:text-white">{previewModal.title}</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  if (previewModal.objectUrl) URL.revokeObjectURL(previewModal.objectUrl);
+                  setPreviewModal(null);
+                }}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 flex items-center justify-center min-h-[220px] bg-[#F7F9FD] dark:bg-slate-950">
+              {previewModal.loading ? (
+                <p className="text-xs text-[#667085]">Loading protected attachment...</p>
+              ) : previewModal.error ? (
+                <p className="text-xs text-red-600">{previewModal.error}</p>
+              ) : (
+                <img src={previewModal.objectUrl} alt={previewModal.title} className="max-h-[70vh] w-auto rounded-lg border border-[#E4E7EC]" />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

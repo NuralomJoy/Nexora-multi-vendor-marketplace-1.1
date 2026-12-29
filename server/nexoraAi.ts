@@ -2339,3 +2339,180 @@ Analyze the live metrics for module "${input.moduleName}" and return strictly co
     metrics,
   };
 }
+
+export async function processSellerAiMessage(input: {
+  sellerUserId: number;
+  storeId: number;
+  message: string;
+  language?: AiLanguage;
+  history?: Array<{ sender_role: string; content: string }>;
+}): Promise<AiResponsePayload> {
+  const startMs = Date.now();
+  const cleanMsg = String(input.message || '').trim().slice(0, 1200);
+  const { language, langStyle } = detectQueryLanguageStyle(cleanMsg, input.language || 'en');
+
+  if (detectPromptInjection(cleanMsg)) {
+    const reply =
+      language === 'bn'
+        ? 'নিরাপত্তার কারণে এই অনুরোধটি প্রক্রিয়া করা যায়নি। অনুগ্রহ করে কেবল আপনার নিজের স্টোর, পণ্য, অর্ডার, কমিশন বা পেআউট সম্পর্কিত প্রশ্ন করুন।'
+        : 'For security and seller privacy protection, I can only assist with your own store products, orders, commissions, payouts, delivery guidelines, and rank progress.';
+    return {
+      reply,
+      intent: 'seller_inquiry',
+      urgency: 'low',
+      language,
+      langStyle,
+      modelUsed: 'policy-guard',
+      latencyMs: Date.now() - startMs,
+      tokensUsed: 0,
+      promptInjectionFlagged: true,
+      confidence: 'high',
+    };
+  }
+
+  const lower = cleanMsg.toLowerCase();
+  let intent: AiIssueCategory = 'seller_inquiry';
+  if (/order|অর্ডার|shipment|courier|delivery|ডেলিভারি/i.test(lower)) intent = 'order_tracking';
+  else if (/payout|wallet|commission|পেআউট|কমিশন|টাকা|ব্যালেন্স|earning|balance/i.test(lower)) intent = 'payment_issue';
+  else if (/rank|diamond|platinum|gold|silver|bronze|mystery|reward|বক্স|র‍্যাংক/i.test(lower)) intent = 'promotion';
+  else if (/product|stock|listing|পণ্য|স্টক|upload|approve|reject/i.test(lower)) intent = 'product_discovery';
+  else if (/ticket|support|help|agent|admin|সাপোর্ট/i.test(lower)) intent = 'complaint';
+
+  const [store, prodAgg, orderAgg, wallet, recentPayouts, lowStockItems, settingsMap] = await Promise.all([
+    db.get<{ id: number; name: string; status: string; verified: number; seller_rank: string; rating_avg: number }>(
+      'SELECT id, name, status, verified, seller_rank, rating_avg FROM stores WHERE id = ? AND owner_user_id = ?',
+      input.storeId,
+      input.sellerUserId
+    ),
+    db.get<{ total: number; approved: number; pending: number; rejected: number }>(
+      `SELECT COUNT(*) as total,
+              SUM(CASE WHEN status IN ('approved', 'published') THEN 1 ELSE 0 END) as approved,
+              SUM(CASE WHEN status IN ('pending', 'pending_review') THEN 1 ELSE 0 END) as pending,
+              SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) as rejected
+       FROM products WHERE store_id = ?`,
+      input.storeId
+    ),
+    db.get<{ total_orders: number; pending_items: number; delivered_items: number; net_earnings: number }>(
+      `SELECT COUNT(DISTINCT oi.order_id) as total_orders,
+              SUM(CASE WHEN oi.fulfillment_status IN ('pending', 'packed') THEN 1 ELSE 0 END) as pending_items,
+              SUM(CASE WHEN oi.fulfillment_status = 'delivered' THEN 1 ELSE 0 END) as delivered_items,
+              COALESCE(SUM(CASE WHEN o.order_status != 'cancelled' AND o.payment_status NOT IN ('refunded', 'failed') THEN oi.seller_earning ELSE 0 END), 0) as net_earnings
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       WHERE oi.store_id = ?`,
+      input.storeId
+    ),
+    db.get<{ available_balance: number; pending_escrow: number; total_earned: number; total_paid_out: number }>(
+      'SELECT available_balance, pending_escrow, total_earned, total_paid_out FROM seller_wallets WHERE store_id = ?',
+      input.storeId
+    ),
+    db.all<{ id: number; amount: number; status: string; method: string; requested_at: string }>(
+      'SELECT id, amount, status, method, requested_at FROM payouts WHERE store_id = ? ORDER BY id DESC LIMIT 4',
+      input.storeId
+    ),
+    db.all<{ name: string; stock_qty: number }>(
+      "SELECT name, stock_qty FROM products WHERE store_id = ? AND status != 'archived' AND stock_qty <= 5 ORDER BY stock_qty ASC LIMIT 5",
+      input.storeId
+    ),
+    getAllSettingsMap(),
+  ]);
+
+  const commissionPct = Math.round(Number(settingsMap.platform_commission_rate || 0.1) * 100);
+  const storeCtx = {
+    storeName: store?.name || 'Your Store',
+    storeStatus: store?.status || 'active',
+    verified: Number(store?.verified || 0) === 1,
+    sellerRank: store?.seller_rank || 'Bronze Seller',
+    ratingAvg: Number(store?.rating_avg || 0),
+    platformCommissionPercent: commissionPct,
+    products: {
+      total: Number(prodAgg?.total || 0),
+      approved: Number(prodAgg?.approved || 0),
+      pendingReview: Number(prodAgg?.pending || 0),
+      rejected: Number(prodAgg?.rejected || 0),
+      lowStockSample: lowStockItems,
+    },
+    orders: {
+      totalOrders: Number(orderAgg?.total_orders || 0),
+      pendingFulfillmentItems: Number(orderAgg?.pending_items || 0),
+      deliveredItems: Number(orderAgg?.delivered_items || 0),
+      cumulativeNetEarningsBdt: Number(orderAgg?.net_earnings || 0),
+    },
+    wallet: {
+      availableBalanceBdt: Number(wallet?.available_balance || 0),
+      pendingEscrowBdt: Number(wallet?.pending_escrow || 0),
+      totalEarnedBdt: Number(wallet?.total_earned || 0),
+      totalPaidOutBdt: Number(wallet?.total_paid_out || 0),
+      recentPayouts,
+    },
+  };
+
+  const sysPrompt = `You are NEXORA Seller AI Support Assistant for Bangladesh Multi-Vendor Marketplace sellers.
+STRICT RULES:
+1. Only discuss the authenticated seller's OWN store metrics provided in SellerStoreContext below. Never speculate about other sellers or expose platform secrets/API keys.
+2. Reply clearly in ${language === 'bn' ? 'Bengali (বাংলা)' : langStyle === 'banglish' ? 'clear Banglish/English' : 'concise English'} using BDT (৳) currency.
+3. Help with: product listing optimization, pending/rejected products, order fulfillment & receipts, ${commissionPct}% platform commission breakdown, escrow/payouts, delivery handling, and 5-tier Seller Ranking (Bronze, Silver, Gold, Platinum, Diamond) + Mystery Box rewards.
+4. Keep responses factual, helpful, and structured in 2-5 short points.`;
+
+  const priorTurns = (input.history || [])
+    .slice(-4)
+    .map((m) => `${m.sender_role === 'seller' ? 'Seller' : 'AI'}: ${String(m.content || '').slice(0, 180)}`)
+    .join('\n');
+
+  const prompt = `Seller Question: ${cleanMsg}
+Detected Intent: ${intent}
+SellerStoreContext: ${JSON.stringify(storeCtx)}${priorTurns ? `\nRecent Turns:\n${priorTurns}` : ''}`;
+
+  const { text: aiOutput, tokens } = await runGeminiInteraction(FAST_MODEL, sysPrompt, prompt, 'low');
+
+  let fallbackReply = '';
+  if (!aiOutput) {
+    if (language === 'bn') {
+      fallbackReply = [
+        `**${storeCtx.storeName}** (${storeCtx.sellerRank}) স্টোর সারসংক্ষেপ:`,
+        `• পণ্য: মোট ${storeCtx.products.total}টি (অনুমোদিত ${storeCtx.products.approved}টি, রিভিউ অপেক্ষমাণ ${storeCtx.products.pendingReview}টি, বাতিল ${storeCtx.products.rejected}টি)।`,
+        `• অর্ডার ও ডেলিভারি: মোট ${storeCtx.orders.totalOrders}টি অর্ডার (${storeCtx.orders.pendingFulfillmentItems}টি প্যাক/ডেলিভারি বাকি, ${storeCtx.orders.deliveredItems}টি ডেলিভার সম্পন্ন)।`,
+        `• ওয়ালেট ও কমিশন (${commissionPct}%): উত্তোলনযোগ্য ৳${storeCtx.wallet.availableBalanceBdt.toLocaleString()} | এস্ক্রো পেন্ডিং ৳${storeCtx.wallet.pendingEscrowBdt.toLocaleString()}।`,
+        `কোনো পণ্যের রিভিউ, অর্ডার রিসিপ্ট বা র‍্যাংক-আপ শর্ত সম্পর্কে জানতে চাইলে স্পষ্ট করে লিখুন।`,
+      ].join('\n');
+    } else {
+      fallbackReply = [
+        `**${storeCtx.storeName}** (${storeCtx.sellerRank}) Live Store Summary:`,
+        `• Catalog: ${storeCtx.products.total} products (${storeCtx.products.approved} active, ${storeCtx.products.pendingReview} pending review, ${storeCtx.products.rejected} rejected${lowStockItems.length ? `, ${lowStockItems.length} low stock` : ''}).`,
+        `• Orders & Fulfillment: ${storeCtx.orders.totalOrders} total orders (${storeCtx.orders.pendingFulfillmentItems} awaiting pack/dispatch, ${storeCtx.orders.deliveredItems} delivered).`,
+        `• Wallet & ${commissionPct}% Commission: Available ৳${storeCtx.wallet.availableBalanceBdt.toLocaleString()} | Pending Escrow ৳${storeCtx.wallet.pendingEscrowBdt.toLocaleString()} | Paid Out ৳${storeCtx.wallet.totalPaidOutBdt.toLocaleString()}.`,
+        `Ask me about improving product listings, fulfilling orders, downloading scoped order receipts, payouts, or reaching your next Seller Rank & Mystery Box!`,
+      ].join('\n');
+    }
+  }
+
+  const finalReply = redactSensitiveText(aiOutput || fallbackReply);
+  const usedModel = aiOutput ? FAST_MODEL : `${FAST_MODEL}-seller-db`;
+
+  await logAiUsage({
+    endpoint: 'seller:chat',
+    modelUsed: usedModel,
+    inputMode: 'text',
+    tokensUsed: tokens,
+    latencyMs: Date.now() - startMs,
+  }).catch(() => {});
+
+  const quickReplies =
+    language === 'bn'
+      ? ['আমার স্টোর ব্যালেন্স ও কমিশন কত?', 'পেন্ডিং অর্ডার কীভাবে প্রসেস করব?', 'পরবর্তী সেলার র‍্যাংক ও মিস্ট্রি বক্স কীভাবে পাব?']
+      : ['How is my commission & wallet calculated?', 'Tips to get products approved faster', 'How do I reach the next Seller Rank?'];
+
+  return {
+    reply: finalReply,
+    intent,
+    urgency: 'low',
+    language,
+    langStyle,
+    modelUsed: usedModel,
+    latencyMs: Date.now() - startMs,
+    tokensUsed: tokens,
+    confidence: 'high',
+    quickReplies,
+  };
+}
+

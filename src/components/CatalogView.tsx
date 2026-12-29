@@ -177,6 +177,34 @@ function deduplicateProducts(list: Product[]): Product[] {
   return out;
 }
 
+function SidebarCategoryVisual({ category, selected }: { category: Category; selected: boolean }) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [category.image_url]);
+
+  if (category.image_url && !imgFailed) {
+    return (
+      <img
+        src={category.image_url}
+        alt=""
+        width={18}
+        height={18}
+        loading="lazy"
+        onError={() => setImgFailed(true)}
+        className="w-4 h-4 rounded object-cover shrink-0"
+      />
+    );
+  }
+  return (
+    <CategoryIcon
+      name={category.icon_name || 'Package'}
+      className={`w-4 h-4 shrink-0 ${selected ? 'text-white' : 'text-[#64748B] dark:text-slate-400'}`}
+    />
+  );
+}
+
 export function CatalogView({
   categories: propCategories,
   initialCategory = '',
@@ -198,6 +226,8 @@ export function CatalogView({
   const isBn = lang === 'bn';
 
   const [fallbackCategories, setFallbackCategories] = useState<Category[]>([]);
+  const [fallbackCategoriesError, setFallbackCategoriesError] = useState('');
+  const [fallbackCatRetryNonce, setFallbackCatRetryNonce] = useState(0);
   const categories = propCategories.length > 0 ? propCategories : fallbackCategories;
 
   const [categorySlug, setCategorySlug] = useState(initialCategory);
@@ -232,22 +262,32 @@ export function CatalogView({
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const lastCatKeyRef = useRef<string>(initialCategory.trim().toLowerCase());
 
   // Load categories directly from API if parent bootstrap hasn't populated them yet
   useEffect(() => {
-    if (propCategories.length > 0) return;
+    if (propCategories.length > 0) {
+      setFallbackCategoriesError('');
+      return;
+    }
     let active = true;
-    apiFetch<{ categories: Category[] }>('/categories', { cacheMode: 'default' })
+    setFallbackCategoriesError('');
+    apiFetch<{ categories: Category[] }>('/categories', { cacheMode: fallbackCatRetryNonce > 0 ? 'no-store' : 'default' })
       .then((res) => {
         if (active && Array.isArray(res.categories)) {
           setFallbackCategories(res.categories);
+          setFallbackCategoriesError('');
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) {
+          setFallbackCategoriesError(isBn ? 'ক্যাটাগরি লোড করা যায়নি।' : 'Could not load categories.');
+        }
+      });
     return () => {
       active = false;
     };
-  }, [propCategories.length]);
+  }, [propCategories.length, fallbackCatRetryNonce, isBn]);
 
   // Sync incoming navigation props cleanly
   useEffect(() => {
@@ -330,6 +370,12 @@ export function CatalogView({
         if (append) {
           setLoadingMore(true);
         } else {
+          const nextCatKey = categorySlug.trim().toLowerCase();
+          if (lastCatKeyRef.current !== nextCatKey) {
+            setProducts([]);
+            setTotal(0);
+            lastCatKeyRef.current = nextCatKey;
+          }
           setLoading(true);
         }
         setLoadError('');
@@ -377,7 +423,7 @@ export function CatalogView({
         }
       }
     },
-    [buildCatalogQuery, page, isBn]
+    [buildCatalogQuery, page, isBn, categorySlug]
   );
 
   silentReloadRef.current = () => fetchCatalogProducts({ silent: true, append: false, targetPage: 1, forceFresh: true });
@@ -407,6 +453,9 @@ export function CatalogView({
     };
 
     const unsubscribe = realtimeClient.subscribe((msg) => {
+      if (msg.type === 'reconnected' && msg.payload?.polling === true) {
+        return;
+      }
       if (msg.type === 'product:updated') {
         const prod = msg.payload?.product as Product | undefined;
         if (prod) {
@@ -727,9 +776,21 @@ export function CatalogView({
         )}
 
         {visibleSideCategories.length === 0 ? (
-          <p className="text-[11px] text-[#64748B] text-center py-4">
-            {isBn ? 'কোনো ক্যাটাগরি পাওয়া যায়নি' : 'No matching categories'}
-          </p>
+          <div className="text-center py-4 space-y-2">
+            <p className="text-[11px] text-[#64748B]">
+              {fallbackCategoriesError || (isBn ? 'কোনো ক্যাটাগরি পাওয়া যায়নি' : 'No matching categories')}
+            </p>
+            {fallbackCategoriesError && (
+              <button
+                type="button"
+                onClick={() => setFallbackCatRetryNonce((n) => n + 1)}
+                className="px-3 py-1.5 rounded-lg bg-[#0755E9] hover:bg-[#1746A2] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>{isBn ? 'আবার চেষ্টা করুন' : 'Retry'}</span>
+              </button>
+            )}
+          </div>
         ) : (
           visibleSideCategories.map((c) => {
             const selected = activeCategory?.id === c.id || categorySlug.toLowerCase() === c.slug.toLowerCase();
@@ -745,21 +806,7 @@ export function CatalogView({
                 }`}
               >
                 <span className="flex items-center gap-2.5 min-w-0">
-                  {c.image_url ? (
-                    <img
-                      src={c.image_url}
-                      alt=""
-                      width={18}
-                      height={18}
-                      loading="lazy"
-                      className="w-4 h-4 rounded object-cover shrink-0"
-                    />
-                  ) : (
-                    <CategoryIcon
-                      name={c.icon_name || 'Package'}
-                      className={`w-4 h-4 shrink-0 ${selected ? 'text-white' : 'text-[#64748B] dark:text-slate-400'}`}
-                    />
-                  )}
+                  <SidebarCategoryVisual category={c} selected={selected} />
                   <span className="truncate">{c.name}</span>
                 </span>
                 <span

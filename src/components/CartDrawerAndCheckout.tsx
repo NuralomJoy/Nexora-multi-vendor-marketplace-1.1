@@ -7,7 +7,9 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
+  FileDown,
   ImagePlus,
+  Loader2,
   Minus,
   Plus,
   Printer,
@@ -23,6 +25,7 @@ import type {
   CartItem,
   DeliveryZone,
   Order,
+  OrderReceiptData,
   PaymentMethodConfig,
   Product,
   SiteSettings,
@@ -30,6 +33,7 @@ import type {
 } from '../types.ts';
 import { apiFetch, BD_DIVISIONS, formatBDT, getDistrictsForDivision, getEffectivePrice, isManualPaymentConfigured, uploadPaymentReceipt } from '../lib/api.ts';
 import { type AppLanguage, getUiCopy, isValidBangladeshPhoneInput, localizeStatus } from '../lib/i18n.ts';
+import { downloadOrderReceiptPdf } from '../lib/receiptPdf.ts';
 import { ProductVisual } from './ProductVisual.tsx';
 
 interface CartDrawerProps {
@@ -330,6 +334,25 @@ export function CheckoutView({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+  const [downloadingReceipt, setDownloadingReceipt] = useState(false);
+  const [receiptDownloadError, setReceiptDownloadError] = useState('');
+
+  const handleDownloadOrderReceipt = async (order: Order) => {
+    setReceiptDownloadError('');
+    setDownloadingReceipt(true);
+    try {
+      const res = await apiFetch<{ receipt: OrderReceiptData }>(
+        `/orders/${order.id}/receipt?phone=${encodeURIComponent(order.phone)}`
+      );
+      await downloadOrderReceiptPdf(res.receipt);
+    } catch (err) {
+      setReceiptDownloadError(
+        err instanceof Error ? err.message : lang === 'bn' ? 'রসিদ ডাউনলোড করা যায়নি।' : 'Could not download order receipt PDF.'
+      );
+    } finally {
+      setDownloadingReceipt(false);
+    }
+  };
 
   useEffect(() => {
     if (activePaymentMethods.length > 0 && !activePaymentMethods.some((m) => m.code === paymentMethod)) {
@@ -549,15 +572,32 @@ export function CheckoutView({
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#101828] dark:text-slate-100 hover:border-[#1746A2] cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>{ui.printInvoice}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={downloadingReceipt}
+                onClick={() => handleDownloadOrderReceipt(confirmedOrder)}
+                className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] rounded-lg bg-[#0755E9] hover:bg-[#0645C4] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+              >
+                {downloadingReceipt ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+                <span>{lang === 'bn' ? 'রসিদ ডাউনলোড (.PDF)' : 'Download Receipt (.PDF)'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-3 min-h-[38px] rounded-lg border border-[#E4E7EC] dark:border-slate-700 text-xs font-semibold text-[#101828] dark:text-slate-100 hover:border-[#1746A2] cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>{ui.printInvoice}</span>
+              </button>
+            </div>
           </div>
+
+          {receiptDownloadError && (
+            <p className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl px-3 py-2">
+              {receiptDownloadError}
+            </p>
+          )}
 
           {settings.invoice_header_note && (
             <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-800 border border-[#E4E7EC] dark:border-slate-700 text-xs text-[#667085] dark:text-slate-300">

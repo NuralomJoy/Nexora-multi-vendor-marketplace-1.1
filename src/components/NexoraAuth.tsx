@@ -339,6 +339,24 @@ export function NexoraAuth({
           ? 'অনুরোধটি বাতিল হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'
           : 'The sign-in request was cancelled. Please try again.';
       }
+      if (err.status === 503) {
+        return isBn
+          ? 'সার্ভার বা ডাটাবেস সাময়িকভাবে অনুপলব্ধ। কয়েক সেকেন্ড পর আবার চেষ্টা করুন।'
+          : 'Server or database is temporarily unavailable. Please try again in a few seconds.';
+      }
+      if (err.status === 429) {
+        return (
+          err.message ||
+          (isBn
+            ? 'অনেকবার চেষ্টা করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ অপেক্ষা করে আবার চেষ্টা করুন।'
+            : 'Too many attempts. Please wait a moment and try again.')
+        );
+      }
+      if (err.status && err.status >= 500) {
+        return isBn
+          ? 'সার্ভারে একটি অস্থায়ী সমস্যা হয়েছে। অনুগ্রহ করে আবার চেষ্টা করুন।'
+          : err.message || 'A temporary server error occurred. Please try again.';
+      }
       return err.message;
     }
     if (isAbortError(err)) {
@@ -360,17 +378,17 @@ export function NexoraAuth({
     apiFetch('/auth/logout', { method: 'POST', timeoutMs: 8_000 }).catch(() => {});
   };
 
-  const completeAuthSuccess = (loggedInUser: User, token: string, delayMs = 240) => {
+  const completeAuthSuccess = (loggedInUser: User, token: string) => {
+    if (redirectTimerRef.current) {
+      clearTimeout(redirectTimerRef.current);
+      redirectTimerRef.current = null;
+    }
     setAuthToken(token);
     setSuccessDone(true);
     setSlowNotice(false);
-    if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
-    redirectTimerRef.current = setTimeout(() => {
-      redirectTimerRef.current = null;
-      if (!mountedRef.current) return;
-      onSuccess(loggedInUser, token);
-      onClose?.();
-    }, delayMs);
+    // Invoke onSuccess immediately so a concurrent unmount/route transition can never drop the login redirect.
+    onSuccess(loggedInUser, token);
+    onClose?.();
   };
 
   const submitForm = async (e: React.FormEvent) => {
@@ -499,7 +517,7 @@ export function NexoraAuth({
         }
         persistRememberedIdentifier(cleanId, mode);
         if (!mountedRef.current) return;
-        completeAuthSuccess(res.user, res.token, 220);
+        completeAuthSuccess(res.user, res.token);
       } else if (mode === 'seller-login') {
         const res = await apiFetch<{ user: User; token: string }>('/auth/login', {
           method: 'POST',
@@ -522,7 +540,7 @@ export function NexoraAuth({
         }
         persistRememberedIdentifier(cleanId, mode);
         if (!mountedRef.current) return;
-        completeAuthSuccess(res.user, res.token, 220);
+        completeAuthSuccess(res.user, res.token);
       } else if (mode === 'register-customer' || mode === 'register-seller') {
         const cleanPhone = normalizeBdPhoneInput(phone);
         const res = await apiFetch<{ user: User; token: string }>('/auth/register', {
@@ -543,7 +561,7 @@ export function NexoraAuth({
         });
         persistRememberedIdentifier(cleanId, mode);
         if (!mountedRef.current) return;
-        completeAuthSuccess(res.user, res.token, 240);
+        completeAuthSuccess(res.user, res.token);
       } else if (mode === 'forgot') {
         const res = await apiFetch<{ message: string }>('/auth/forgot-password', {
           method: 'POST',
@@ -587,7 +605,7 @@ export function NexoraAuth({
           );
         }
         if (!mountedRef.current) return;
-        completeAuthSuccess(res.user, res.token, 220);
+        completeAuthSuccess(res.user, res.token);
       }
     } catch (err) {
       if (mountedRef.current) {

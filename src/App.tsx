@@ -1,22 +1,28 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GitCompareArrows, Info, Sparkles, Wrench, X } from 'lucide-react';
-import type { AppView, AuthModalMode, BootstrapData, CartItem, Product, User } from './types.ts';
+import type { AppView, AuthModalMode, BootstrapData, CartItem, Category, Product, User } from './types.ts';
 import {
   apiFetch,
   getAuthToken,
   getEffectivePrice,
   invalidateApiCache,
+  invalidateCategoriesCache,
   isAbortError,
   isAuthStatusError,
   readCachedBootstrap,
+  readCachedCategories,
   setAuthToken,
   spaLinkHandler,
   writeCachedBootstrap,
+  writeCachedCategories,
 } from './lib/api.ts';
 import { type AppLanguage, getUiCopy, resolveLanguage } from './lib/i18n.ts';
 import { realtimeClient } from './lib/realtime.ts';
+import { networkMonitor } from './lib/networkMonitor.ts';
 import { HeaderAndNav } from './components/HeaderAndNav.tsx';
 import { HomeView } from './components/HomeView.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { NetworkRecoveryOverlay } from './components/NetworkRecoveryOverlay.tsx';
 
 const CatalogView = React.lazy(() => import('./components/CatalogView.tsx').then((m) => ({ default: m.CatalogView })));
 const ProductDetailView = React.lazy(() => import('./components/ProductDetailView.tsx').then((m) => ({ default: m.ProductDetailView })));
@@ -285,8 +291,26 @@ export default function App() {
   const [view, setView] = useState<AppView>(() => parseLocationToView());
   const [bootstrap, setBootstrap] = useState<BootstrapData>(() => {
     const cached = readCachedBootstrap<BootstrapData>();
-    return cached && cached.settings ? { ...FALLBACK_BOOTSTRAP, ...cached, settings: { ...FALLBACK_BOOTSTRAP.settings, ...cached.settings } } : FALLBACK_BOOTSTRAP;
+    const cachedCats = readCachedCategories<Category>();
+    const base =
+      cached && cached.settings
+        ? { ...FALLBACK_BOOTSTRAP, ...cached, settings: { ...FALLBACK_BOOTSTRAP.settings, ...cached.settings } }
+        : FALLBACK_BOOTSTRAP;
+    if ((!base.categories || base.categories.length === 0) && cachedCats && cachedCats.categories.length > 0) {
+      return {
+        ...base,
+        categories: cachedCats.categories,
+        popularCategories: cachedCats.popularCategories ?? base.popularCategories,
+      };
+    }
+    return base;
   });
+  const [categoriesLoading, setCategoriesLoading] = useState<boolean>(() => {
+    const cached = readCachedBootstrap<BootstrapData>();
+    const cachedCats = readCachedCategories<Category>();
+    return !(cached?.categories?.length || cachedCats?.categories?.length);
+  });
+  const [categoriesError, setCategoriesError] = useState('');
   const [backendNotice, setBackendNotice] = useState('');
   const [homeProducts, setHomeProducts] = useState<Product[]>(() => {
     const cached = readCachedBootstrap<BootstrapData>();
@@ -295,6 +319,7 @@ export default function App() {
   const [aiChatRequested, setAiChatRequested] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [authError, setAuthError] = useState('');
   const [adminNeedsClaim, setAdminNeedsClaim] = useState(false);
   const [adminNeedsSetup, setAdminNeedsSetup] = useState(false);
   const [adminHasEnvPasscode, setAdminHasEnvPasscode] = useState(false);
@@ -320,6 +345,52 @@ export default function App() {
   }, []);
 
   const authCheckedRef = useRef(false);
+  const authVersionRef = useRef(0);
+  const inflightAuthRef = useRef<Promise<void> | null>(null);
+  const inflightCategoriesRef = useRef<Promise<void> | null>(null);
+
+  const loadCategories = useCallback(async (forceFresh = false) => {
+    if (inflightCategoriesRef.current && !forceFresh) {
+      return inflightCategoriesRef.current;
+    }
+    if (bootstrapRef.current?.categories?.length === 0 || forceFresh) {
+      setCategoriesLoading(true);
+    }
+    setCategoriesError('');
+    const task = (async () => {
+      try {
+        const res = await apiFetch<{ categories: Category[]; popularCategories?: Category[] }>('/categories', {
+          cacheMode: forceFresh ? 'no-store' : 'default',
+          timeoutMs: 15_000,
+        });
+        if (Array.isArray(res.categories)) {
+          setBootstrap((prev) => ({
+            ...prev,
+            categories: res.categories,
+            popularCategories: Array.isArray(res.popularCategories) ? res.popularCategories : prev.popularCategories,
+          }));
+          writeCachedCategories({
+            categories: res.categories,
+            popularCategories: Array.isArray(res.popularCategories) ? res.popularCategories : undefined,
+          });
+        }
+        setCategoriesError('');
+      } catch (err) {
+        if (!isAbortError(err)) {
+          setCategoriesError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to load product categories right now.'
+          );
+        }
+      } finally {
+        setCategoriesLoading(false);
+        inflightCategoriesRef.current = null;
+      }
+    })();
+    inflightCategoriesRef.current = task;
+    return task;
+  }, []);
 
   const loadBootstrap = useCallback(async (forceFresh = false) => {
     try {
@@ -341,6 +412,8 @@ export default function App() {
 
       setBootstrap(boot);
       writeCachedBootstrap(boot);
+      setCategoriesError('');
+      setCategoriesLoading(false);
       if (Array.isArray(boot.homeProducts)) {
         setHomeProducts(boot.homeProducts);
       } else {
@@ -365,8 +438,11 @@ export default function App() {
     try {
       const res = await apiFetch<{ items: CartItem[] }>('/cart');
       setCartItems(res.items);
-    } catch {
-      setCartItems([]);
+    } catch (err) {
+      // Preserve cart items during network outages/timeouts; clear only on explicit auth rejection.
+      if (isAuthStatusError(err)) {
+        setCartItems([]);
+      }
     }
   };
 
@@ -378,8 +454,11 @@ export default function App() {
     try {
       const res = await apiFetch<{ items: Product[] }>('/wishlist');
       setWishlistProducts(res.items);
-    } catch {
-      setWishlistProducts([]);
+    } catch (err) {
+      // Preserve wishlist items during network outages/timeouts; clear only on explicit auth rejection.
+      if (isAuthStatusError(err)) {
+        setWishlistProducts([]);
+      }
     }
   };
 
@@ -400,39 +479,65 @@ export default function App() {
   }, []);
 
   const checkAuth = useCallback(async () => {
-    authCheckedRef.current = true;
-    try {
-      const res = await apiFetch<{
-        user: User | null;
-        adminNeedsClaim: boolean;
-        adminNeedsSetup?: boolean;
-        adminHasEnvPasscode: boolean;
-        googleOAuthEnabled?: boolean;
-      }>('/auth/me', { timeoutMs: 25_000 });
-      setUser(res.user);
-      setAdminNeedsClaim(res.adminNeedsClaim);
-      setAdminNeedsSetup(Boolean(res.adminNeedsSetup));
-      setAdminHasEnvPasscode(res.adminHasEnvPasscode);
-      setGoogleOAuthEnabled(Boolean(res.googleOAuthEnabled));
-      await loadWishlist(Boolean(res.user));
-      if (res.user) {
-        loadUnreadNotifications(true).catch(() => {});
-      } else {
-        setUnreadNotificationCount(0);
-      }
-    } catch (err) {
-      // Only clear the active session when the server explicitly rejects auth (401/403).
-      // Transient timeouts, aborts, or mobile network hiccups must not force-logout a signed-in user.
-      if (isAuthStatusError(err)) {
-        setAuthToken(null);
-        setUser(null);
-        setUnreadNotificationCount(0);
-      } else if (!isAbortError(err) && !userRef.current) {
-        setUser(null);
-      }
-    } finally {
-      setAuthChecked(true);
+    if (inflightAuthRef.current) {
+      return inflightAuthRef.current;
     }
+    authCheckedRef.current = true;
+    const version = authVersionRef.current;
+    setAuthError('');
+    const task = (async () => {
+      try {
+        const res = await apiFetch<{
+          user: User | null;
+          adminNeedsClaim: boolean;
+          adminNeedsSetup?: boolean;
+          adminHasEnvPasscode: boolean;
+          googleOAuthEnabled?: boolean;
+        }>('/auth/me', { timeoutMs: 25_000 });
+        if (version !== authVersionRef.current) return;
+        setUser(res.user);
+        setAuthError('');
+        setAdminNeedsClaim(res.adminNeedsClaim);
+        setAdminNeedsSetup(Boolean(res.adminNeedsSetup));
+        setAdminHasEnvPasscode(res.adminHasEnvPasscode);
+        setGoogleOAuthEnabled(Boolean(res.googleOAuthEnabled));
+        setAuthChecked(true);
+        await loadWishlist(Boolean(res.user));
+        if (version !== authVersionRef.current) return;
+        if (res.user) {
+          loadUnreadNotifications(true).catch(() => {});
+        } else {
+          setUnreadNotificationCount(0);
+        }
+      } catch (err) {
+        if (version !== authVersionRef.current) return;
+        // Only clear the active session when the server explicitly rejects auth (401/403).
+        // Transient timeouts, aborts, or mobile network hiccups must not force-logout a signed-in user.
+        if (isAuthStatusError(err)) {
+          setAuthToken(null);
+          setUser(null);
+          setUnreadNotificationCount(0);
+          setAuthError('');
+          setAuthChecked(true);
+        } else if (!isAbortError(err)) {
+          if (!userRef.current) {
+            setAuthError(
+              err instanceof Error
+                ? err.message
+                : 'Unable to verify your session right now. Please try again.'
+            );
+          }
+          // Keep authChecked false only when user has never been verified and we're showing retry UI on protected routes?
+          // Better: leave authChecked true on non-protected routes or let protected routes inspect authError explicitly!
+        }
+      } finally {
+        if (version === authVersionRef.current) {
+          inflightAuthRef.current = null;
+        }
+      }
+    })();
+    inflightAuthRef.current = task;
+    return task;
   }, [loadUnreadNotifications]);
 
   const userRef = useRef<User | null>(user);
@@ -441,6 +546,7 @@ export default function App() {
   bootstrapRef.current = bootstrap;
 
   useEffect(() => {
+    loadCategories().catch(() => {});
     loadBootstrap().catch(() => {});
     loadCart().catch(() => {});
     const initialViewName = parseLocationToView().name;
@@ -522,18 +628,28 @@ export default function App() {
         setQuickViewProduct((prev) => (prev && prev.id === deletedId ? null : prev));
         scheduleCart();
         scheduleBootstrap();
+      } else if (msg.type === 'category:changed') {
+        invalidateApiCache();
+        loadCategories(true).catch(() => {});
+        scheduleBootstrap();
       } else if (
-        msg.type === 'category:changed' ||
         msg.type === 'banner:changed' ||
         msg.type === 'settings:changed' ||
         msg.type === 'store:changed'
       ) {
         scheduleBootstrap();
       } else if (msg.type === 'reconnected') {
-        scheduleBootstrap();
-        scheduleCart();
-        if (userRef.current) {
-          loadWishlist(true).catch(() => {});
+        if (msg.payload?.polling === true) {
+          // Gentle background sync without nuking caches on idle polling ticks
+          loadCart().catch(() => {});
+          if (userRef.current) loadWishlist(true).catch(() => {});
+        } else {
+          scheduleBootstrap();
+          loadCategories(true).catch(() => {});
+          scheduleCart();
+          if (userRef.current) {
+            loadWishlist(true).catch(() => {});
+          }
         }
       }
     });
@@ -544,7 +660,7 @@ export default function App() {
       if (cartTimer) clearTimeout(cartTimer);
       unsubscribe();
     };
-  }, [loadBootstrap, checkAuth]);
+  }, [loadBootstrap, loadCategories, checkAuth]);
 
   // Preload dynamic LCP hero banner image if not already preloaded in <head>
   useEffect(() => {
@@ -1007,7 +1123,10 @@ export default function App() {
   );
 
   const handleAuthSuccess = async (loggedInUser: User, token: string) => {
+    authVersionRef.current += 1;
+    inflightAuthRef.current = null;
     authCheckedRef.current = true;
+    setAuthError('');
     setAuthToken(token);
     setUser(loggedInUser);
     setAuthChecked(true);
@@ -1028,9 +1147,9 @@ export default function App() {
       }
     } else {
       if (view.name === 'auth') {
-        navigate({ name: 'home' });
+        navigate({ name: 'account' });
       }
-      showToast(`Welcome back, ${loggedInUser.name}`);
+      showToast(activeLang === 'bn' ? `স্বাগতম, ${loggedInUser.name}` : `Welcome back, ${loggedInUser.name}`);
     }
 
     // Hydrate cart, wishlist, and unread count in the background without an extra redundant /auth/me round-trip
@@ -1042,11 +1161,15 @@ export default function App() {
   };
 
   const handleLogout = useCallback(() => {
+    authVersionRef.current += 1;
+    inflightAuthRef.current = null;
+    setAuthError('');
     setAuthToken(null);
     setUser(null);
     setWishlistProducts([]);
     setUnreadNotificationCount(0);
     invalidateApiCache();
+    invalidateCategoriesCache();
     navigate({ name: 'home' });
     showToast('Signed out.');
     apiFetch('/auth/logout', { method: 'POST', timeoutMs: 10_000 })
@@ -1177,6 +1300,39 @@ export default function App() {
     );
   }, []);
 
+  const queuedRecoveryViewRef = useRef<AppView | null>(null);
+
+  const handleQueueRecoveryNavigate = useCallback((nextView: AppView) => {
+    queuedRecoveryViewRef.current = nextView;
+  }, []);
+
+  useEffect(() => {
+    return networkMonitor.registerRecoveryCallback(async () => {
+      // Read-only safe refreshes only — never replay order or payment mutations automatically.
+      const tasks: Promise<unknown>[] = [loadCategories(true), loadBootstrap(true), loadCart()];
+      if (userRef.current || getAuthToken()) {
+        tasks.push(checkAuth());
+        tasks.push(loadWishlist(true));
+      }
+      await Promise.allSettled(tasks);
+      if (queuedRecoveryViewRef.current) {
+        const target = queuedRecoveryViewRef.current;
+        queuedRecoveryViewRef.current = null;
+        navigate(target);
+      }
+    });
+  }, [checkAuth, loadBootstrap, loadCategories, navigate]);
+
+  // Redirect already-authenticated sellers/customers away from auth pages cleanly
+  useEffect(() => {
+    if (view.name !== 'auth' || !user) return;
+    if ((view.mode === 'seller-login' || view.mode === 'register-seller') && user.role === 'seller') {
+      navigate({ name: 'seller' });
+    } else if ((view.mode === 'login' || view.mode === 'register-customer') && user.role === 'customer') {
+      navigate({ name: 'account' });
+    }
+  }, [view, user, navigate]);
+
   const wishlistIds = useMemo(() => new Set(wishlistProducts.map((p) => p.id)), [wishlistProducts]);
   const compareIds = useMemo(() => new Set(compareItems.map((p) => p.id)), [compareItems]);
   const cartCount = useMemo(() => cartItems.reduce((sum, item) => sum + item.quantity, 0), [cartItems]);
@@ -1190,10 +1346,22 @@ export default function App() {
     show_payment_badges: true,
   };
 
+  const recoveryOverlayNode = (
+    <NetworkRecoveryOverlay
+      settings={liveSettings}
+      user={user}
+      cartCount={cartCount}
+      wishlistCount={wishlistProducts.length}
+      onNavigate={navigate}
+      onQueueNavigate={handleQueueRecoveryNavigate}
+    />
+  );
+
   // Maintenance Mode Screen (Admin bypasses automatically or can sign in anytime)
   if (liveSettings?.maintenance_mode && (!user || user.role !== 'admin') && view.name !== 'admin') {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 flex flex-col items-center justify-center p-6 text-center space-y-5">
+      <>
+        <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 flex flex-col items-center justify-center p-6 text-center space-y-5">
         <div className="w-14 h-14 rounded-2xl bg-[#EFF6FF] dark:bg-slate-800 text-[#1746A2] flex items-center justify-center">
           <Wrench className="w-7 h-7" />
         </div>
@@ -1234,6 +1402,8 @@ export default function App() {
           </Suspense>
         )}
       </div>
+      {recoveryOverlayNode}
+      </>
     );
   }
 
@@ -1241,127 +1411,223 @@ export default function App() {
   if (view.name === 'auth') {
     if (view.mode === 'admin' && user?.role === 'admin') {
       return (
-        <Suspense fallback={<RouteFallback />}>
-          <AdminDashboard
-            user={user}
-            lang={activeLang}
-            onBackToStorefront={() => navigate({ name: 'home' })}
-            onRefreshBootstrap={() => loadBootstrap(true)}
-            onUserUpdated={setUser}
-            onLogout={handleLogout}
-          />
-        </Suspense>
+        <>
+          <Suspense fallback={<RouteFallback />}>
+            <AdminDashboard
+              user={user}
+              lang={activeLang}
+              onBackToStorefront={() => navigate({ name: 'home' })}
+              onRefreshBootstrap={() => loadBootstrap(true)}
+              onUserUpdated={setUser}
+              onLogout={handleLogout}
+            />
+          </Suspense>
+          {recoveryOverlayNode}
+        </>
       );
     }
     return (
-      <Suspense fallback={<RouteFallback />}>
-        <NexoraAuth
-          variant="page"
-          initialMode={view.mode}
-          adminNeedsClaim={adminNeedsClaim}
-          adminNeedsSetup={adminNeedsSetup}
-          adminHasEnvPasscode={adminHasEnvPasscode}
-          googleOAuthEnabled={googleOAuthEnabled}
-          settings={liveSettings}
-          lang={activeLang}
-          onNavigateMode={(nextMode) => navigate({ name: 'auth', mode: nextMode })}
-          onBackToStore={() => navigate({ name: 'home' })}
-          onSuccess={handleAuthSuccess}
-        />
-      </Suspense>
+      <>
+        <Suspense fallback={<RouteFallback />}>
+          <NexoraAuth
+            variant="page"
+            initialMode={view.mode}
+            adminNeedsClaim={adminNeedsClaim}
+            adminNeedsSetup={adminNeedsSetup}
+            adminHasEnvPasscode={adminHasEnvPasscode}
+            googleOAuthEnabled={googleOAuthEnabled}
+            settings={liveSettings}
+            lang={activeLang}
+            onNavigateMode={(nextMode) => navigate({ name: 'auth', mode: nextMode })}
+            onBackToStore={() => navigate({ name: 'home' })}
+            onSuccess={handleAuthSuccess}
+          />
+        </Suspense>
+        {recoveryOverlayNode}
+      </>
     );
   }
 
   // Full-screen Dashboards (Admin / Seller)
   if (view.name === 'admin') {
     if (!authChecked) {
-      return <RouteFallback />;
+      if (authError) {
+        return (
+          <>
+            <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 flex items-center justify-center p-6">
+              <div className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 p-6 text-center space-y-4 shadow-sm">
+                <h2 className="font-display font-bold text-lg text-[#0B1F3A] dark:text-white">
+                  {activeLang === 'bn' ? 'সেশন যাচাই করা যায়নি' : 'Unable to verify your session'}
+                </h2>
+                <p className="text-xs text-[#64748B] dark:text-slate-400 leading-relaxed">{authError}</p>
+                <div className="flex items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => checkAuth().catch(() => {})}
+                    className="min-h-[40px] px-4 rounded-xl bg-[#0755E9] hover:bg-[#1746A2] text-white text-xs font-bold cursor-pointer"
+                  >
+                    {activeLang === 'bn' ? 'আবার চেষ্টা করুন' : 'Retry'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAuthChecked(true)}
+                    className="min-h-[40px] px-4 rounded-xl border border-[#D0D5DD] dark:border-slate-700 text-[#17233C] dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                  >
+                    {activeLang === 'bn' ? 'লগইনে যান' : 'Go to Login'}
+                  </button>
+                </div>
+              </div>
+            </div>
+            {recoveryOverlayNode}
+          </>
+        );
+      }
+      return (
+        <>
+          <RouteFallback />
+          {recoveryOverlayNode}
+        </>
+      );
     }
     if (!user || user.role !== 'admin') {
       return (
-        <Suspense fallback={<RouteFallback />}>
-          <NexoraAuth
-            variant="page"
-            initialMode="admin"
-            adminNeedsClaim={adminNeedsClaim}
-            adminNeedsSetup={adminNeedsSetup}
-            adminHasEnvPasscode={adminHasEnvPasscode}
-            googleOAuthEnabled={googleOAuthEnabled}
-            settings={liveSettings}
-            lang={activeLang}
-            accessNotice={
-              user && user.role !== 'admin'
-                ? activeLang === 'bn'
-                  ? 'অ্যাডমিন ড্যাশবোর্ডে প্রবেশের জন্য অনুমোদিত অ্যাডমিনিস্ট্রেটর অ্যাকাউন্ট দিয়ে সাইন ইন করুন।'
-                  : 'Access restricted: sign in with an authorized Administrator account to access the Admin Dashboard.'
-                : undefined
-            }
-            onNavigateMode={(nextMode) => navigate({ name: 'auth', mode: nextMode })}
-            onBackToStore={() => navigate({ name: 'home' })}
-            onSuccess={handleAuthSuccess}
-          />
-        </Suspense>
+        <>
+          <Suspense fallback={<RouteFallback />}>
+            <NexoraAuth
+              variant="page"
+              initialMode="admin"
+              adminNeedsClaim={adminNeedsClaim}
+              adminNeedsSetup={adminNeedsSetup}
+              adminHasEnvPasscode={adminHasEnvPasscode}
+              googleOAuthEnabled={googleOAuthEnabled}
+              settings={liveSettings}
+              lang={activeLang}
+              accessNotice={
+                user && user.role !== 'admin'
+                  ? activeLang === 'bn'
+                    ? 'অ্যাডমিন ড্যাশবোর্ডে প্রবেশের জন্য অনুমোদিত অ্যাডমিনিস্ট্রেটর অ্যাকাউন্ট দিয়ে সাইন ইন করুন।'
+                    : 'Access restricted: sign in with an authorized Administrator account to access the Admin Dashboard.'
+                  : undefined
+              }
+              onNavigateMode={(nextMode) => navigate({ name: 'auth', mode: nextMode })}
+              onBackToStore={() => navigate({ name: 'home' })}
+              onSuccess={handleAuthSuccess}
+            />
+          </Suspense>
+          {recoveryOverlayNode}
+        </>
       );
     }
     return (
-      <Suspense fallback={<RouteFallback />}>
-        <AdminDashboard
-          user={user}
-          lang={activeLang}
-          onBackToStorefront={() => navigate({ name: 'home' })}
-          onRefreshBootstrap={() => loadBootstrap(true)}
-          onUserUpdated={setUser}
-          onLogout={handleLogout}
-        />
-      </Suspense>
+      <>
+        <ErrorBoundary sectionName="Admin Dashboard">
+          <Suspense fallback={<RouteFallback />}>
+            <AdminDashboard
+              user={user}
+              lang={activeLang}
+              onBackToStorefront={() => navigate({ name: 'home' })}
+              onRefreshBootstrap={() => loadBootstrap(true)}
+              onUserUpdated={setUser}
+              onLogout={handleLogout}
+            />
+          </Suspense>
+        </ErrorBoundary>
+        {recoveryOverlayNode}
+      </>
     );
   }
 
   if (view.name === 'seller') {
     if (!authChecked) {
-      return <RouteFallback />;
+      if (authError) {
+        return (
+          <>
+            <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 flex items-center justify-center p-6">
+              <div className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-[#E4E7EC] dark:border-slate-800 p-6 text-center space-y-4 shadow-sm">
+                <h2 className="font-display font-bold text-lg text-[#0B1F3A] dark:text-white">
+                  {activeLang === 'bn' ? 'সেশন যাচাই করা যায়নি' : 'Unable to verify your session'}
+                </h2>
+                <p className="text-xs text-[#64748B] dark:text-slate-400 leading-relaxed">{authError}</p>
+                <div className="flex items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => checkAuth().catch(() => {})}
+                    className="min-h-[40px] px-4 rounded-xl bg-[#0755E9] hover:bg-[#1746A2] text-white text-xs font-bold cursor-pointer"
+                  >
+                    {activeLang === 'bn' ? 'আবার চেষ্টা করুন' : 'Retry'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAuthChecked(true)}
+                    className="min-h-[40px] px-4 rounded-xl border border-[#D0D5DD] dark:border-slate-700 text-[#17233C] dark:text-slate-200 text-xs font-semibold cursor-pointer"
+                  >
+                    {activeLang === 'bn' ? 'লগইনে যান' : 'Go to Login'}
+                  </button>
+                </div>
+              </div>
+            </div>
+            {recoveryOverlayNode}
+          </>
+        );
+      }
+      return (
+        <>
+          <RouteFallback />
+          {recoveryOverlayNode}
+        </>
+      );
     }
     if (!user || user.role !== 'seller') {
       return (
-        <Suspense fallback={<RouteFallback />}>
-          <NexoraAuth
-            variant="page"
-            initialMode="seller-login"
-            adminNeedsClaim={adminNeedsClaim}
-            adminNeedsSetup={adminNeedsSetup}
-            adminHasEnvPasscode={adminHasEnvPasscode}
-            googleOAuthEnabled={googleOAuthEnabled}
-            settings={liveSettings}
-            lang={activeLang}
-            accessNotice={
-              user && user.role !== 'seller'
-                ? activeLang === 'bn'
-                  ? 'সেলার ড্যাশবোর্ডে প্রবেশের জন্য সেলার অ্যাকাউন্ট দিয়ে সাইন ইন করুন।'
-                  : 'Seller account required: sign in with a Seller account to open Seller Center.'
-                : undefined
-            }
-            onNavigateMode={(nextMode) => navigate({ name: 'auth', mode: nextMode })}
-            onBackToStore={() => navigate({ name: 'home' })}
-            onSuccess={handleAuthSuccess}
-          />
-        </Suspense>
+        <>
+          <Suspense fallback={<RouteFallback />}>
+            <NexoraAuth
+              variant="page"
+              initialMode="seller-login"
+              adminNeedsClaim={adminNeedsClaim}
+              adminNeedsSetup={adminNeedsSetup}
+              adminHasEnvPasscode={adminHasEnvPasscode}
+              googleOAuthEnabled={googleOAuthEnabled}
+              settings={liveSettings}
+              lang={activeLang}
+              accessNotice={
+                user && user.role !== 'seller'
+                  ? activeLang === 'bn'
+                    ? 'সেলার ড্যাশবোর্ডে প্রবেশের জন্য সেলার অ্যাকাউন্ট দিয়ে সাইন ইন করুন।'
+                    : 'Seller account required: sign in with a Seller account to open Seller Center.'
+                  : undefined
+              }
+              onNavigateMode={(nextMode) => navigate({ name: 'auth', mode: nextMode })}
+              onBackToStore={() => navigate({ name: 'home' })}
+              onSuccess={handleAuthSuccess}
+            />
+          </Suspense>
+          {recoveryOverlayNode}
+        </>
       );
     }
     return (
-      <Suspense fallback={<RouteFallback />}>
-        <SellerDashboard
-          user={user}
-          categories={bootstrap?.categories || []}
-          settings={liveSettings}
-          lang={activeLang}
-          onBackToStorefront={() => navigate({ name: 'home' })}
-          onRefreshCatalog={loadBootstrap}
-        />
-      </Suspense>
+      <>
+        <ErrorBoundary sectionName="Seller Dashboard">
+          <Suspense fallback={<RouteFallback />}>
+            <SellerDashboard
+              user={user}
+              categories={bootstrap?.categories || []}
+              settings={liveSettings}
+              lang={activeLang}
+              onBackToStorefront={() => navigate({ name: 'home' })}
+              onRefreshCatalog={loadBootstrap}
+              onUserUpdated={setUser}
+            />
+          </Suspense>
+        </ErrorBoundary>
+        {recoveryOverlayNode}
+      </>
     );
   }
 
   return (
+    <>
     <div
       style={{ backgroundColor: liveSettings?.theme_mode === 'dark' ? '#020617' : liveSettings?.bg_color || '#F7F9FD' }}
       className="min-h-screen w-full overflow-x-clip flex flex-col text-[#17233C] dark:text-slate-100"
@@ -1409,6 +1675,9 @@ export default function App() {
           <HomeView
             categories={bootstrap.categories}
             popularCategories={bootstrap.popularCategories}
+            categoriesLoading={categoriesLoading}
+            categoriesError={categoriesError}
+            onRetryCategories={() => loadCategories(true)}
             banners={bootstrap.banners}
             campaigns={bootstrap.campaigns}
             stores={bootstrap.stores}
@@ -1429,147 +1698,149 @@ export default function App() {
             onOpenAuthModal={handleOpenAuthModal}
           />
         ) : (
-          <Suspense fallback={<RouteFallback />}>
-            {view.name === 'catalog' ? (
-              <CatalogView
-                categories={bootstrap.categories}
-                initialCategory={view.category}
-                initialBrand={view.brand}
-                initialQuery={view.query}
-                initialFlag={view.flag}
-                initialStore={view.store}
-                lang={activeLang}
-                wishlistIds={wishlistIds}
-                compareIds={compareIds}
-                onNavigate={navigate}
-                onBack={handleBack}
-                onQuickView={handleQuickView}
-                onAddToCart={handleAddToCartDefault}
-                onToggleWishlist={handleToggleWishlist}
-                onToggleCompare={handleToggleCompare}
-              />
-            ) : view.name === 'product' ? (
-              <ProductDetailView
-                slug={view.slug}
-                user={user}
-                deliveryZones={bootstrap.deliveryZones}
-                recentlyViewed={recentlyViewed}
-                wishlistIds={wishlistIds}
-                compareIds={compareIds}
-                settings={bootstrap.settings}
-                lang={activeLang}
-                onNavigate={navigate}
-                onBack={handleBack}
-                onViewedProduct={handleViewedProduct}
-                onQuickView={handleQuickView}
-                onAddToCart={handleAddToCart}
-                onBuyNow={handleBuyNow}
-                onToggleWishlist={handleToggleWishlist}
-                onToggleCompare={handleToggleCompare}
-                onOpenAuthModal={handleOpenAuthModal}
-              />
-            ) : view.name === 'store' ? (
-              <StorefrontView
-                slug={view.slug}
-                wishlistIds={wishlistIds}
-                compareIds={compareIds}
-                lang={activeLang}
-                onNavigate={navigate}
-                onBack={handleBack}
-                onQuickView={handleQuickView}
-                onAddToCart={handleAddToCartDefault}
-                onToggleWishlist={handleToggleWishlist}
-                onToggleCompare={handleToggleCompare}
-              />
-            ) : view.name === 'wishlist' ? (
-              <WishlistPageView
-                user={user}
-                items={wishlistProducts}
-                lang={activeLang}
-                onNavigate={navigate}
-                onAddToCart={handleAddToCartDefault}
-                onToggleWishlist={handleToggleWishlist}
-                onClearWishlist={handleClearWishlist}
-                onOpenAuthModal={handleOpenAuthModal}
-              />
-            ) : view.name === 'cart' ? (
-              <CartPageView
-                items={cartItems}
-                deliveryZones={bootstrap.deliveryZones}
-                settings={bootstrap.settings}
-                lang={activeLang}
-                onNavigate={navigate}
-                onUpdateQty={handleUpdateCartQty}
-                onRemoveItem={handleRemoveCartItem}
-                onClearCart={handleClearCart}
-              />
-            ) : view.name === 'about' ? (
-              <AboutPageView
-                settings={bootstrap.settings}
-                stats={bootstrap.stats}
-                lang={activeLang}
-                onNavigate={navigate}
-                onOpenAuthModal={handleOpenAuthModal}
-              />
-            ) : view.name === 'contact' ? (
-              <ContactPageView
-                settings={bootstrap.settings}
-                lang={activeLang}
-                onNavigate={navigate}
-              />
-            ) : view.name === 'checkout' ? (
-              <CheckoutView
-                user={user}
-                cartItems={cartItems}
-                directProduct={view.directProduct}
-                deliveryZones={bootstrap.deliveryZones}
-                paymentMethods={bootstrap.paymentMethods}
-                settings={bootstrap.settings}
-                lang={activeLang}
-                onOrderComplete={() => {
-                  loadCart();
-                  loadBootstrap();
-                  if (user) checkAuth().catch(() => {});
-                }}
-                onNavigate={navigate}
-                onBack={handleBack}
-                onOpenAuthModal={handleOpenAuthModal}
-              />
-            ) : view.name === 'account' ? (
-              <CustomerAccountView
-                user={user}
-                initialTab={view.tab}
-                wishlistProducts={wishlistProducts}
-                wishlistIds={wishlistIds}
-                compareIds={compareIds}
-                faqs={bootstrap.faqs}
-                paymentMethods={bootstrap.paymentMethods}
-                settings={bootstrap.settings}
-                lang={activeLang}
-                onNavigate={navigate}
-                onBack={handleBack}
-                onLogout={handleLogout}
-                onUserUpdated={setUser}
-                onUnreadCountChange={setUnreadNotificationCount}
-                onOpenAuthModal={handleOpenAuthModal}
-                onQuickView={handleQuickView}
-                onAddToCart={handleAddToCartDefault}
-                onToggleWishlist={handleToggleWishlist}
-                onToggleCompare={handleToggleCompare}
-              />
-            ) : view.name === 'notfound' ? (
-              <NotFoundView lang={activeLang} onNavigate={navigate} />
-            ) : (
-              <CompareView
-                items={compareItems}
-                lang={activeLang}
-                onRemove={(id) => setCompareItems((prev) => prev.filter((p) => p.id !== id))}
-                onAddToCart={handleAddToCartDefault}
-                onNavigate={navigate}
-                onBack={handleBack}
-              />
-            )}
-          </Suspense>
+          <ErrorBoundary sectionName="Marketplace View">
+            <Suspense fallback={<RouteFallback />}>
+              {view.name === 'catalog' ? (
+                <CatalogView
+                  categories={bootstrap.categories}
+                  initialCategory={view.category}
+                  initialBrand={view.brand}
+                  initialQuery={view.query}
+                  initialFlag={view.flag}
+                  initialStore={view.store}
+                  lang={activeLang}
+                  wishlistIds={wishlistIds}
+                  compareIds={compareIds}
+                  onNavigate={navigate}
+                  onBack={handleBack}
+                  onQuickView={handleQuickView}
+                  onAddToCart={handleAddToCartDefault}
+                  onToggleWishlist={handleToggleWishlist}
+                  onToggleCompare={handleToggleCompare}
+                />
+              ) : view.name === 'product' ? (
+                <ProductDetailView
+                  slug={view.slug}
+                  user={user}
+                  deliveryZones={bootstrap.deliveryZones}
+                  recentlyViewed={recentlyViewed}
+                  wishlistIds={wishlistIds}
+                  compareIds={compareIds}
+                  settings={bootstrap.settings}
+                  lang={activeLang}
+                  onNavigate={navigate}
+                  onBack={handleBack}
+                  onViewedProduct={handleViewedProduct}
+                  onQuickView={handleQuickView}
+                  onAddToCart={handleAddToCart}
+                  onBuyNow={handleBuyNow}
+                  onToggleWishlist={handleToggleWishlist}
+                  onToggleCompare={handleToggleCompare}
+                  onOpenAuthModal={handleOpenAuthModal}
+                />
+              ) : view.name === 'store' ? (
+                <StorefrontView
+                  slug={view.slug}
+                  wishlistIds={wishlistIds}
+                  compareIds={compareIds}
+                  lang={activeLang}
+                  onNavigate={navigate}
+                  onBack={handleBack}
+                  onQuickView={handleQuickView}
+                  onAddToCart={handleAddToCartDefault}
+                  onToggleWishlist={handleToggleWishlist}
+                  onToggleCompare={handleToggleCompare}
+                />
+              ) : view.name === 'wishlist' ? (
+                <WishlistPageView
+                  user={user}
+                  items={wishlistProducts}
+                  lang={activeLang}
+                  onNavigate={navigate}
+                  onAddToCart={handleAddToCartDefault}
+                  onToggleWishlist={handleToggleWishlist}
+                  onClearWishlist={handleClearWishlist}
+                  onOpenAuthModal={handleOpenAuthModal}
+                />
+              ) : view.name === 'cart' ? (
+                <CartPageView
+                  items={cartItems}
+                  deliveryZones={bootstrap.deliveryZones}
+                  settings={bootstrap.settings}
+                  lang={activeLang}
+                  onNavigate={navigate}
+                  onUpdateQty={handleUpdateCartQty}
+                  onRemoveItem={handleRemoveCartItem}
+                  onClearCart={handleClearCart}
+                />
+              ) : view.name === 'about' ? (
+                <AboutPageView
+                  settings={bootstrap.settings}
+                  stats={bootstrap.stats}
+                  lang={activeLang}
+                  onNavigate={navigate}
+                  onOpenAuthModal={handleOpenAuthModal}
+                />
+              ) : view.name === 'contact' ? (
+                <ContactPageView
+                  settings={bootstrap.settings}
+                  lang={activeLang}
+                  onNavigate={navigate}
+                />
+              ) : view.name === 'checkout' ? (
+                <CheckoutView
+                  user={user}
+                  cartItems={cartItems}
+                  directProduct={view.directProduct}
+                  deliveryZones={bootstrap.deliveryZones}
+                  paymentMethods={bootstrap.paymentMethods}
+                  settings={bootstrap.settings}
+                  lang={activeLang}
+                  onOrderComplete={() => {
+                    loadCart();
+                    loadBootstrap();
+                    if (user) checkAuth().catch(() => {});
+                  }}
+                  onNavigate={navigate}
+                  onBack={handleBack}
+                  onOpenAuthModal={handleOpenAuthModal}
+                />
+              ) : view.name === 'account' ? (
+                <CustomerAccountView
+                  user={user}
+                  initialTab={view.tab}
+                  wishlistProducts={wishlistProducts}
+                  wishlistIds={wishlistIds}
+                  compareIds={compareIds}
+                  faqs={bootstrap.faqs}
+                  paymentMethods={bootstrap.paymentMethods}
+                  settings={bootstrap.settings}
+                  lang={activeLang}
+                  onNavigate={navigate}
+                  onBack={handleBack}
+                  onLogout={handleLogout}
+                  onUserUpdated={setUser}
+                  onUnreadCountChange={setUnreadNotificationCount}
+                  onOpenAuthModal={handleOpenAuthModal}
+                  onQuickView={handleQuickView}
+                  onAddToCart={handleAddToCartDefault}
+                  onToggleWishlist={handleToggleWishlist}
+                  onToggleCompare={handleToggleCompare}
+                />
+              ) : view.name === 'notfound' ? (
+                <NotFoundView lang={activeLang} onNavigate={navigate} />
+              ) : (
+                <CompareView
+                  items={compareItems}
+                  lang={activeLang}
+                  onRemove={(id) => setCompareItems((prev) => prev.filter((p) => p.id !== id))}
+                  onAddToCart={handleAddToCartDefault}
+                  onNavigate={navigate}
+                  onBack={handleBack}
+                />
+              )}
+            </Suspense>
+          </ErrorBoundary>
         )}
       </main>
 
@@ -1810,19 +2081,21 @@ export default function App() {
       )}
 
       {aiChatRequested ? (
-        <Suspense fallback={null}>
-          <NexoraAiPro
-            user={user}
-            lang={activeLang}
-            defaultOpen
-            recentlyViewedIds={recentlyViewed.map((p) => p.id)}
-            paymentMethods={bootstrap?.paymentMethods || []}
-            settings={liveSettings}
-            onAddProductToCart={(p) => handleAddToCart(p, 1, 'Standard')}
-            onOpenProduct={(slug) => navigate({ name: 'product', slug })}
-            onNavigate={navigate}
-          />
-        </Suspense>
+        <ErrorBoundary sectionName="NEXORA AI Assistant">
+          <Suspense fallback={null}>
+            <NexoraAiPro
+              user={user}
+              lang={activeLang}
+              defaultOpen
+              recentlyViewedIds={recentlyViewed.map((p) => p.id)}
+              paymentMethods={bootstrap?.paymentMethods || []}
+              settings={liveSettings}
+              onAddProductToCart={(p) => handleAddToCart(p, 1, 'Standard')}
+              onOpenProduct={(slug) => navigate({ name: 'product', slug })}
+              onNavigate={navigate}
+            />
+          </Suspense>
+        </ErrorBoundary>
       ) : (
         <div className="fixed bottom-16 md:bottom-5 right-4 z-40">
           <button
@@ -1843,5 +2116,7 @@ export default function App() {
         </div>
       )}
     </div>
+    {recoveryOverlayNode}
+    </>
   );
 }
